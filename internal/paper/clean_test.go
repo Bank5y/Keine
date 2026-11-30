@@ -142,6 +142,7 @@ func TestCleanKeepsNothingThatRuns(t *testing.T) {
 <math alttext="h_t" display="inline" onmouseover="x()"><semantics><mi>h</mi><annotation-xml><svg onload="x()"></svg></annotation-xml><annotation encoding="application/x-tex">h_t</annotation></semantics></math></p></div>
 <svg><script>alert(1)</script><use href="#x"/><g onclick="x()"><path d="M0 0"/></g></svg>
 <custom-el>kept text</custom-el><object data="x.swf"></object>
+<p class="ltx_p"><math class="ltx_Math ltx_math_unparsed" alttext="\\setmathfont{x}"><mi>x</mi></math> and <span class="ltx_ERROR undefined">\\foo</span>.</p>
 </section></article></body></html>`
 	d, err := Clean([]byte(evil), func(n string) string { return "/files/" + n })
 	if err != nil {
@@ -152,7 +153,8 @@ func TestCleanKeepsNothingThatRuns(t *testing.T) {
 			t.Errorf("kept %q:\n%s", bad, d.HTML)
 		}
 	}
-	for _, good := range []string{`href="#bib.bib1"`, `<img src="/files/img1.png"`, `alttext="h_t"`, "kept text", `data-s="S1.p1.1.s1"`} {
+	for _, good := range []string{`href="#bib.bib1"`, `<img src="/files/img1.png"`, `alttext="h_t"`, "kept text", `data-s="S1.p1.1.s1"`,
+		`<code class="ltx_tex" title="此处公式转换失败，显示 TeX 原文">$\\setmathfont{x}$</code>`, `<span class="ltx_ERROR" title="此处转换失败">`} {
 		if !strings.Contains(d.HTML, good) {
 			t.Errorf("lost %q:\n%s", good, d.HTML)
 		}

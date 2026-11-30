@@ -2405,3 +2405,104 @@ a.rn:hover .t { color: var(--ink-accent); }
 .pc-text a { color: var(--ink-accent); text-decoration: underline; text-underline-offset: 3px; margin: 0 2px; }
 .pc-text .pc-pending { color: var(--info); }
 .pc-text .pc-failed { color: var(--danger); }
+.pc-actions { display: flex; align-items: center; gap: 14px; margin: -8px 0 28px; }
+.pc-read { display: inline-flex; align-items: center; gap: 4px; color: var(--ok, var(--ink-accent)); font-size: 14px; }
+.pc-read svg { width: 15px; height: 15px; }
+
+/* ---------- the paper reader (#251): text | section outline, no course sidebar ---------- */
+.docs.paper-docs { grid-template-columns: minmax(0, 1fr) 240px; }
+.paper-docs .docs-main { max-width: 760px; }
+@media (max-width: 1180px) { .docs.paper-docs { grid-template-columns: minmax(0, 1fr); } }
+@media (min-width: 1181px) { .paper-outline-btn { display: none; } }
+.paper-bar { position: sticky; top: calc(var(--mast-h) + 1px); z-index: 5; display: flex; align-items: center; gap: 12px; margin: 0 0 12px; padding: 8px 0; background: var(--bg); border-bottom: 1px solid var(--line); }
+.paper-bar > .back { margin: 0; height: auto; }
+.paper-bar-gap { flex: 1; }
+.own-top .paper-bar { position: static; }
+.view-switch { display: inline-flex; padding: 2px; border-radius: 999px; box-shadow: inset 0 0 0 1px var(--rule); background: var(--surface); }
+.view-switch button { border: 0; background: none; padding: 3px 12px; border-radius: 999px; font-size: 13px; color: var(--text-2); }
+.view-switch button.active { background: var(--text); color: var(--bg); }
+.view-switch button:disabled { color: var(--text-3); opacity: .6; cursor: not-allowed; }
+.read-mark.done { color: var(--ink-accent); }
+.paper-waiting p { color: var(--info); margin: 24px 0 8px; }
+.paper-source { margin: 32px 0 0; font-size: 12px; color: var(--text-3); }
+.paper-source a { color: var(--ink-accent); }
+.paper-doc.fresh { animation: fade .25s ease-out both; }
+
+/* the LaTeXML text, as Keine shows it */
+.paper-text { font-family: var(--read); font-size: 17px; line-height: 1.8; color: var(--text); overflow-wrap: break-word; }
+.paper-text [id] { scroll-margin-top: calc(var(--mast-h) + 72px); }
+.paper-text .ltx_title_document { font-size: 30px; line-height: 1.3; margin: 12px 0 12px; }
+.paper-text .ltx_authors { display: block; margin: 0 0 24px; color: var(--text-2); font-size: 15px; line-height: 1.6; }
+.paper-text .ltx_authors .ltx_contact, .paper-text .ltx_authors .ltx_author_notes { display: none; }
+.paper-text .ltx_personname { margin-right: 10px; }
+.paper-text .ltx_abstract { margin: 0 0 32px; padding: 16px 20px; border-radius: var(--radius-card); background: var(--surface); font-size: 16px; }
+.paper-text .ltx_title_abstract { margin: 0 0 6px; font-size: 13px; letter-spacing: .06em; color: var(--text-3); text-transform: uppercase; }
+.paper-text h2, .paper-text h3, .paper-text h4, .paper-text h5, .paper-text h6 { font-family: var(--serif); line-height: 1.35; }
+.paper-text h2 { font-size: 24px; margin: 48px 0 16px; }
+.paper-text h3 { font-size: 19px; margin: 36px 0 12px; }
+.paper-text h4 { font-size: 17px; margin: 28px 0 10px; }
+.paper-text h5, .paper-text h6 { font-size: 16px; margin: 20px 0 8px; }
+.paper-text .ltx_paragraph > .ltx_title { display: inline; font-size: inherit; margin: 0 6px 0 0; }
+.paper-text .ltx_tag { margin-right: 6px; color: var(--text-3); }
+.paper-text .ltx_p { margin: 0 0 16px; }
+.paper-text .ltx_para { margin: 0 0 4px; }
+.paper-text .ltx_font_bold, .paper-text .ltx_font_bold.ltx_font_italic { font-weight: 700; }
+.paper-text .ltx_font_italic { font-style: italic; }
+.paper-text .ltx_font_typewriter { font-family: var(--mono); font-size: .9em; }
+.paper-text .ltx_font_smallcaps { font-variant: small-caps; }
+.paper-text .ltx_centering, .paper-text .ltx_align_center { text-align: center; }
+.paper-text .ltx_align_right { text-align: right; }
+.paper-text a.ltx_ref { color: var(--ink-accent); }
+.paper-text .ltx_cite a.ltx_ref { text-decoration: none; }
+.paper-text a[href^="http"] { color: var(--ink-accent); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--rule); }
+.paper-text .ltx_figure, .paper-text .ltx_table, .paper-text .ltx_float { margin: 28px 0; text-align: center; overflow-x: auto; }
+.paper-text img { display: inline-block; max-width: 100%; height: auto; }
+.paper-text .ltx_flex_figure { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 12px; }
+.paper-text .ltx_flex_break { flex-basis: 100%; }
+.paper-text figcaption, .paper-text .ltx_caption { display: block; margin: 10px auto 0; max-width: 92%; text-align: left; font-size: 14px; line-height: 1.65; color: var(--text-2); }
+.paper-text table.ltx_tabular { margin: 0 auto; border-collapse: collapse; font-size: 14px; line-height: 1.5; }
+.paper-text .ltx_tabular td, .paper-text .ltx_tabular th { padding: 3px 8px; }
+.paper-text .ltx_border_t { border-top: 1px solid var(--text-2); }
+.paper-text .ltx_border_tt { border-top: 2px solid var(--text-2); }
+.paper-text .ltx_border_b { border-bottom: 1px solid var(--text-2); }
+.paper-text .ltx_border_bb { border-bottom: 2px solid var(--text-2); }
+.paper-text .ltx_border_l { border-left: 1px solid var(--text-2); }
+.paper-text .ltx_border_r { border-right: 1px solid var(--text-2); }
+.paper-text .ltx_align_left { text-align: left; }
+.paper-text table.ltx_equation, .paper-text table.ltx_equationgroup { width: 100%; margin: 16px 0; border-collapse: collapse; }
+.paper-text .ltx_eqn_cell { padding: 2px 0; }
+.paper-text .ltx_eqn_center_padleft, .paper-text .ltx_eqn_center_padright { width: 50%; }
+.paper-text .ltx_eqn_eqno { width: 0; white-space: nowrap; text-align: right; color: var(--text-3); padding-left: 12px; }
+.paper-text .ltx_equation, .paper-text .ltx_equationgroup { display: block; overflow-x: auto; }
+.paper-text math { font-size: 1.05em; }
+.paper-text math[display="block"] { display: block; margin: 12px auto; overflow-x: auto; }
+.paper-text .ltx_theorem { margin: 20px 0; padding-left: 14px; border-left: 2px solid var(--rule); }
+.paper-text .ltx_title_theorem { font-size: inherit; margin: 0 0 4px; }
+.paper-text .ltx_proof { margin: 16px 0; }
+.paper-text .ltx_listing { margin: 16px 0; padding: 12px 14px; overflow-x: auto; border-radius: var(--radius); background: var(--surface); font-family: var(--mono); font-size: 13px; line-height: 1.6; text-align: left; }
+.paper-text .ltx_listingline { white-space: pre; }
+.paper-text .ltx_itemize, .paper-text .ltx_enumerate { margin: 0 0 16px; padding-left: 24px; }
+.paper-text .ltx_item { margin: 4px 0; }
+.paper-text .ltx_item > .ltx_tag { margin-left: -24px; display: inline-block; width: 24px; }
+.paper-text li.ltx_item { list-style: none; }
+.paper-text .ltx_note { position: relative; }
+.paper-text .ltx_note_outer { display: none; }
+.paper-text .ltx_note_mark { color: var(--ink-accent); cursor: pointer; font-size: .75em; padding: 0 1px; }
+.paper-text .ltx_bibliography { font-size: 14px; line-height: 1.65; }
+.paper-text .ltx_biblist { padding: 0; }
+.paper-text .ltx_bibitem { list-style: none; margin: 0 0 10px; }
+.paper-text .ltx_bibitem .ltx_tag { display: none; }
+.paper-text .ltx_bibblock { display: inline; margin-right: 4px; }
+.paper-text .ltx_ERROR { padding: 0 4px; border-radius: 3px; background: var(--warn-soft); color: var(--warn); font-family: var(--mono); font-size: .8em; cursor: help; }
+.paper-text code.ltx_tex { padding: 0 4px; border-radius: 3px; background: var(--surface-2); font-family: var(--mono); font-size: .85em; cursor: help; }
+.paper-text .ltx_rule { display: none; }
+.paper-preview {
+  position: fixed; z-index: 60; width: min(460px, calc(100vw - 24px)); max-height: 46vh; overflow: auto; transform: translateX(-50%);
+  padding: 14px 16px; border-radius: var(--radius-card); background: var(--surface); box-shadow: var(--shadow-float), inset 0 0 0 1px var(--rule);
+  animation: fade .15s ease-out both;
+}
+.paper-preview.above { transform: translate(-50%, -100%); }
+.paper-preview .paper-text { font-size: 14px; line-height: 1.65; }
+.paper-preview .paper-text .ltx_figure, .paper-preview .paper-text .ltx_table { margin: 0; }
+.paper-preview .paper-text .ltx_bibblock { display: inline; }
+.paper-preview .ltx_title { margin: 0; font-size: 15px; }

@@ -27,8 +27,10 @@ export interface PaperDetail extends PaperSummary {
   reportNo: string;
   versions: Version[];
   version: number;
-  // mine: the reader added it to their papers
+  // mine: the reader added it to their papers, or marked it read
   mine: boolean;
+  // reading: marked read or not, and the sentence the reader got to
+  reading: { read: boolean; position: string };
 }
 
 // SHARING_NOTE says what a paper's licence lets Keine share of it

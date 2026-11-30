@@ -19,6 +19,7 @@ import { MineView } from '@/views/mine';
 import { NotesView } from '@/views/notes';
 import { NotificationsView } from '@/views/notifications';
 import { PaperView } from '@/views/paper';
+import { PaperReadView } from '@/views/paper-read';
 import { PapersView } from '@/views/papers';
 
 function routeView(path: string, user: User): ReactNode {
@@ -30,6 +31,8 @@ function routeView(path: string, user: User): ReactNode {
   if (e) return <CourseEditView id={Number(e.id)} />;
   const m = match('/courses/:id', path);
   if (m) return <CourseView id={Number(m.id)} />;
+  const pr = match('/papers/:id/read', path);
+  if (pr) return <PaperReadView id={Number(pr.id)} />;
   const pp = match('/papers/:id', path);
   if (pp) return <PaperView id={Number(pp.id)} />;
   if (path.startsWith('/papers')) return <PapersView />;
@@ -51,7 +54,7 @@ interface Chrome { top: 'main' | 'own'; bottom: 'nav' | 'course' | 'none' }
 function chromeFor(path: string): Chrome {
   // a lesson is read full screen: its own top bar, which gives way while
   // reading, and nothing below
-  if (match('/courses/:id/lessons/:lesson', path)) return { top: 'own', bottom: 'none' };
+  if (match('/courses/:id/lessons/:lesson', path) || match('/papers/:id/read', path)) return { top: 'own', bottom: 'none' };
   if (match('/courses/:id', path)) return { top: 'main', bottom: 'course' };
   return { top: 'main', bottom: 'nav' };
 }

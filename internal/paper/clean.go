@@ -57,6 +57,7 @@ func Clean(page []byte, src func(name string) string) (Doc, error) {
 	var doc Doc
 	article.Attr = []html.Attribute{{Key: "class", Val: ltxClasses(attr(article, "class"))}}
 	sanitize(article)
+	markConversionErrors(article)
 	doc.Assets = renameAssets(article, src)
 	wrapLooseParagraphs(article)
 	doc.Sentences = markSentences(article)
@@ -236,6 +237,30 @@ func sanitizeElement(parent, c *html.Node) {
 	}
 	c.Attr = attrs
 	sanitize(c)
+}
+
+// markConversionErrors shows what LaTeXML could not convert for what it
+// is: a formula it could not parse as its TeX, a macro it did not know with
+// a note saying so.
+func markConversionErrors(n *html.Node) {
+	for c := n.FirstChild; c != nil; {
+		next := c.NextSibling
+		if c.Type == html.ElementNode {
+			switch {
+			case c.Data == "math" && hasClass(c, "ltx_math_unparsed"):
+				code := &html.Node{Type: html.ElementNode, Data: "code", DataAtom: atom.Code,
+					Attr: []html.Attribute{{Key: "class", Val: "ltx_tex"}, {Key: "title", Val: "此处公式转换失败，显示 TeX 原文"}}}
+				code.AppendChild(&html.Node{Type: html.TextNode, Data: "$" + attr(c, "alttext") + "$"})
+				n.InsertBefore(code, c)
+				n.RemoveChild(c)
+			case hasClass(c, "ltx_ERROR"):
+				setAttr(c, "title", "此处转换失败")
+			default:
+				markConversionErrors(c)
+			}
+		}
+		c = next
+	}
 }
 
 // unwrap puts c's children where c was.
