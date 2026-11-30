@@ -16,12 +16,14 @@ import (
 )
 
 // AnalysisMessages assembles the request of an analysis of the passage's
-// selection (#131): the whole lesson, or, past the soft limit and as the
+// selection on t (#131): the prompt of a model that searches the web or
+// not (#233), and the whole lesson, or, past the soft limit and as the
 // reader chose, the sections around the selection. related tells which.
 // It fails with *assistant.LengthChoiceError when a choice is needed, and
 // with assistant.ErrContextTooLong when what would go is past the model's
 // window.
-func AnalysisMessages(p course.Passage, quote string, choice assistant.Length, limits assistant.Limits) (msgs []assistant.Message, related bool, err error) {
+func AnalysisMessages(p course.Passage, quote string, choice assistant.Length, t assistant.Turn) (msgs []assistant.Message, related bool, err error) {
+	limits := assistant.LimitsOf(t)
 	sent := passage(p, quote)
 	narrow, err := assistant.ChooseLength(p.Lesson.Markdown, choice, limits)
 	if err != nil {
@@ -30,7 +32,7 @@ func AnalysisMessages(p course.Passage, quote string, choice assistant.Length, l
 	if narrow {
 		sent = relatedSections(p, sent)
 	}
-	msgs = assistant.AnalysisPrompt.Messages(sent)
+	msgs = assistant.AnalysisPromptOf(t).Messages(sent)
 	if assistant.EstimateMessages(msgs) > limits.Input {
 		return nil, false, assistant.ErrContextTooLong
 	}

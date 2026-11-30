@@ -202,3 +202,50 @@ func equal(a, b map[string]int) bool {
 	}
 	return len(a) == len(b)
 }
+
+// hits is a search service with one hit for any query.
+type hits struct{}
+
+func (hits) Search(context.Context, string, int) ([]assistant.SearchHit, bool, error) {
+	return []assistant.SearchHit{{Title: "Raft", URL: "https://raft.github.io/", Summary: "Raft 共识算法。"}}, true, nil
+}
+
+// A standalone entity answered without a search, on a model that can
+// search, fails (#233), though the run asked it to search first.
+func TestAStandaloneEntityMustBeSearched(t *testing.T) {
+	dbURL, files, id, version := privateCourse(t)
+	pool, err := db.Connect(context.Background(), dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	standalone := "<exp_kind>standalone</exp_kind>\n" + good
+	search := assistant.Event{Kind: assistant.EventToolCall, ToolCall: &assistant.ToolCall{ID: "s1", Name: "web_search", Arguments: `{"query":"Raft"}`}}
+	model := &script{steps: []assistant.Event{
+		// the first answers without searching, twice, though asked to
+		text(standalone), text(standalone),
+		// the second searches first
+		search, text(standalone),
+	}}
+	r := &eval.Runner{
+		Courses: course.NewService(pool, files), Mermaid: noDiagrams{},
+		Turn: func(context.Context) (assistant.Turn, error) {
+			return assistant.Turn{Adapter: model, Model: "m-1", Web: &assistant.WebRoute{Search: hits{}}}, nil
+		},
+	}
+	c := eval.Case{ID: "term", Course: id, Version: version, Lesson: "l01", Quote: "任期", Prefix: "分成一个个", SelectionKind: "standalone"}
+	unsearched, err := r.Run(context.Background(), c, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(unsearched.Failures) != 1 || unsearched.Failures[0].Rule != eval.RuleSearchFirst {
+		t.Fatalf("unsearched: %+v", unsearched.Failures)
+	}
+	searched, err := r.Run(context.Background(), c, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if searched.Hard() {
+		t.Fatalf("searched: %+v", searched.Failures)
+	}
+}

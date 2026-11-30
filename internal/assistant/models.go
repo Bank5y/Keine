@@ -700,6 +700,10 @@ type Turn struct {
 	ProviderWeb bool
 }
 
+// Searches tells whether runs on t can search the web: on the Keine tool
+// route or the provider's own.
+func (t Turn) Searches() bool { return t.Web != nil || t.ProviderWeb }
+
 // LongOutput is how many tokens one call of a long output may write on
 // the turn's model: its max output, or a default that every model takes.
 // What a call leaves unwritten, the next call continues (#169).

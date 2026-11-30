@@ -64,6 +64,9 @@ type Meta struct {
 	// reports them.
 	Steps    int `json:"-"`
 	Remedies int `json:"-"`
+	// Kind is the selection kind an analysis named (#233), unknown when it
+	// named none; "" for other turns.
+	Kind SelectionKind `json:"-"`
 }
 
 type ActivityStatus string
@@ -143,6 +146,9 @@ const (
 	internalNote  = "工具内部出错，这次调用没有结果。"
 	transientNote = "这次调用暂时失败了，没有结果。"
 	brokenFormat  = "本次运行%s不可用，请依据已有资料作答，不要编造来源。"
+	// searchFirst asks again for an analysis of a standalone entity that
+	// did not search first (#233)
+	searchFirst   = "你判断选中内容是 standalone（独立实体）。作答前必须先调用 web_search 核实要写的事实，然后再按格式完整作答。"
 	unknownFormat = "没有名为 %s 的工具。可用的工具：%s。"
 )
 
@@ -171,6 +177,11 @@ type Run struct {
 
 // errRunDeadline is what cancels a run whose time is up.
 var errRunDeadline = errors.New("run deadline")
+
+// errSearchFirst cuts off a call whose answer names a standalone entity
+// before the run searched (#233), only while the reader has seen none of
+// it (the kind comes first and is never streamed).
+var errSearchFirst = errors.New("standalone entity answered before a search")
 
 // Analyze runs an analysis on the turn's model and passes each piece of
 // the answer to out as it streams, with an activity for each tool call and
@@ -213,7 +224,9 @@ func Analyze(ctx context.Context, run Run, msgs []Message, out Sink) (Analysis, 
 	if err != nil {
 		return Analysis{}, r.meta(), err
 	}
-	return c.parser.parts(), r.meta(), nil
+	m := r.meta()
+	m.Kind = KindOf(c.parser.get(PartKind))
+	return c.parser.parts(), m, nil
 }
 
 // meta is what the run found, the searches billed (on the Keine tool
@@ -291,6 +304,8 @@ func (r *analysisRun) loop(ctx context.Context, msgs []Message) (called, error) 
 			// it goes on from all the answer wrote so far
 			req.Messages = appendMessages(msgs, Message{Role: RoleAssistant, Content: r.cut.raw, Prefix: true})
 		}
+		// once in a run, an answer may still be sent back to search first
+		r.mayAskSearch = !answering && !r.askedSearch && r.searchUsable()
 		if tools {
 			req.ToolChoice = "auto"
 			if answering {
@@ -298,6 +313,13 @@ func (r *analysisRun) loop(ctx context.Context, msgs []Message) (called, error) 
 			}
 		}
 		c, err := r.call(runCtx, req)
+		if errors.Is(err, errSearchFirst) {
+			r.askedSearch = true
+			msgs = appendMessages(msgs,
+				Message{Role: RoleAssistant, Content: c.raw, Reasoning: c.reasoning},
+				Message{Role: RoleUser, Content: searchFirst})
+			continue
+		}
 		if err != nil {
 			switch {
 			case ctx.Err() != nil:
@@ -449,6 +471,48 @@ type analysisRun struct {
 	// out locally; charged, some call cost anything
 	usage              Usage
 	estimated, charged bool
+	// searched: the run called web_search (or the provider searched),
+	// guarded by mu as tools run at once; askedSearch: an answer was sent
+	// back to search first, which happens once; mayAskSearch: the call
+	// under way may still be (#233). The last two are the loop's own.
+	searched, askedSearch, mayAskSearch bool
+}
+
+// searchUsable tells whether the run can still search and has not: the
+// web is declared, and web_search is not off for the run.
+func (r *analysisRun) searchUsable() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.searched || (r.web == nil && !r.run.Turn.ProviderWeb) {
+		return false
+	}
+	b, ok := r.breakers[ToolWebSearch]
+	return !ok || !b.off
+}
+
+// partClosed hears of each part of an analysis read to its end: one that
+// names a standalone entity cuts the call off while the run may still ask
+// for a search, nothing has reached the reader, and no search ran (the
+// provider's own may have, in this very call). It runs on the loop's
+// goroutine, as the call's events do.
+func (r *analysisRun) partClosed(part Part, text string) error {
+	if part != PartKind || !r.mayAskSearch || r.streamed || KindOf(text) != KindStandalone {
+		return nil
+	}
+	r.mu.Lock()
+	searched := r.searched
+	r.mu.Unlock()
+	if searched {
+		return nil
+	}
+	return errSearchFirst
+}
+
+// markSearched notes that the run searched the web.
+func (r *analysisRun) markSearched() {
+	r.mu.Lock()
+	r.searched = true
+	r.mu.Unlock()
 }
 
 // breaker is how a tool fared in this run (#117): it is off after an
@@ -536,6 +600,7 @@ func (r *analysisRun) call(ctx context.Context, req Request) (called, error) {
 			}
 			return nil
 		})
+		p.onClose = r.partClosed
 	}
 	res, err := r.stream(ctx, req, func(e Event) error {
 		if r.past(r.run.Deadline) {
@@ -585,6 +650,9 @@ func (r *analysisRun) call(ctx context.Context, req Request) (called, error) {
 			w := e.Web
 			if w == nil {
 				return nil
+			}
+			if w.Kind == ToolWebSearch {
+				r.markSearched()
 			}
 			if err := r.out.Activity(Activity{ID: "web-" + w.ID, Kind: w.Kind, Target: w.Target, Status: w.Status, Reason: w.Reason}); err != nil {
 				return sinkError{err}
@@ -714,6 +782,9 @@ func (r *analysisRun) runTool(ctx context.Context, id string, c ToolCall) string
 	r.mu.Unlock()
 	if off {
 		return offNote(c.Name)
+	}
+	if c.Name == ToolWebSearch {
+		r.markSearched()
 	}
 	act := Activity{ID: id, Kind: c.Name, Target: safeTarget(t, c.Arguments), Status: ActivityRunning}
 	_ = r.out.Activity(act)

@@ -33,6 +33,7 @@ var mermaidKinds = []string{"flowchart TD", "sequenceDiagram", "stateDiagram-v2"
 // checkAnalysis lists what is wrong with a finished answer, in words the
 // model is shown when asked to answer again; none means it is valid.
 func checkAnalysis(raw string, p *tagParser) []string {
+	p.finish()
 	var problems []string
 	add := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
 	if rawToolCall.MatchString(raw) {
@@ -103,6 +104,14 @@ func checkMermaid(body string) []string {
 		}
 	}
 	return problems
+}
+
+// AnswerKind is the selection kind a finished answer named (#233), read
+// as the loop reads it: unknown when it named none.
+func AnswerKind(raw string) SelectionKind {
+	p := newTagParser(func(Part, string) error { return nil })
+	_ = p.feed(raw)
+	return KindOf(p.get(PartKind))
 }
 
 // CheckAnalysis reads a finished answer as the loop does and checks it
