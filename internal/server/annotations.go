@@ -171,14 +171,17 @@ func (s *Server) deleteNote(w http.ResponseWriter, r *http.Request) {
 func (s *Server) myAnnotations(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	var f course.NoteFilter
-	if v := q.Get("course"); v != "" {
-		id, err := strconv.ParseInt(v, 10, 64)
-		if err != nil || id <= 0 {
-			writeError(w, http.StatusBadRequest, "bad_request", "筛选条件不合法")
-			return
+	for key, to := range map[string]*int64{"course": &f.CourseID, "paper": &f.PaperID} {
+		if v := q.Get(key); v != "" {
+			id, err := strconv.ParseInt(v, 10, 64)
+			if err != nil || id <= 0 {
+				writeError(w, http.StatusBadRequest, "bad_request", "筛选条件不合法")
+				return
+			}
+			*to = id
 		}
-		f.CourseID = id
 	}
+	f.Kind = q.Get("kind")
 	f.Style, f.Color, f.Query, f.Sort = course.Style(q.Get("style")), q.Get("color"), q.Get("q"), q.Get("sort")
 	switch q.Get("noted") {
 	case "", "0", "false":

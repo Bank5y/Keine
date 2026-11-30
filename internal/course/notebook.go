@@ -28,13 +28,18 @@ type NoteLesson struct {
 	Chapter string `json:"chapter"`
 }
 
-// NoteEntry is one card of the notes page: an annotation with where it is.
+// NoteRef names the course or the paper an annotation is on.
+type NoteRef struct {
+	ID    int64  `json:"id"`
+	Title string `json:"title"`
+}
+
+// NoteEntry is one card of the notes page: an annotation with where it is,
+// a lesson of a course or a paper.
 type NoteEntry struct {
 	Annotation
-	Course struct {
-		ID    int64  `json:"id"`
-		Title string `json:"title"`
-	} `json:"course"`
+	Course *NoteRef `json:"course,omitempty"`
+	Paper  *NoteRef `json:"paper,omitempty"`
 	// Lesson is nil when the course no longer has the lesson.
 	Lesson *NoteLesson `json:"lesson"`
 	// courseAt, lessonAt order the entry by its course and lesson; file and
@@ -47,6 +52,8 @@ type NoteEntry struct {
 type Notebook struct {
 	Annotations []NoteEntry  `json:"annotations"`
 	Courses     []NoteCourse `json:"courses"`
+	// Papers are the papers the viewer annotated, as Courses are.
+	Papers []NoteCourse `json:"papers"`
 }
 
 // noteLesson is a lesson of a course as the viewer reads it.
@@ -96,6 +103,10 @@ func (s *Service) readableLessons(ctx context.Context, sm Summary, ret *retentio
 // NoteFilter narrows the notes page; empty fields match everything.
 type NoteFilter struct {
 	CourseID int64
+	PaperID  int64
+	// Kind is "course" or "paper": the annotations on courses only, or on
+	// papers only.
+	Kind string
 	// Style is underline or highlight; Color a highlight colour.
 	Style Style
 	Color string
@@ -126,7 +137,8 @@ func (f NoteFilter) matches(a Annotation) bool {
 }
 
 func (f NoteFilter) valid() bool {
-	return (f.Style == "" || f.Style == StyleUnderline || f.Style == StyleHighlight) &&
+	return (f.Kind == "" || f.Kind == "course" || f.Kind == "paper") &&
+		(f.Style == "" || f.Style == StyleUnderline || f.Style == StyleHighlight) &&
 		(f.Color == "" || highlightColors[f.Color]) &&
 		(f.Sort == "" || f.Sort == SortTime || f.Sort == SortText)
 }
@@ -159,19 +171,19 @@ func (s *Service) Notebook(ctx context.Context, viewer auth.User, f NoteFilter) 
 	if !f.valid() {
 		return Notebook{}, ErrBadInput
 	}
-	rows, err := s.db.Query(ctx, "SELECT course_id, lesson_key, "+annotationColumns+`
+	rows, err := s.db.Query(ctx, "SELECT coalesce(course_id, 0), lesson_key, coalesce(paper_id, 0), "+annotationColumns+`
 		FROM annotations WHERE user_id = $1 ORDER BY created_at DESC, id DESC`, viewer.ID)
 	if err != nil {
 		return Notebook{}, err
 	}
 	type row struct {
-		courseID int64
-		key      string
-		a        Annotation
+		courseID, paperID int64
+		key               string
+		a                 Annotation
 	}
 	all, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
 		var x row
-		err := scanAnnotation(r, &x.a, &x.courseID, &x.key)
+		err := scanAnnotation(r, &x.a, &x.courseID, &x.key, &x.paperID)
 		return x, err
 	})
 	if err != nil {
@@ -184,8 +196,30 @@ func (s *Service) Notebook(ctx context.Context, viewer auth.User, f NoteFilter) 
 		lessons map[string]noteLesson
 	}
 	courses := map[int64]*opened{}
-	nb := Notebook{Annotations: []NoteEntry{}, Courses: []NoteCourse{}}
+	nb := Notebook{Annotations: []NoteEntry{}, Courses: []NoteCourse{}, Papers: []NoteCourse{}}
+	papers := map[int64]int{}
 	for _, x := range all {
+		if x.paperID != 0 {
+			at, seen := papers[x.paperID]
+			if !seen {
+				var title string
+				if err := s.db.QueryRow(ctx, "SELECT title FROM papers WHERE id = $1", x.paperID).Scan(&title); err != nil {
+					return Notebook{}, err
+				}
+				at = len(nb.Papers)
+				papers[x.paperID] = at
+				nb.Papers = append(nb.Papers, NoteCourse{ID: x.paperID, Title: title})
+			}
+			if !f.matches(x.a) {
+				continue
+			}
+			nb.Papers[at].Count++
+			if f.Kind != "course" && f.CourseID == 0 && (f.PaperID == 0 || f.PaperID == x.paperID) {
+				// papers come after every course in text order
+				nb.Annotations = append(nb.Annotations, NoteEntry{Annotation: x.a, Paper: &NoteRef{x.paperID, nb.Papers[at].Title}, courseAt: 1 << 30, lessonAt: at})
+			}
+			continue
+		}
 		c, seen := courses[x.courseID]
 		if !seen {
 			sm, ret, err := s.open(ctx, viewer, x.courseID, "")
@@ -207,8 +241,7 @@ func (s *Service) Notebook(ctx context.Context, viewer auth.User, f NoteFilter) 
 		if c == nil || !f.matches(x.a) {
 			continue
 		}
-		e := NoteEntry{Annotation: x.a, courseAt: c.at, dir: c.sm.FilesDir}
-		e.Course.ID, e.Course.Title = c.sm.ID, c.sm.Title
+		e := NoteEntry{Annotation: x.a, Course: &NoteRef{c.sm.ID, c.sm.Title}, courseAt: c.at, dir: c.sm.FilesDir}
 		if l, ok := c.lessons[x.key]; ok {
 			e.Lesson, e.lessonAt, e.file = &l.NoteLesson, l.at, l.file
 		} else if c.sm.Retention != "" {
@@ -217,7 +250,7 @@ func (s *Service) Notebook(ctx context.Context, viewer auth.User, f NoteFilter) 
 			e.lessonAt = len(c.lessons)
 		}
 		nb.Courses[c.at].Count++
-		if f.CourseID == 0 || f.CourseID == c.sm.ID {
+		if f.Kind != "paper" && f.PaperID == 0 && (f.CourseID == 0 || f.CourseID == c.sm.ID) {
 			nb.Annotations = append(nb.Annotations, e)
 		}
 	}
@@ -236,7 +269,7 @@ func (s *Service) locateEntries(ctx context.Context, entries []NoteEntry) error 
 	texts := map[[2]any]anchor.Text{}
 	for i := range entries {
 		e := &entries[i]
-		if e.Lesson == nil || e.file == "" {
+		if e.Course == nil || e.Lesson == nil || e.file == "" {
 			continue
 		}
 		k := [2]any{e.Course.ID, e.Lesson.ID}

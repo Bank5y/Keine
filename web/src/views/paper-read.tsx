@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEven
 import { createPortal } from 'react-dom';
 import { ArrowLeft, Check, List, RotateCw } from 'lucide-react';
 import { toast } from 'sonner';
+import { Annotator } from '@/components/annotator';
 import { Empty } from '@/components/common';
 import { Drawer } from '@/components/drawer';
 import { Skeleton } from '@/components/skeleton';
@@ -33,6 +34,9 @@ export function PaperReadView({ id }: { id: number }) {
   const [read, setRead] = useState(false);
   const [drawer, setDrawer] = useState(false);
   const body = useRef<HTMLDivElement>(null);
+  // the rendered text and the rail of notes, for the annotator
+  const [textEl, setTextEl] = useState<HTMLDivElement | null>(null);
+  const [rail, setRail] = useState<HTMLElement | null>(null);
   const asked = useRef(false);
 
   const load = () => api<{ paper: PaperDetail; text: TextStatus }>('GET', `/api/papers/${id}`).then((r) => {
@@ -91,7 +95,7 @@ export function PaperReadView({ id }: { id: number }) {
   const outlineNav = <OutlineNav entries={text?.outline ?? []} active={active} onPick={jump} />;
 
   return (
-    <div className="page enter docs paper-docs">
+    <div className="page enter docs paper-docs with-notes">
       {narrow ? createPortal(
         <header className={cn('lesson-bar', !barShown && 'away')} inert={!barShown}>
           <Link className="lesson-bar-btn" href={`/papers/${id}`} aria-label="返回论文"><ArrowLeft /></Link>
@@ -112,7 +116,7 @@ export function PaperReadView({ id }: { id: number }) {
         {!err && status && !text ? <Waiting p={p} status={status} onRetry={retry} /> : null}
         {text ? (
           <article className="paper-doc fresh" onClick={preview.onClick} onMouseOver={preview.onOver} onMouseOut={preview.onOut}>
-            <div className="paper-text" ref={body} dangerouslySetInnerHTML={html} />
+            <div className="paper-text" ref={(el) => { body.current = el; setTextEl(el); }} dangerouslySetInnerHTML={html} />
             <div className="paper-source">{textSource({ state: 'ready', source: text.source as 'arxiv' | 'ar5iv', version: text.version, personal: false })} · <a href={arxivURL(p?.arxivId ?? '', 'abs')} target="_blank" rel="noreferrer">在 arXiv 查看</a></div>
             <div className="done-bar">
               {read ? <><span className="ok"><Check />这篇论文已读</span><Button variant="text" size="bare" onClick={() => markRead(false)}>标为未读</Button></>
@@ -120,8 +124,10 @@ export function PaperReadView({ id }: { id: number }) {
             </div>
           </article>
         ) : null}
+        {text ? <Annotator key={`annotations-${text.id}`} paperId={id} root={textEl} rail={rail} /> : null}
         {!err && !status ? <ReaderSkeleton /> : null}
       </div>
+      <aside className="docs-notes" ref={setRail} aria-label="笔记" />
       <aside className="docs-side docs-right paper-outline" aria-label="节目录">{text ? outlineNav : null}</aside>
       <Drawer open={drawer} onOpenChange={setDrawer} side="right" title="节目录">{outlineNav}</Drawer>
       {preview.shown ? <PreviewBox {...preview.shown} onEnter={preview.keep} onLeave={preview.hide} /> : null}

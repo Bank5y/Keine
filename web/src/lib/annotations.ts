@@ -33,15 +33,30 @@ export type AnnotationState = 'attached' | 'pending' | 'changed' | 'deleted';
 export const STATE_LABEL: Record<Exclude<AnnotationState, 'attached'>, string> = { pending: '待迁移', changed: '原文已变化', deleted: '原文已删除' };
 
 // The notes page: every annotation of the reader's, with where it is.
+// An entry is on a lesson of a course, or on a paper (#252).
 export interface NoteEntry extends Annotation {
   createdAt: string;
   updatedAt: string;
-  course: { id: number; title: string };
-  // null when the course no longer has the lesson
+  course?: { id: number; title: string };
+  paper?: { id: number; title: string };
+  // null when the course no longer has the lesson, and on a paper
   lesson: { id: number; title: string; chapter: string } | null;
 }
 export interface NoteCourse { id: number; title: string; count: number }
-export interface Notebook { annotations: NoteEntry[]; courses: NoteCourse[] }
+export interface Notebook { annotations: NoteEntry[]; courses: NoteCourse[]; papers: NoteCourse[] }
+
+// the address that opens a paper at one of its annotations
+export const paperAnnotationURL = (paperId: number, id: number) => `/papers/${paperId}/read${ANNOTATION_HASH}${id}`;
+
+// NoteSource is what the notes page narrows to: every course and paper,
+// one course, one paper, or all the courses or all the papers.
+export type NoteSource = { kind: 'all' } | { kind: 'course' | 'paper'; id?: number };
+// sourceParams are the notebook query's parameters for a source.
+export function sourceParams(s: NoteSource): Record<string, string> {
+  if (s.kind === 'all') return {};
+  if (s.id != null) return { [s.kind]: String(s.id) };
+  return { kind: s.kind };
+}
 export type NoteSort = 'time' | 'text';
 
 // the address that opens a lesson at one of its annotations
@@ -68,32 +83,56 @@ const SPACE = /[\s\u0085\uFEFF]/u;
 // how much text before and after a selection a quote keeps
 const CONTEXT = 32;
 
-interface Char { node: Text; offset: number; len: number }
+// A character of the text: in a text node, or of a formula, which counts
+// as one unit written as its TeX (atom: node is the <math> element).
+interface Char { node: Node; offset: number; len: number; atom?: boolean }
 
 // Page furniture inside the rendered text (a code block's title bar, say) is
-// not lesson text; it is marked data-chrome and skipped.
-const CHROME = '[data-chrome]';
+// not lesson text; it is marked data-chrome and skipped. So is a paper's
+// footnote, which the server leaves out of the text as well.
+const CHROME = '[data-chrome], .ltx_note';
+
+// atomText is what a formula of a paper counts as: its TeX between dollars,
+// as the server reads it; '' for anything else.
+function atomText(el: Element): string {
+  const tex = el.localName === 'math' ? el.getAttribute('alttext') : null;
+  return tex ? `$${tex}$` : '';
+}
 
 export class TextMap {
   private chars: Char[] = [];
   private visible = '';
-  // the lesson's text nodes and where each starts in raw
-  private nodes: { node: Text; start: number }[] = [];
+  // the lesson's text nodes (and a paper's formulas) and where each starts
+  // in raw
+  private nodes: { node: Node; start: number }[] = [];
   private raw = '';
   private chrome: Element[];
 
   constructor(root: HTMLElement) {
     this.chrome = Array.from(root.querySelectorAll(CHROME));
-    const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-      acceptNode: (n) => (n.parentElement?.closest(CHROME) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+    const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, {
+      acceptNode: (n) => {
+        if (n.nodeType === Node.ELEMENT_NODE) {
+          const el = n as Element;
+          if (el.matches(CHROME)) return NodeFilter.FILTER_REJECT;
+          return atomText(el) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+        }
+        const p = n.parentElement;
+        if (p?.closest(CHROME)) return NodeFilter.FILTER_REJECT;
+        // the text inside a formula is the formula's: it is read as its TeX
+        const math = p?.closest('math');
+        return math && atomText(math) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+      },
     });
     const out: string[] = [];
-    for (let n = w.nextNode() as Text | null; n; n = w.nextNode() as Text | null) {
+    for (let n = w.nextNode(); n; n = w.nextNode()) {
+      const atom = n.nodeType === Node.ELEMENT_NODE;
+      const data = atom ? atomText(n as Element) : (n as Text).data;
       this.nodes.push({ node: n, start: this.raw.length });
-      this.raw += n.data;
+      this.raw += data;
       let off = 0;
-      for (const ch of n.data) {
-        if (!SPACE.test(ch)) { this.chars.push({ node: n, offset: off, len: ch.length }); out.push(ch); }
+      for (const ch of data) {
+        if (!SPACE.test(ch)) { this.chars.push({ node: n, offset: off, len: ch.length, atom }); out.push(ch); }
         off += ch.length;
       }
     }
@@ -111,8 +150,8 @@ export class TextMap {
     const out: Range[] = [];
     const span = (a: Char, b: Char) => {
       const r = document.createRange();
-      r.setStart(a.node, a.offset);
-      r.setEnd(b.node, b.offset + b.len);
+      if (a.atom) r.setStartBefore(a.node); else r.setStart(a.node, a.offset);
+      if (b.atom) r.setEndAfter(b.node); else r.setEnd(b.node, b.offset + b.len);
       return r;
     };
     let first = this.chars[start];

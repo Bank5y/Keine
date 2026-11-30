@@ -5,7 +5,7 @@ import { Empty, ErrorBox, PageHead } from '@/components/common';
 import { Facet, facetItems } from '@/components/facet';
 import { FilterBar, FilterButton } from '@/components/filter-button';
 import { api, ApiError } from '@/lib/api';
-import { COLOR_LABEL, HIGHLIGHT_COLORS, STATE_LABEL, annotationURL, lookName, type AnnotationStyle, type HighlightColor, type NoteEntry, type Notebook, type NoteSort } from '@/lib/annotations';
+import { COLOR_LABEL, HIGHLIGHT_COLORS, STATE_LABEL, annotationURL, lookName, paperAnnotationURL, sourceParams, type AnnotationStyle, type HighlightColor, type NoteEntry, type Notebook, type NoteSort, type NoteSource } from '@/lib/annotations';
 import { Link } from '@/lib/router';
 import { useNarrow } from '@/lib/use-narrow';
 import { cn } from '@/lib/utils';
@@ -27,7 +27,8 @@ const when = (iso: string) => new Date(iso).toLocaleString('zh-CN', { year: 'num
 export function NotesView() {
   const [book, setBook] = useState<Notebook | null>(null);
   const [err, setErr] = useState('');
-  const [course, setCourse] = useState<number | null>(null);
+  const [source, setSource] = useState<NoteSource>({ kind: 'all' });
+  const course = source.kind === 'course' && source.id != null ? source.id : null;
   const narrow = useNarrow();
   const [style, setStyle] = useState<AnnotationStyle | ''>('');
   const [color, setColor] = useState<HighlightColor | ''>('');
@@ -43,8 +44,7 @@ export function NotesView() {
 
   useEffect(() => {
     let alive = true;
-    const p = new URLSearchParams({ sort });
-    if (course != null) p.set('course', String(course));
+    const p = new URLSearchParams({ sort, ...sourceParams(source) });
     if (style) p.set('style', style);
     if (color) p.set('color', color);
     if (noted) p.set('noted', '1');
@@ -53,11 +53,14 @@ export function NotesView() {
       .then((b) => { if (alive) { setBook(b); setErr(''); } })
       .catch((e) => { if (alive) setErr(e.message); });
     return () => { alive = false; };
-  }, [course, style, color, noted, sort, q]);
+  }, [source, style, color, noted, sort, q]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const total = book?.courses.reduce((n, c) => n + c.count, 0) ?? 0;
+  const courseTotal = book?.courses.reduce((n, c) => n + c.count, 0) ?? 0;
+  const paperTotal = book?.papers.reduce((n, c) => n + c.count, 0) ?? 0;
+  const total = courseTotal + paperTotal;
+  const is = (kind: NoteSource['kind'], id?: number) => source.kind === kind && (source as { id?: number }).id === id;
   const filtered = !!(style || color || noted || q);
-  const nothingYet = book && !book.courses.length;
+  const nothingYet = book && !book.courses.length && !book.papers.length;
   const picked = book?.courses.find((c) => c.id === course);
 
   const saved = (id: number, note: string | null) =>
@@ -81,10 +84,10 @@ export function NotesView() {
 
   return (
     <div className="page enter">
-      {narrow ? <PageHead title="笔记" /> : <PageHead kicker="Notes" title="笔记" sub="你在各门课程里做的标注和笔记。点原文回到它在讲里的位置。" />}
+      {narrow ? <PageHead title="笔记" /> : <PageHead kicker="Notes" title="笔记" sub="你在课程和论文里做的标注和笔记。点原文回到它在正文里的位置。" />}
       {err ? <ErrorBox message={err} /> : null}
       {nothingYet ? (
-        <Empty glyph="札" title="还没有标注">在专栏文章里选中一段文字, 就可以用横线或荧光笔标出, 也可以写笔记。</Empty>
+        <Empty glyph="札" title="还没有标注">在专栏文章或论文里选中一段文字, 就可以用横线或荧光笔标出, 也可以写笔记。</Empty>
       ) : null}
       {book && !nothingYet && narrow ? (
         <div className="notes-narrow">
@@ -94,8 +97,17 @@ export function NotesView() {
           </label>
           {/* the course column folds into 全部课程; style and colour exclude each other as on the desktop */}
           <FilterBar count={null} unit="条标注">
-            <FilterButton label="全部课程" value={course == null ? '' : String(course)} options={book.courses.map((c) => ({ value: String(c.id), label: c.title }))}
-              onChange={(v) => setCourse(v ? Number(v) : null)} />
+            <FilterButton label="全部" value={source.kind === 'all' ? '' : `${source.kind}:${source.id ?? ''}`}
+              options={[
+                ...(book.papers.length ? [{ value: 'course:', label: '全部课程' }, { value: 'paper:', label: '全部论文' }] : []),
+                ...book.courses.map((c) => ({ value: `course:${c.id}`, label: c.title })),
+                ...book.papers.map((c) => ({ value: `paper:${c.id}`, label: c.title })),
+              ]}
+              onChange={(v) => {
+                if (!v) { setSource({ kind: 'all' }); return; }
+                const [kind, id] = v.split(':');
+                setSource({ kind: kind as 'course' | 'paper', id: id ? Number(id) : undefined });
+              }} />
             <FilterButton label="样式" value={style} options={styleOptions} onChange={pickStyle} />
             <FilterButton label="颜色" value={color} options={colorOptions} onChange={pickColor} />
           </FilterBar>
@@ -113,11 +125,26 @@ export function NotesView() {
       {book && !nothingYet && !narrow ? (
         <div className="notes">
           <nav className="notes-courses" aria-label="课程">
-            <button type="button" className={cn('nc', course == null && 'active')} aria-pressed={course == null} onClick={() => setCourse(null)}>
-              <span className="t">全部课程</span><span className="n">{total}</span>
+            <button type="button" className={cn('nc', source.kind === 'all' && 'active')} aria-pressed={source.kind === 'all'} onClick={() => setSource({ kind: 'all' })}>
+              <span className="t">{book.papers.length ? '全部' : '全部课程'}</span><span className="n">{total}</span>
             </button>
+            {book.papers.length && book.courses.length ? (
+              <button type="button" className={cn('nc nc-group', is('course') && 'active')} aria-pressed={is('course')} onClick={() => setSource({ kind: 'course' })}>
+                <span className="t">课程</span><span className="n">{courseTotal}</span>
+              </button>
+            ) : null}
             {book.courses.map((c) => (
-              <button key={c.id} type="button" className={cn('nc', course === c.id && 'active', !c.count && 'none')} aria-pressed={course === c.id} onClick={() => setCourse(c.id)}>
+              <button key={c.id} type="button" className={cn('nc', is('course', c.id) && 'active', !c.count && 'none')} aria-pressed={is('course', c.id)} onClick={() => setSource({ kind: 'course', id: c.id })}>
+                <span className="t">{c.title}</span><span className="n">{c.count}</span>
+              </button>
+            ))}
+            {book.papers.length ? (
+              <button type="button" className={cn('nc nc-group', is('paper') && 'active')} aria-pressed={is('paper')} onClick={() => setSource({ kind: 'paper' })}>
+                <span className="t">论文</span><span className="n">{paperTotal}</span>
+              </button>
+            ) : null}
+            {book.papers.map((c) => (
+              <button key={`p${c.id}`} type="button" className={cn('nc', is('paper', c.id) && 'active', !c.count && 'none')} aria-pressed={is('paper', c.id)} onClick={() => setSource({ kind: 'paper', id: c.id })}>
                 <span className="t">{c.title}</span><span className="n">{c.count}</span>
               </button>
             ))}
@@ -188,7 +215,7 @@ function NoteCardView({ a, onSaved, narrow }: { a: NoteEntry; onSaved: (id: numb
   const meta = (
     <div className="nb-meta">
       <span className="nb-where">
-        <span className="nb-course">{a.course.title}</span>
+        <span className="nb-course">{a.paper ? <><span className="nb-kind">论文</span>{a.paper.title}</> : a.course?.title}</span>
         {a.lesson ? <><span className="sep">{narrow ? '·' : '/'}</span><span className="nb-lesson" title={a.lesson.chapter}>{a.lesson.title}</span></> : null}
       </span>
       <span className="nb-badges">
@@ -200,7 +227,9 @@ function NoteCardView({ a, onSaved, narrow }: { a: NoteEntry; onSaved: (id: numb
   return (
     <li className={cn('nb-card', narrow && `narrow look-${lookName(a)}`)} data-annotation={a.id}>
       {narrow ? null : meta}
-      {a.lesson ? (
+      {a.paper ? (
+        <Link className="nb-quote" href={paperAnnotationURL(a.paper.id, a.id)} title="回到原文">{quote}</Link>
+      ) : a.lesson && a.course ? (
         <Link className="nb-quote" href={annotationURL(a.course.id, a.lesson.id, a.id)} title="回到原文">{quote}</Link>
       ) : (
         <div className="nb-quote">{quote}</div>

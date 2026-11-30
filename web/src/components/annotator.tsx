@@ -71,9 +71,12 @@ type Editing =
 // migration; only attached annotations show in the text. On a narrow
 // screen the lesson's top bar holds, in barSlot, how many explorations the
 // lesson has, which opens their list.
-export function Annotator({ courseId, lessonId, root, rail, barSlot, onPending }: {
-  courseId: number; lessonId: number; root: HTMLElement | null; rail: HTMLElement | null; barSlot?: HTMLElement | null; onPending?: (n: number) => void;
+// It works on a lesson (courseId and lessonId) or on a paper (paperId,
+// #252); a paper takes annotations only until it takes analyses too.
+export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, barSlot, onPending }: {
+  courseId?: number; lessonId?: number; paperId?: number; root: HTMLElement | null; rail: HTMLElement | null; barSlot?: HTMLElement | null; onPending?: (n: number) => void;
 }) {
+  const annotationsPath = paperId ? `/api/papers/${paperId}/annotations` : `/api/courses/${courseId}/lessons/${lessonId}/annotations`;
   const [anns, setAnns] = useState<Annotation[]>([]);
   const map = useTextMap(root);
   const placed = useMemo(() => {
@@ -134,20 +137,21 @@ export function Annotator({ courseId, lessonId, root, rail, barSlot, onPending }
 
   useEffect(() => {
     let alive = true;
-    api<{ annotations: Annotation[] }>('GET', `/api/courses/${courseId}/lessons/${lessonId}/annotations`)
+    api<{ annotations: Annotation[] }>('GET', annotationsPath)
       .then((r) => {
         if (!alive) return;
         setAnns(r.annotations.filter((a) => a.state === 'attached'));
         onPending?.(r.annotations.filter((a) => a.state === 'pending').length);
       }).catch(() => {});
     return () => { alive = false; };
-  }, [courseId, lessonId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [annotationsPath]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
+    if (paperId) return undefined;
     let alive = true;
     listExplorations(courseId, lessonId).then((list) => { if (alive) setExps(list); }).catch(() => {});
     return () => { alive = false; };
-  }, [courseId, lessonId]);
+  }, [courseId, lessonId, paperId]);
 
   // the sheet goes once the reader reads on under it; a wide screen closes it
   useEffect(() => {
@@ -282,7 +286,7 @@ export function Annotator({ courseId, lessonId, root, rail, barSlot, onPending }
     const from = pick ?? (editing && 'quote' in editing ? editing : null);
     if (!from) return;
     try {
-      const a = await api<Annotation>('POST', `/api/courses/${courseId}/lessons/${lessonId}/annotations`, { ...look, ...from.quote, ...(note ? { note } : {}) });
+      const a = await api<Annotation>('POST', annotationsPath, { ...look, ...from.quote, ...(note ? { note } : {}) });
       setAnns((list) => [...list, a]);
       getSelection()?.removeAllRanges();
       setPick(null);
@@ -376,7 +380,7 @@ export function Annotator({ courseId, lessonId, root, rail, barSlot, onPending }
         <span className="ann-sep" />
         <span className="ann-acts">
           <button type="button" className="ann-btn" onClick={() => { setEditing({ spot: pick.spot, quote: pick.quote, ranges: [pick.range], look: { style: 'highlight', color: 'yellow' }, draft: '' }); setPick(null); }}><NotebookPen />写笔记</button>
-          <AnalyzeButton unavailable={unavailable || (pick.overlaps ? OVERLAP_TEXT : '')} onAnalyze={() => analyze(pick.quote, [pick.range])} />
+          {paperId ? null : <AnalyzeButton unavailable={unavailable || (pick.overlaps ? OVERLAP_TEXT : '')} onAnalyze={() => analyze(pick.quote, [pick.range])} />}
         </span>
       </Floating>
     );

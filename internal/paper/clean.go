@@ -538,3 +538,13 @@ func PlainText(n *html.Node) string {
 	walk(n)
 	return b.String()
 }
+
+// TextOf is the text of a stored paper text as annotations quote it (see
+// PlainText).
+func TextOf(stored string) string {
+	root, err := html.Parse(strings.NewReader(stored))
+	if err != nil {
+		return ""
+	}
+	return PlainText(root)
+}

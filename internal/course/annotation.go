@@ -229,13 +229,13 @@ func (s *Service) setNote(ctx context.Context, viewer auth.User, id int64, note 
 
 // DeleteAnnotation removes one of the viewer's annotations.
 func (s *Service) DeleteAnnotation(ctx context.Context, viewer auth.User, id int64) error {
-	var courseID int64
+	var courseID *int64 // nil on a paper
 	err := s.db.QueryRow(ctx, "DELETE FROM annotations WHERE id = $1 AND user_id = $2 RETURNING course_id", id, viewer.ID).Scan(&courseID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrAnnotationNotFound
 	}
-	if err != nil {
+	if err != nil || courseID == nil {
 		return err
 	}
-	return clearPendingNotices(ctx, s.db, courseID, viewer.ID)
+	return clearPendingNotices(ctx, s.db, *courseID, viewer.ID)
 }

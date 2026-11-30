@@ -8,6 +8,8 @@ import (
 	"path"
 	"strconv"
 
+	"github.com/Bank5y/keine/internal/anchor"
+	"github.com/Bank5y/keine/internal/course"
 	"github.com/Bank5y/keine/internal/paper"
 )
 
@@ -188,4 +190,46 @@ func (s *Server) setPaperReading(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// paperText is the paper's text the reader reads, as annotations are
+// found in it.
+func (s *Server) paperText(w http.ResponseWriter, r *http.Request) (int64, anchor.Text, bool) {
+	id, ok := paperIDParam(w, r)
+	if !ok {
+		return 0, anchor.Text{}, false
+	}
+	t, err := s.papers.ReadText(r.Context(), currentUser(r).ID, id)
+	if !writePaperError(w, r, err) {
+		return 0, anchor.Text{}, false
+	}
+	return id, anchor.NewText(paper.TextOf(t.HTML)), true
+}
+
+func (s *Server) listPaperAnnotations(w http.ResponseWriter, r *http.Request) {
+	id, text, ok := s.paperText(w, r)
+	if !ok {
+		return
+	}
+	list, err := s.courses.PaperAnnotations(r.Context(), currentUser(r), id, text)
+	if !writeAnnotationError(w, r, err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"annotations": list})
+}
+
+func (s *Server) createPaperAnnotation(w http.ResponseWriter, r *http.Request) {
+	id, text, ok := s.paperText(w, r)
+	if !ok {
+		return
+	}
+	var in course.NewAnnotation
+	if !readJSON(w, r, &in) {
+		return
+	}
+	a, err := s.courses.AnnotatePaper(r.Context(), currentUser(r), id, text, in)
+	if !writeAnnotationError(w, r, err) {
+		return
+	}
+	writeJSON(w, http.StatusCreated, a)
 }
