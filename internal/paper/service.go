@@ -1,0 +1,207 @@
+package paper
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// ErrNotFound is a paper not in the library.
+var ErrNotFound = errors.New("paper not found")
+
+// Service keeps the paper library.
+type Service struct {
+	db     *pgxpool.Pool
+	source Source
+}
+
+func NewService(db *pgxpool.Pool, source Source) *Service {
+	return &Service{db: db, source: source}
+}
+
+// Summary is a paper as the library lists it.
+type Summary struct {
+	ID          int64     `json:"id"`
+	ArxivID     string    `json:"arxivId"`
+	Title       string    `json:"title"`
+	Authors     []string  `json:"authors"`
+	Category    Category  `json:"category"`
+	Licence     string    `json:"licence"`
+	LicenceName string    `json:"licenceName"`
+	Sharing     Sharing   `json:"sharing"`
+	Submitted   time.Time `json:"submittedAt"`
+	Added       time.Time `json:"addedAt"`
+	Withdrawn   bool      `json:"withdrawn"`
+}
+
+// Detail is a paper as its card shows it.
+type Detail struct {
+	Summary
+	Abstract   string     `json:"abstract"`
+	Categories []Category `json:"categories"`
+	Comments   string     `json:"comments"`
+	JournalRef string     `json:"journalRef"`
+	DOI        string     `json:"doi"`
+	ReportNo   string     `json:"reportNo"`
+	Versions   []Version  `json:"versions"`
+	Version    int        `json:"version"`
+	Mine       bool       `json:"mine"`
+}
+
+// Add puts the paper input names in the library, or finds it there, and in
+// the reader's papers. created tells whether it is new to the library.
+func (s *Service) Add(ctx context.Context, userID int64, input string) (id int64, created bool, err error) {
+	arxivID, err := ParseID(input)
+	if err != nil {
+		return 0, false, err
+	}
+	err = s.db.QueryRow(ctx, "SELECT id FROM papers WHERE arxiv_id = $1", arxivID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		var m Meta
+		if m, err = s.source.Meta(ctx, arxivID); err != nil {
+			return 0, false, err
+		}
+		if id, created, err = s.insert(ctx, userID, arxivID, m); err != nil {
+			return 0, false, err
+		}
+	} else if err != nil {
+		return 0, false, err
+	}
+	_, err = s.db.Exec(ctx, `
+		INSERT INTO paper_readers (user_id, paper_id, added_at) VALUES ($1, $2, now())
+		ON CONFLICT (user_id, paper_id) DO UPDATE SET added_at = coalesce(paper_readers.added_at, now())`, userID, id)
+	return id, created, err
+}
+
+func (s *Service) insert(ctx context.Context, userID int64, arxivID string, m Meta) (int64, bool, error) {
+	versions, err := json.Marshal(m.Versions)
+	if err != nil {
+		return 0, false, err
+	}
+	if m.Versions == nil {
+		versions = []byte("[]")
+	}
+	var id int64
+	err = s.db.QueryRow(ctx, `
+		INSERT INTO papers (arxiv_id, title, authors, abstract, categories, comments, journal_ref, doi, report_no,
+		                    licence, versions, version, submitted_at, withdrawn, added_by)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+		ON CONFLICT (arxiv_id) DO NOTHING
+		RETURNING id`,
+		arxivID, m.Title, nonNil(m.Authors), m.Abstract, nonNil(m.Categories), m.Comments, m.JournalRef, m.DOI, m.ReportNo,
+		m.Licence, versions, m.Latest().N, m.Submitted(), m.Withdrawn, userID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) { // another reader added it meanwhile
+		err = s.db.QueryRow(ctx, "SELECT id FROM papers WHERE arxiv_id = $1", arxivID).Scan(&id)
+		return id, false, err
+	}
+	return id, err == nil, err
+}
+
+func nonNil(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}
+
+// Filter narrows the library; empty fields match everything.
+type Filter struct {
+	// Q matches the title, an author or the abstract, ignoring case.
+	Q string
+	// Category matches the primary category.
+	Category string
+	// Sort is "added" (newest added first, the default) or "submitted"
+	// (newest first submitted first).
+	Sort string
+}
+
+const summaryColumns = "p.id, p.arxiv_id, p.title, p.authors, p.categories, p.licence, p.submitted_at, p.added_at, p.withdrawn"
+
+func scanSummary(row pgx.Row) (Summary, error) {
+	var x Summary
+	var categories []string
+	err := row.Scan(&x.ID, &x.ArxivID, &x.Title, &x.Authors, &categories, &x.Licence, &x.Submitted, &x.Added, &x.Withdrawn)
+	if len(categories) > 0 {
+		x.Category = categoriesOf(categories[:1])[0]
+	}
+	x.LicenceName = LicenceName(x.Licence)
+	x.Sharing = SharingOf(x.Licence)
+	return x, err
+}
+
+func collect(rows pgx.Rows, err error) ([]Summary, error) {
+	if err != nil {
+		return nil, err
+	}
+	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (Summary, error) { return scanSummary(r) })
+	if list == nil {
+		list = []Summary{}
+	}
+	return list, err
+}
+
+// List lists the library.
+func (s *Service) List(ctx context.Context, f Filter) ([]Summary, error) {
+	q := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(strings.TrimSpace(f.Q))
+	order := "p.added_at DESC, p.id DESC"
+	if f.Sort == "submitted" {
+		order = "p.submitted_at DESC, p.id DESC"
+	}
+	return collect(s.db.Query(ctx, "SELECT "+summaryColumns+` FROM papers p
+		WHERE ($1 = '' OR p.categories[1] = $1)
+		  AND ($2 = '' OR p.title ILIKE '%' || $2 || '%' OR p.abstract ILIKE '%' || $2 || '%'
+		       OR array_to_string(p.authors, ' ') ILIKE '%' || $2 || '%')
+		ORDER BY `+order, f.Category, q))
+}
+
+// Mine lists the reader's papers: the ones they added, newest first.
+func (s *Service) Mine(ctx context.Context, userID int64) ([]Summary, error) {
+	return collect(s.db.Query(ctx, "SELECT "+summaryColumns+` FROM papers p
+		JOIN paper_readers r ON r.paper_id = p.id AND r.user_id = $1
+		WHERE r.added_at IS NOT NULL
+		ORDER BY r.added_at DESC, p.id DESC`, userID))
+}
+
+// Categories lists the primary categories of the library's papers, for
+// the filter.
+func (s *Service) Categories(ctx context.Context) ([]Category, error) {
+	rows, err := s.db.Query(ctx, "SELECT DISTINCT categories[1] FROM papers WHERE cardinality(categories) > 0 ORDER BY 1")
+	if err != nil {
+		return nil, err
+	}
+	codes, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	return categoriesOf(codes), err
+}
+
+// Get is the paper's card for the reader.
+func (s *Service) Get(ctx context.Context, userID, id int64) (Detail, error) {
+	var d Detail
+	var categories []string
+	var versions []byte
+	var licence string
+	err := s.db.QueryRow(ctx, `
+		SELECT p.id, p.arxiv_id, p.title, p.authors, p.categories, p.licence, p.submitted_at, p.added_at, p.withdrawn,
+		       p.abstract, p.comments, p.journal_ref, p.doi, p.report_no, p.versions, p.version,
+		       EXISTS (SELECT 1 FROM paper_readers r WHERE r.paper_id = p.id AND r.user_id = $2 AND r.added_at IS NOT NULL)
+		FROM papers p WHERE p.id = $1`, id, userID).Scan(
+		&d.ID, &d.ArxivID, &d.Title, &d.Authors, &categories, &licence, &d.Submitted, &d.Added, &d.Withdrawn,
+		&d.Abstract, &d.Comments, &d.JournalRef, &d.DOI, &d.ReportNo, &versions, &d.Version, &d.Mine)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return d, ErrNotFound
+	}
+	if err != nil {
+		return d, err
+	}
+	d.Licence, d.LicenceName, d.Sharing = licence, LicenceName(licence), SharingOf(licence)
+	d.Categories = categoriesOf(categories)
+	if len(d.Categories) > 0 {
+		d.Category = d.Categories[0]
+	}
+	err = json.Unmarshal(versions, &d.Versions)
+	return d, err
+}

@@ -23,6 +23,7 @@ import (
 	"github.com/Bank5y/keine/internal/filestore"
 	"github.com/Bank5y/keine/internal/netguard"
 	"github.com/Bank5y/keine/internal/notify"
+	"github.com/Bank5y/keine/internal/paper"
 	"github.com/Bank5y/keine/internal/secret"
 	"github.com/Bank5y/keine/internal/storage"
 )
@@ -76,6 +77,9 @@ type Options struct {
 	OwnModelNetworks []string
 	// ModelsDir is where local embedding models are downloaded to (#227).
 	ModelsDir string
+	// Arxiv tells what arXiv says of a paper (default: arXiv itself, at
+	// its pace). Tests put a fake one here.
+	Arxiv paper.Source
 }
 
 type Server struct {
@@ -84,6 +88,7 @@ type Server struct {
 	auth          *auth.Service
 	courses       *course.Service
 	notifications *notify.Service
+	papers        *paper.Service
 	models        *assistant.Models
 	// own keeps the readers' own models
 	own *assistant.OwnModels
@@ -140,6 +145,10 @@ func New(ctx context.Context, opts Options) (*Server, error) {
 		opts.Now = time.Now
 	}
 	s := &Server{opts: opts, db: pool, auth: auth.NewService(pool), courses: course.NewService(pool, opts.Storage).WithClock(opts.Now), notifications: notify.NewService(pool), generator: course.PromptTemplate{}, files: opts.Storage, mux: http.NewServeMux()}
+	if opts.Arxiv == nil {
+		opts.Arxiv = paper.NewArxiv()
+	}
+	s.papers = paper.NewService(pool, opts.Arxiv)
 	if opts.AdapterFor == nil {
 		opts.AdapterFor = adapters.For
 	}
@@ -367,6 +376,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/admin/courses/{id}/concept-index/revisions/{rid}", s.adminOnly(s.deleteRevision))
 	s.mux.HandleFunc("POST /api/admin/courses/{id}/concept-index/revisions/{rid}/confirm", s.adminOnly(s.confirmRevision))
 	s.mux.HandleFunc("GET /api/library", s.signedIn(s.library))
+	s.mux.HandleFunc("POST /api/papers", s.signedIn(s.addPaper))
+	s.mux.HandleFunc("GET /api/papers", s.signedIn(s.listPapers))
+	s.mux.HandleFunc("GET /api/papers/{id}", s.signedIn(s.getPaper))
+	s.mux.HandleFunc("GET /api/my/papers", s.signedIn(s.myPapers))
 	s.mux.HandleFunc("POST /api/courses/{id}/subscribe", s.signedIn(s.courseAction(s.subscribe)))
 	s.mux.HandleFunc("DELETE /api/courses/{id}/subscribe", s.signedIn(s.courseAction(s.unsubscribe)))
 	s.mux.HandleFunc("GET /api/my/courses", s.signedIn(s.myCourses))

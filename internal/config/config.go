@@ -32,6 +32,9 @@ type Config struct {
 	// OwnModelNetworks are the CIDRs an own model may be at besides the
 	// public internet, over plain http too.
 	OwnModelNetworks []string
+	// ArxivMirror, when set, stands in for every arXiv service (OAI-PMH at
+	// /oai): for a demo or a test that reaches no web.
+	ArxivMirror string
 
 	// Storage is "s3" (the default: media goes to the bucket the S3
 	// settings name, once they name one) or "local" (it starts off). It
@@ -54,6 +57,7 @@ func FromEnv() (Config, error) {
 		AdminUsername: os.Getenv("KEINE_ADMIN_USERNAME"),
 		AdminPassword: os.Getenv("KEINE_ADMIN_PASSWORD"),
 		MasterKey:     os.Getenv("KEINE_MASTER_KEY"),
+		ArxivMirror:   strings.TrimSuffix(os.Getenv("KEINE_ARXIV_MIRROR"), "/"),
 		DataDir:       env("KEINE_DATA_DIR", "./data"),
 		Storage:       env("KEINE_STORAGE", "s3"),
 		S3: S3{

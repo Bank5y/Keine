@@ -18,6 +18,8 @@ import { MigrateView } from '@/views/migrate';
 import { MineView } from '@/views/mine';
 import { NotesView } from '@/views/notes';
 import { NotificationsView } from '@/views/notifications';
+import { PaperView } from '@/views/paper';
+import { PapersView } from '@/views/papers';
 
 function routeView(path: string, user: User): ReactNode {
   const mg = match('/courses/:id/lessons/:lesson/migrate', path);
@@ -28,6 +30,9 @@ function routeView(path: string, user: User): ReactNode {
   if (e) return <CourseEditView id={Number(e.id)} />;
   const m = match('/courses/:id', path);
   if (m) return <CourseView id={Number(m.id)} />;
+  const pp = match('/papers/:id', path);
+  if (pp) return <PaperView id={Number(pp.id)} />;
+  if (path.startsWith('/papers')) return <PapersView />;
   if (path.startsWith('/mine')) return <MineView />;
   if (path.startsWith('/notifications')) return <NotificationsView />;
   if (path.startsWith('/notes')) return <NotesView />;
