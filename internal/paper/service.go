@@ -58,7 +58,7 @@ type Detail struct {
 }
 
 // Reading is a reader's reading of a paper: marked read or not, and the
-// sentence they got to ('' before they opened it).
+// sentence they got to (empty before they opened it).
 type Reading struct {
 	Read     bool   `json:"read"`
 	Position string `json:"position"`
