@@ -76,7 +76,7 @@ func (a *app) restart(opts ...appOption) *app {
 
 func startApp(t *testing.T, dbURL string, files storage.Store, opts ...appOption) *app {
 	t.Helper()
-	o := server.Options{DatabaseURL: dbURL, Storage: files, AdminUsername: adminName, AdminPassword: adminPass}
+	o := server.Options{DatabaseURL: dbURL, Storage: files, AdminUsername: adminName, AdminPassword: adminPass, Arxiv: fakeArxiv{}}
 	for _, f := range opts {
 		f(&o)
 	}

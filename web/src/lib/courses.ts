@@ -1,5 +1,5 @@
 import type { Conflict } from '@/lib/drafts';
-export type CourseType = 'column' | 'video' | 'paper';
+export type CourseType = 'column' | 'video';
 export type Completion = 'finished' | 'ongoing' | 'incomplete';
 export type PublishState = 'unpublished' | 'pending' | 'rejected';
 
@@ -29,7 +29,7 @@ export interface CourseSummary {
 export type Retention = 'unpublished' | 'deleted';
 export const RETENTION_LABEL: Record<Retention, string> = { unpublished: '已下架', deleted: '已删除' };
 
-export const TYPE_LABEL: Record<CourseType, string> = { column: '专栏', video: '视频课', paper: '论文' };
+export const TYPE_LABEL: Record<CourseType, string> = { column: '专栏', video: '视频课' };
 export const COMPLETION_LABEL: Record<Completion, string> = { finished: '已完结', ongoing: '连载中', incomplete: '缺失' };
 export const PUBLISH_LABEL: Record<PublishState, string> = { unpublished: '未公开', pending: '审核中', rejected: '已驳回' };
 

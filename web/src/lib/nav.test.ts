@@ -6,14 +6,14 @@ const admin = { role: 'admin' as const };
 const labels = (items: { label: string }[]) => items.map((i) => i.label);
 
 describe('navItems', () => {
-  it('gives everyone the same four items in the bottom bar', () => {
-    expect(labels(navItems('bottom', user))).toEqual(['课程库', '我的课程', '笔记', '我的']);
-    expect(labels(navItems('bottom', admin))).toEqual(['课程库', '我的课程', '笔记', '我的']);
+  it('gives everyone the same five items in the bottom bar', () => {
+    expect(labels(navItems('bottom', user))).toEqual(['课程库', '论文', '我的课程', '笔记', '我的']);
+    expect(labels(navItems('bottom', admin))).toEqual(['课程库', '论文', '我的课程', '笔记', '我的']);
   });
 
-  it('gives everyone the same three items in the desktop masthead (admin is the gear)', () => {
-    expect(labels(navItems('top', user))).toEqual(['课程库', '我的课程', '笔记']);
-    expect(labels(navItems('top', admin))).toEqual(['课程库', '我的课程', '笔记']);
+  it('gives everyone the same four items in the desktop masthead (admin is the gear)', () => {
+    expect(labels(navItems('top', user))).toEqual(['课程库', '论文', '我的课程', '笔记']);
+    expect(labels(navItems('top', admin))).toEqual(['课程库', '论文', '我的课程', '笔记']);
   });
 });
 
@@ -23,6 +23,8 @@ describe('activeItem', () => {
   it('highlights the item a main page belongs to', () => {
     expect(current('bottom', '/library')).toBe('课程库');
     expect(current('bottom', '/mine')).toBe('我的课程');
+    expect(current('bottom', '/papers')).toBe('论文');
+    expect(current('top', '/papers/3')).toBe('论文');
     expect(current('bottom', '/notes')).toBe('笔记');
     expect(current('bottom', '/account')).toBe('我的');
   });

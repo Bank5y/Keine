@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Bank5y/keine/internal/config"
+	"github.com/Bank5y/keine/internal/paper"
 	"github.com/Bank5y/keine/internal/server"
 	"github.com/Bank5y/keine/internal/web"
 )
@@ -53,6 +54,7 @@ func run() error {
 		OwnModels:        cfg.OwnModels,
 		OwnModelNetworks: cfg.OwnModelNetworks,
 		ModelsDir:        filepath.Join(cfg.DataDir, "models"),
+		Arxiv:            arxiv(cfg.ArxivMirror),
 	})
 	if err != nil {
 		return err
@@ -71,4 +73,13 @@ func run() error {
 		return err
 	}
 	return nil
+}
+
+// arxiv is arXiv itself, or the mirror a demo points Keine at.
+func arxiv(mirror string) *paper.Arxiv {
+	a := paper.NewArxiv()
+	if mirror != "" {
+		a.OAI = mirror + "/oai"
+	}
+	return a
 }

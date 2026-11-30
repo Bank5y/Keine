@@ -10,7 +10,7 @@ the failed-test state.
 
     python3 scripts/demo/fake_model.py 18999
 """
-import http.server, json, re, sys, time
+import http.server, json, pathlib, re, sys, time, urllib.parse
 
 REPLY = ["这是", "演示用的", "模型回复。"]
 
@@ -82,7 +82,26 @@ def chunk(delta, finish=None):
     return "data: " + json.dumps({"choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}, ensure_ascii=False) + "\n\n"
 
 
+# arXiv stand-in (KEINE_ARXIV_MIRROR): OAI-PMH answers from the recorded
+# records in internal/paper/testdata; any other id is not on arXiv.
+ARXIV = pathlib.Path(__file__).resolve().parents[2] / "internal" / "paper" / "testdata"
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        u = urllib.parse.urlparse(self.path)
+        if u.path != "/arxiv/oai":
+            self.send_error(404)
+            return
+        ident = urllib.parse.parse_qs(u.query).get("identifier", [""])[0].removeprefix("oai:arXiv.org:")
+        f = ARXIV / ("raw-" + ident.replace("/", "-") + ".xml")
+        body = (f if f.is_file() else ARXIV / "raw-missing.xml").read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/xml")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_POST(self):
         req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
         if self.path.endswith("/embeddings"):

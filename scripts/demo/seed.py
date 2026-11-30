@@ -137,4 +137,8 @@ model = admin.req("POST", "/api/admin/models", {"format": "openai", "baseUrl": o
     "searchRoute": "off"})["id"]
 for kind in ["analysis", "followup", "report", "concept_index"]: admin.req("PUT", f"/api/admin/turns/{kind}", {"modelId": model, "thinking": False})
 
-print(json.dumps({"model": model, "agent": agent, "k8s": k8s, "others": others, "private": private, "l01": ids["l01"], "ids": ids}))
+# the paper library: alice adds two papers, bob adds ReAct too
+papers = [alice.req("POST", "/api/papers", {"input": i})["paper"]["id"] for i in ["hep-th/9711200", "https://arxiv.org/abs/2210.03629v3"]]
+bob.req("POST", "/api/papers", {"input": "2210.03629"})
+
+print(json.dumps({"papers": papers, "model": model, "agent": agent, "k8s": k8s, "others": others, "private": private, "l01": ids["l01"], "ids": ids}))

@@ -21,7 +21,6 @@ const (
 
 	TypeColumn = "column"
 	TypeVideo  = "video"
-	TypePaper  = "paper"
 
 	Finished   = "finished"
 	Ongoing    = "ongoing"
@@ -173,8 +172,6 @@ func (v *validator) manifest(root any) Manifest {
 	}
 	switch m.Type = v.str(obj, "type", "", true); m.Type {
 	case TypeColumn, TypeVideo, "":
-	case TypePaper:
-		v.add("type", "论文类型暂不支持上传")
 	default:
 		v.add("type", "必须是 %q (专栏) 或 %q (视频课)", TypeColumn, TypeVideo)
 	}
