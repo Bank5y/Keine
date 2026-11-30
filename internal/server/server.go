@@ -118,6 +118,8 @@ type Server struct {
 	// cutting asks the passage cutter to cut the versions that have no
 	// passages yet; asks while it is busy fold into one more round
 	cutting chan struct{}
+	// fetching asks the paper fetcher to fetch the texts in its queue
+	fetching chan struct{}
 }
 
 // New connects to the database, migrates it and makes sure the deployment's
@@ -186,6 +188,11 @@ func New(ctx context.Context, opts Options) (*Server, error) {
 	s.embedding = embedding.New(pool, box, opts.ModelsDir)
 	s.embedInBackground()
 	s.cutPassagesInBackground()
+	if err := s.papers.ResumeFetches(ctx); err != nil {
+		pool.Close()
+		return nil, err
+	}
+	s.fetchPapersInBackground()
 	s.routes()
 	s.sweepPeriodically()
 	return s, nil
@@ -223,6 +230,42 @@ func (s *Server) cutPassagesInBackground() {
 			}
 		}
 	}()
+}
+
+// fetchPapersInBackground starts the paper fetcher: it fetches the texts
+// in the queue, one at a time (every request to arXiv goes through one
+// gate anyway), once now and again each time fetchSoon asks.
+func (s *Server) fetchPapersInBackground() {
+	s.fetching = make(chan struct{}, 1)
+	s.fetching <- struct{}{}
+	s.building.Add(1)
+	go func() {
+		defer s.building.Done()
+		for {
+			select {
+			case <-s.buildCtx.Done():
+				return
+			case <-s.fetching:
+				for {
+					more, err := s.papers.FetchNext(s.buildCtx, s.files)
+					if err != nil && s.buildCtx.Err() == nil {
+						slog.Warn("paper fetch failed", "err", err)
+					}
+					if !more || s.buildCtx.Err() != nil {
+						break
+					}
+				}
+			}
+		}
+	}()
+}
+
+// fetchSoon tells the paper fetcher there may be texts to fetch.
+func (s *Server) fetchSoon() {
+	select {
+	case s.fetching <- struct{}{}:
+	default:
+	}
 }
 
 // newVersion tells the passage cutter a course may have a new version.
@@ -379,6 +422,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/papers", s.signedIn(s.addPaper))
 	s.mux.HandleFunc("GET /api/papers", s.signedIn(s.listPapers))
 	s.mux.HandleFunc("GET /api/papers/{id}", s.signedIn(s.getPaper))
+	s.mux.HandleFunc("POST /api/papers/{id}/text", s.signedIn(s.requestPaperText))
+	s.mux.HandleFunc("GET /api/papers/{id}/text", s.signedIn(s.readPaperText))
+	s.mux.HandleFunc("GET /api/papers/{id}/texts/{text}/files/{name}", s.signedIn(s.paperFile))
 	s.mux.HandleFunc("GET /api/my/papers", s.signedIn(s.myPapers))
 	s.mux.HandleFunc("POST /api/courses/{id}/subscribe", s.signedIn(s.courseAction(s.subscribe)))
 	s.mux.HandleFunc("DELETE /api/courses/{id}/subscribe", s.signedIn(s.courseAction(s.unsubscribe)))

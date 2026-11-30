@@ -79,7 +79,7 @@ func run() error {
 func arxiv(mirror string) *paper.Arxiv {
 	a := paper.NewArxiv()
 	if mirror != "" {
-		a.OAI = mirror + "/oai"
+		a.Mirror(mirror)
 	}
 	return a
 }

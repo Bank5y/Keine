@@ -2,7 +2,11 @@ package server
 
 import (
 	"errors"
+	"io"
+	"mime"
 	"net/http"
+	"path"
+	"strconv"
 
 	"github.com/Bank5y/keine/internal/paper"
 )
@@ -22,6 +26,8 @@ func writePaperError(w http.ResponseWriter, r *http.Request, err error) bool {
 		writeError(w, http.StatusNotFound, "not_on_arxiv", "arXiv 上没有这篇论文")
 	case errors.Is(err, paper.ErrNotFound):
 		writeError(w, http.StatusNotFound, "paper_not_found", "论文不存在")
+	case errors.Is(err, paper.ErrNoText):
+		writeError(w, http.StatusNotFound, "no_paper_text", "正文还不能阅读")
 	case errors.Is(err, paper.ErrUnavailable):
 		writeError(w, http.StatusBadGateway, "arxiv_unavailable", "暂时连不上 arXiv，请稍后再试")
 	default:
@@ -49,8 +55,13 @@ func (s *Server) addPaper(w http.ResponseWriter, r *http.Request) {
 	status := http.StatusOK
 	if created {
 		status = http.StatusCreated
+		s.fetchSoon()
 	}
-	writeJSON(w, status, map[string]any{"paper": d, "created": created})
+	text, err := s.papers.TextStatus(r.Context(), u.ID, id)
+	if !writePaperError(w, r, err) {
+		return
+	}
+	writeJSON(w, status, map[string]any{"paper": d, "text": text, "created": created})
 }
 
 func (s *Server) listPapers(w http.ResponseWriter, r *http.Request) {
@@ -79,9 +90,72 @@ func (s *Server) getPaper(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	d, err := s.papers.Get(r.Context(), currentUser(r).ID, id)
+	u := currentUser(r)
+	d, err := s.papers.Get(r.Context(), u.ID, id)
 	if !writePaperError(w, r, err) {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"paper": d})
+	text, err := s.papers.TextStatus(r.Context(), u.ID, id)
+	if !writePaperError(w, r, err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"paper": d, "text": text})
+}
+
+// requestPaperText asks for the reader's text: their personal copy, or the
+// shared text again after it failed.
+func (s *Server) requestPaperText(w http.ResponseWriter, r *http.Request) {
+	id, ok := paperIDParam(w, r)
+	if !ok {
+		return
+	}
+	u := currentUser(r)
+	queued, err := s.papers.RequestText(r.Context(), u.ID, id)
+	if !writePaperError(w, r, err) {
+		return
+	}
+	if queued {
+		s.fetchSoon()
+	}
+	text, err := s.papers.TextStatus(r.Context(), u.ID, id)
+	if !writePaperError(w, r, err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"text": text})
+}
+
+func (s *Server) readPaperText(w http.ResponseWriter, r *http.Request) {
+	id, ok := paperIDParam(w, r)
+	if !ok {
+		return
+	}
+	t, err := s.papers.ReadText(r.Context(), currentUser(r).ID, id)
+	if !writePaperError(w, r, err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"text": t})
+}
+
+func (s *Server) paperFile(w http.ResponseWriter, r *http.Request) {
+	id, ok := paperIDParam(w, r)
+	if !ok {
+		return
+	}
+	textID, err := strconv.ParseInt(r.PathValue("text"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "no_paper_text", "正文还不能阅读")
+		return
+	}
+	name := r.PathValue("name")
+	rc, err := s.papers.File(r.Context(), s.files, currentUser(r).ID, id, textID, name)
+	if !writePaperError(w, r, err) {
+		return
+	}
+	defer rc.Close()
+	if ct := mime.TypeByExtension(path.Ext(name)); ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+	setUserFileHeaders(w)
+	w.Header().Set("Cache-Control", "private, max-age=86400")
+	_, _ = io.Copy(w, rc)
 }

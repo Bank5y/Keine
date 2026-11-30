@@ -140,5 +140,7 @@ for kind in ["analysis", "followup", "report", "concept_index"]: admin.req("PUT"
 # the paper library: alice adds two papers, bob adds ReAct too
 papers = [alice.req("POST", "/api/papers", {"input": i})["paper"]["id"] for i in ["hep-th/9711200", "https://arxiv.org/abs/2210.03629v3"]]
 bob.req("POST", "/api/papers", {"input": "2210.03629"})
+# Maldacena's licence keeps its text personal: alice fetches her own copy
+alice.req("POST", f"/api/papers/{papers[0]}/text")
 
 print(json.dumps({"papers": papers, "model": model, "agent": agent, "k8s": k8s, "others": others, "private": private, "l01": ids["l01"], "ids": ids}))

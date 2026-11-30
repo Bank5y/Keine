@@ -3,6 +3,9 @@ package paper
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"testing"
@@ -178,5 +181,40 @@ func TestGateSpacesRequests(t *testing.T) {
 	}
 	if gap := starts[3].Sub(starts[2]); gap != 10*time.Second+500*time.Millisecond {
 		t.Errorf("waited after a quiet spell: %v", gap)
+	}
+}
+
+func TestArxivFallsBackToAr5iv(t *testing.T) {
+	doc := `<html><body><article class="ltx_document">x</article></body></html>`
+	mux := http.NewServeMux()
+	mux.HandleFunc("/html/2210.03629v3", func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, doc) })
+	mux.HandleFunc("/html/2207.02345v1", func(w http.ResponseWriter, _ *http.Request) { http.NotFound(w, nil) })
+	mux.HandleFunc("/ar5iv/html/2207.02345", func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, doc) })
+	mux.HandleFunc("/html/1501.06789v1", func(w http.ResponseWriter, _ *http.Request) { http.NotFound(w, nil) })
+	// ar5iv sends a paper it has no HTML for back to the abstract
+	mux.HandleFunc("/ar5iv/html/1501.06789", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/abs/1501.06789", http.StatusTemporaryRedirect)
+	})
+	mux.HandleFunc("/abs/1501.06789", func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "<html>abstract</html>") })
+	mux.HandleFunc("/html/2401.00001v1", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) })
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	a := NewArxiv()
+	a.Gate.Every = 0
+	a.Mirror(srv.URL)
+
+	p, err := a.HTML(context.Background(), "2210.03629", 3)
+	if err != nil || p.From != "arxiv" || p.Base != srv.URL+"/html/2210.03629v3" {
+		t.Errorf("arxiv: %+v %v", p, err)
+	}
+	p, err = a.HTML(context.Background(), "2207.02345", 1)
+	if err != nil || p.From != "ar5iv" || p.Base != srv.URL+"/ar5iv/html/2207.02345" {
+		t.Errorf("ar5iv: %+v %v", p, err)
+	}
+	if _, err = a.HTML(context.Background(), "1501.06789", 1); !errors.Is(err, ErrNoHTML) {
+		t.Errorf("neither: %v", err)
+	}
+	if _, err = a.HTML(context.Background(), "2401.00001", 1); !errors.Is(err, ErrUnavailable) {
+		t.Errorf("busy: %v", err)
 	}
 }
