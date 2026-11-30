@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { arxivURL, authorLine, libraryQuery, readPaperFilter } from '@/lib/papers';
+import { arxivURL, authorLine, fetchingText, libraryQuery, readPaperFilter, textSource } from '@/lib/papers';
 
 describe('authorLine', () => {
   it('names up to three authors, then et al.', () => {
@@ -25,5 +25,17 @@ describe('paper filter', () => {
   it('asks the library with only what narrows it', () => {
     expect(libraryQuery({ q: ' ', category: '', sort: 'added' })).toBe('');
     expect(libraryQuery({ q: 'react', category: 'cs.CL', sort: 'submitted' })).toBe('q=react&category=cs.CL&sort=submitted');
+  });
+});
+
+describe('text status', () => {
+  it('keeps asking while the text is on its way', () => {
+    expect(fetchingText({ state: 'queued', personal: false })).toBe(true);
+    expect(fetchingText({ state: 'fetching', personal: true })).toBe(true);
+    expect(fetchingText({ state: 'ready', personal: false })).toBe(false);
+  });
+  it('says where the text came from', () => {
+    expect(textSource({ state: 'ready', source: 'arxiv', version: 3, personal: false })).toBe('来自 arXiv HTML（v3）');
+    expect(textSource({ state: 'ready', source: 'ar5iv', personal: true })).toBe('来自 ar5iv，版本可能不是最新');
   });
 });

@@ -33,7 +33,8 @@ type Config struct {
 	// public internet, over plain http too.
 	OwnModelNetworks []string
 	// ArxivMirror, when set, stands in for every arXiv service (OAI-PMH at
-	// /oai): for a demo or a test that reaches no web.
+	// /oai, HTML at /html/, ar5iv at /ar5iv/html/): for a demo or a test that
+	// reaches no web.
 	ArxivMirror string
 
 	// Storage is "s3" (the default: media goes to the bucket the S3

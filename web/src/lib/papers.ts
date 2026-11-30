@@ -51,6 +51,21 @@ export function arxivURL(arxivId: string, kind: 'abs' | 'pdf' | 'html' = 'abs', 
   return `https://arxiv.org/${kind}/${arxivId}${version ? 'v' + version : ''}`;
 }
 
+// TextStatus is where the reader's text of a paper stands. absent: a
+// personal copy the reader has not asked for; none: arXiv has no HTML.
+export type TextState = 'absent' | 'queued' | 'fetching' | 'ready' | 'none' | 'failed';
+export interface TextStatus { state: TextState; source?: 'arxiv' | 'ar5iv'; version?: number; error?: string; personal: boolean }
+
+// fetchingText tells whether the text is on its way, so the card keeps
+// asking.
+export const fetchingText = (t: TextStatus) => t.state === 'queued' || t.state === 'fetching';
+
+// textSource says where the text came from, for the card.
+export function textSource(t: TextStatus): string {
+  if (t.source === 'ar5iv') return '来自 ar5iv，版本可能不是最新';
+  return t.version ? `来自 arXiv HTML（v${t.version}）` : '来自 arXiv HTML';
+}
+
 export type PaperTab = 'library' | 'mine';
 export type PaperSort = 'added' | 'submitted';
 export interface PaperFilter { tab: PaperTab; q: string; category: string; sort: PaperSort }

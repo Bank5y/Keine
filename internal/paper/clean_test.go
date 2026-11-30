@@ -1,0 +1,186 @@
+package paper
+
+import (
+	"bytes"
+	"compress/gzip"
+	"io"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+func page(t *testing.T, name string) []byte {
+	t.Helper()
+	gz, err := gzip.NewReader(bytes.NewReader(readFixture(t, "html/"+name+".html.gz")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := io.ReadAll(gz)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func clean(t *testing.T, name string) Doc {
+	t.Helper()
+	d, err := Clean(page(t, name), func(n string) string { return "/files/" + n })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+var sentenceSpan = regexp.MustCompile(`<span class="ltx_s" data-s="([^"]+)">`)
+
+// sentencesOf is the text of each marked sentence, by id.
+func sentencesOf(t *testing.T, d Doc) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for _, m := range sentenceSpan.FindAllStringSubmatchIndex(d.HTML, -1) {
+		id := d.HTML[m[2]:m[3]]
+		rest := d.HTML[m[1]:]
+		depth, i := 1, 0
+		for depth > 0 && i < len(rest) {
+			switch {
+			case strings.HasPrefix(rest[i:], "<span"):
+				depth++
+			case strings.HasPrefix(rest[i:], "</span>"):
+				depth--
+			}
+			i++
+		}
+		out[id] = stripTags(rest[:i-1])
+	}
+	return out
+}
+
+var tags = regexp.MustCompile(`<[^>]*>`)
+
+func stripTags(s string) string {
+	return strings.Join(strings.Fields(tags.ReplaceAllString(s, "")), " ")
+}
+
+func titles(secs []Section) []string {
+	var out []string
+	for _, s := range secs {
+		out = append(out, strings.TrimSpace(s.Number+" "+s.Title))
+	}
+	return out
+}
+
+func TestCleanReAct(t *testing.T) {
+	d := clean(t, "react-v3")
+	want := []string{"摘要", "1 Introduction", "2 ReAct: Synergizing Reasoning + Acting", "3 Knowledge-Intensive Reasoning Tasks",
+		"4 Decision Making Tasks", "5 Related Work", "6 Conclusion", "参考文献", "Appendix A Additional Results",
+		"Appendix B Experiment Details", "Appendix C Prompts", "Appendix D Trajectories", "Appendix E More Analysis"}
+	if got := titles(d.Outline); strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("outline:\n%q\nwant\n%q", got, want)
+	}
+	if got := titles(d.Outline[3].Children); strings.Join(got, "|") != "3.1 Setup|3.2 Methods|3.3 Results and Observations" {
+		t.Errorf("subsections of 3: %q", got)
+	}
+	if d.Outline[1].ID != "S1" || d.Outline[3].Children[0].ID != "S3.SS1" || d.Outline[7].Kind != "bibliography" {
+		t.Errorf("ids/kinds: %+v", d.Outline)
+	}
+	if len(d.Assets) != 6 || d.Assets[0] != (Asset{Src: "2210.03629v3/teaser-new.svg", Name: "img1.svg"}) {
+		t.Errorf("assets: %v", d.Assets)
+	}
+	if !strings.Contains(d.HTML, `<img src="/files/img1.svg"`) || strings.Contains(d.HTML, "<object") {
+		t.Error("the SVG figure is not an image of a stored file")
+	}
+	ss := sentencesOf(t, d)
+	if len(ss) != d.Sentences || d.Sentences < 250 {
+		t.Errorf("%d sentences marked, %d counted", len(ss), d.Sentences)
+	}
+	if got := ss["S1.p1.1.s2"]; got != "Consider the example of cooking up a dish in the kitchen." {
+		t.Errorf("S1.p1.1.s2 = %q", got)
+	}
+	held := 0
+	for id, text := range ss {
+		for _, a := range []string{"e.g.", "i.e.", "et al.", "Fig.", "Eq.", "Sec.", "vs."} {
+			if strings.HasSuffix(text, " "+a) || strings.HasSuffix(text, "("+a) {
+				t.Errorf("%s ends at %q: %q", id, a, text)
+			}
+		}
+		if strings.Contains(text, "(e.g. chain-of-thought prompting) and acting (e.g. action plan generation)") {
+			held++
+		}
+	}
+	if held != 1 {
+		t.Errorf("the abstract's first sentence is split at e.g. (%d whole)", held)
+	}
+}
+
+func TestCleanLooseAndSectionless(t *testing.T) {
+	prl := clean(t, "prl-1903.05678")
+	if got := titles(prl.Outline); got[0] != "摘要" || got[1] != "正文" || got[2] != "I Acknowledgments" || got[3] != "参考文献" || got[4] != "II Supplementary Material" {
+		t.Errorf("PRL outline: %q", got)
+	}
+	if len(prl.Assets) != 11 {
+		t.Errorf("PRL assets: %d", len(prl.Assets))
+	}
+	old := clean(t, "ar5iv-hep-th-9711200")
+	if got := titles(old.Outline); len(got) != 1 || got[0] != "正文" || old.Sentences < 500 {
+		t.Errorf("sectionless outline: %q, %d sentences", got, old.Sentences)
+	}
+}
+
+func TestCleanIsStable(t *testing.T) {
+	a, b := clean(t, "react-v3"), clean(t, "react-v3")
+	if a.HTML != b.HTML {
+		t.Error("the same page cleaned twice differs")
+	}
+}
+
+func TestCleanKeepsNothingThatRuns(t *testing.T) {
+	evil := `<html><body><nav class="ltx_TOC">toc</nav><article class="ltx_document" onload="x()">
+<script>alert(1)</script><style>p{}</style>
+<section id="S1" class="ltx_section"><h2 class="ltx_title"><span class="ltx_tag">1 </span>Intro</h2>
+<div class="ltx_para" id="S1.p1"><p class="ltx_p" id="S1.p1.1" style="color:red" onclick="x()">See <a href="javascript:alert(1)">this</a> and <a href="#bib.bib1" class="ltx_ref">[1]</a>.
+<img src="x.png" onerror="x()"><iframe src="https://evil"></iframe><button>b</button>
+<math alttext="h_t" display="inline" onmouseover="x()"><semantics><mi>h</mi><annotation-xml><svg onload="x()"></svg></annotation-xml><annotation encoding="application/x-tex">h_t</annotation></semantics></math></p></div>
+<svg><script>alert(1)</script><use href="#x"/><g onclick="x()"><path d="M0 0"/></g></svg>
+<custom-el>kept text</custom-el><object data="x.swf"></object>
+</section></article></body></html>`
+	d, err := Clean([]byte(evil), func(n string) string { return "/files/" + n })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"<script", "alert", "onload", "onclick", "onerror", "onmouseover", "style=", "<iframe", "<button", "javascript:", "<nav", "<use", "annotation-xml", "<object", "custom-el", "toc"} {
+		if strings.Contains(d.HTML, bad) {
+			t.Errorf("kept %q:\n%s", bad, d.HTML)
+		}
+	}
+	for _, good := range []string{`href="#bib.bib1"`, `<img src="/files/img1.png"`, `alttext="h_t"`, "kept text", `data-s="S1.p1.1.s1"`} {
+		if !strings.Contains(d.HTML, good) {
+			t.Errorf("lost %q:\n%s", good, d.HTML)
+		}
+	}
+	if _, err := Clean([]byte("<html><body><p>no paper</p></body></html>"), nil); err != ErrNoDocument {
+		t.Errorf("not a paper: %v", err)
+	}
+}
+
+func TestSplitSentences(t *testing.T) {
+	cases := map[string][]string{
+		"We use e.g. this one. Next one.":           {"We use e.g. this one. ", "Next one."},
+		"As Fig. 3 shows, it works. Done.":          {"As Fig. 3 shows, it works. ", "Done."},
+		"Smith et al. (2019) showed x. Then we go.": {"Smith et al. (2019) showed x. ", "Then we go."},
+		"Two cases: (a) one. (b) two.":              {"Two cases: (a) one. (b) two."},
+		"Tools, data, etc. They help.":              {"Tools, data, etc. ", "They help."},
+		"Tools, data, etc. are kept.":               {"Tools, data, etc. are kept."},
+		"It is final. Not al. done.":                {"It is final. ", "Not al. done."},
+	}
+	for in, want := range cases {
+		var got []string
+		start := 0
+		for _, end := range splitSentences(in) {
+			got = append(got, in[start:end])
+			start = end
+		}
+		if strings.Join(got, "|") != strings.Join(want, "|") {
+			t.Errorf("%q -> %q; want %q", in, got, want)
+		}
+	}
+}

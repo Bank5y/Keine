@@ -1,6 +1,7 @@
 package paper
 
 import (
+	"bytes"
 	"context"
 	"encoding/xml"
 	"errors"
@@ -71,9 +72,26 @@ func (m Meta) Submitted() time.Time {
 	return time.Time{}
 }
 
-// Source tells what arXiv says of a paper.
+// ErrNoHTML is a paper arXiv has no HTML for, nor ar5iv.
+var ErrNoHTML = errors.New("no HTML for the paper")
+
+// Page is a paper's HTML as fetched, and where from: Base is its address,
+// which the addresses of its images are relative to.
+type Page struct {
+	Body []byte
+	Base string
+	// From is "arxiv" (its own HTML, of the version asked for) or
+	// "ar5iv" (the fallback: one version, which one unknown).
+	From string
+}
+
+// Source tells what arXiv says of a paper and fetches its HTML.
 type Source interface {
 	Meta(ctx context.Context, id string) (Meta, error)
+	// HTML fetches the version's HTML from arXiv, or else from ar5iv.
+	HTML(ctx context.Context, id string, version int) (Page, error)
+	// Asset fetches an image of a page.
+	Asset(ctx context.Context, url string) ([]byte, error)
 }
 
 type oaiResponse struct {
@@ -224,17 +242,27 @@ func (g *Gate) Do(ctx context.Context, f func() error) error {
 	return f()
 }
 
-// Arxiv reads paper metadata from arXiv's OAI-PMH service, through Gate.
+// Arxiv reads papers from arXiv (metadata from its OAI-PMH service, HTML
+// from arxiv.org, or else ar5iv), every request through Gate.
 type Arxiv struct {
 	HTTP *http.Client
 	// OAI is the OAI-PMH endpoint (default https://oaipmh.arxiv.org/oai).
-	OAI  string
-	Gate *Gate
+	OAI string
+	// HTMLBase and Ar5ivBase are where papers' HTML is, the identifier
+	// (and version) appended.
+	HTMLBase, Ar5ivBase string
+	Gate                *Gate
 }
 
 // NewArxiv is a client of the real arXiv at its pace.
 func NewArxiv() *Arxiv {
-	return &Arxiv{HTTP: &http.Client{Timeout: 30 * time.Second}, OAI: "https://oaipmh.arxiv.org/oai", Gate: NewGate()}
+	return &Arxiv{HTTP: &http.Client{Timeout: 60 * time.Second}, OAI: "https://oaipmh.arxiv.org/oai",
+		HTMLBase: "https://arxiv.org/html/", Ar5ivBase: "https://ar5iv.labs.arxiv.org/html/", Gate: NewGate()}
+}
+
+// Mirror points every service of a at one stand-in (a demo's).
+func (a *Arxiv) Mirror(base string) {
+	a.OAI, a.HTMLBase, a.Ar5ivBase = base+"/oai", base+"/html/", base+"/ar5iv/html/"
 }
 
 // userAgent names Keine generically, as no contact detail of a deployment
@@ -243,8 +271,16 @@ const userAgent = "Keine (self-hosted reading site)"
 
 // Get fetches url through the gate.
 func (a *Arxiv) Get(ctx context.Context, rawURL string) ([]byte, int, error) {
+	body, status, _, err := a.get(ctx, rawURL)
+	return body, status, err
+}
+
+// get fetches url through the gate, following redirects, and tells where
+// it ended up.
+func (a *Arxiv) get(ctx context.Context, rawURL string) ([]byte, int, string, error) {
 	var body []byte
 	var status int
+	var final string
 	err := a.Gate.Do(ctx, func() error {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 		if err != nil {
@@ -256,11 +292,47 @@ func (a *Arxiv) Get(ctx context.Context, rawURL string) ([]byte, int, error) {
 			return fmt.Errorf("%w: %v", ErrUnavailable, err)
 		}
 		defer res.Body.Close()
-		status = res.StatusCode
+		status, final = res.StatusCode, res.Request.URL.String()
 		body, err = io.ReadAll(io.LimitReader(res.Body, 64<<20))
 		return err
 	})
-	return body, status, err
+	return body, status, final, err
+}
+
+func (a *Arxiv) HTML(ctx context.Context, id string, version int) (Page, error) {
+	at := a.HTMLBase + id + "v" + strconv.Itoa(version)
+	body, status, _, err := a.get(ctx, at)
+	switch {
+	case err != nil:
+		return Page{}, err
+	case status == http.StatusOK && bytes.Contains(body, []byte("ltx_document")):
+		return Page{Body: body, Base: at, From: "arxiv"}, nil
+	case status != http.StatusOK && status != http.StatusNotFound:
+		return Page{}, fmt.Errorf("%w: arXiv HTML status %d", ErrUnavailable, status)
+	}
+	// ar5iv sends a paper it has no HTML for back to arXiv's abstract
+	at = a.Ar5ivBase + id
+	body, status, final, err := a.get(ctx, at)
+	switch {
+	case err != nil:
+		return Page{}, err
+	case status == http.StatusOK && strings.HasPrefix(final, a.Ar5ivBase) && bytes.Contains(body, []byte("ltx_document")):
+		return Page{Body: body, Base: final, From: "ar5iv"}, nil
+	case status == http.StatusOK || status == http.StatusNotFound:
+		return Page{}, ErrNoHTML
+	}
+	return Page{}, fmt.Errorf("%w: ar5iv status %d", ErrUnavailable, status)
+}
+
+func (a *Arxiv) Asset(ctx context.Context, rawURL string) ([]byte, error) {
+	body, status, err := a.Get(ctx, rawURL)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("%w: image status %d", ErrUnavailable, status)
+	}
+	return body, nil
 }
 
 func (a *Arxiv) Meta(ctx context.Context, id string) (Meta, error) {

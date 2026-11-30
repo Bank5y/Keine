@@ -1,20 +1,34 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeft, ExternalLink } from 'lucide-react';
+import { toast } from 'sonner';
+import { ArrowLeft, Download, ExternalLink, RotateCw } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import { Empty } from '@/components/common';
 import { Skeleton } from '@/components/skeleton';
-import { api } from '@/lib/api';
-import { arxivURL, day, SHARING_NOTE, type PaperDetail } from '@/lib/papers';
+import { api, ApiError } from '@/lib/api';
+import { arxivURL, day, fetchingText, SHARING_NOTE, textSource, type PaperDetail, type TextStatus } from '@/lib/papers';
 import { Link } from '@/lib/router';
 
 // PaperView is a paper's card: what arXiv says of it (as its abstract page
 // does), its licence and what Keine may share of it.
 export function PaperView({ id }: { id: number }) {
   const [p, setP] = useState<PaperDetail | null>(null);
+  const [text, setText] = useState<TextStatus | null>(null);
   const [err, setErr] = useState('');
   useEffect(() => {
     setP(null);
-    api<{ paper: PaperDetail }>('GET', `/api/papers/${id}`).then((r) => { setP(r.paper); setErr(''); }).catch((e) => setErr(e.message));
+    api<{ paper: PaperDetail; text: TextStatus }>('GET', `/api/papers/${id}`).then((r) => { setP(r.paper); setText(r.text); setErr(''); }).catch((e) => setErr(e.message));
   }, [id]);
+  // while the text is on its way, ask again every few seconds
+  useEffect(() => {
+    if (!text || !fetchingText(text)) return;
+    const t = setTimeout(() => {
+      api<{ text: TextStatus }>('GET', `/api/papers/${id}`).then((r) => setText(r.text)).catch(() => {});
+    }, 3000);
+    return () => clearTimeout(t);
+  }, [id, text]);
+  const ask = async () => {
+    try { setText((await api<{ text: TextStatus }>('POST', `/api/papers/${id}/text`)).text); } catch (ex) { toast.error(ex instanceof ApiError ? ex.message : '操作失败'); }
+  };
 
   const back = <Link className="back" href="/papers"><ArrowLeft />论文</Link>;
   if (err) return <div className="page enter">{back}<Empty glyph="阙" title="打不开这篇论文"><div>{err}</div></Empty></div>;
@@ -31,6 +45,7 @@ export function PaperView({ id }: { id: number }) {
         {p.categories.map((c, i) => <span key={c.code} className={i === 0 ? 'tag primary' : 'tag'} title={c.name}>{c.name ? `${c.name} (${c.code})` : c.code}</span>)}
         {p.withdrawn ? <span className="tag rejected">作者已撤回</span> : null}
       </div>
+      {text ? <TextLine p={p} text={text} onAsk={ask} /> : null}
       <section className="pc-abstract">
         <h2>摘要</h2>
         <p>{p.abstract}</p>
@@ -66,4 +81,28 @@ export function PaperView({ id }: { id: number }) {
       </div>
     </div>
   );
+}
+
+// TextLine tells where the reader's text stands: on its way, ready, not to
+// be had, failed; a personal copy is fetched when the reader asks.
+function TextLine({ p, text, onAsk }: { p: PaperDetail; text: TextStatus; onAsk: () => void }) {
+  let line;
+  switch (text.state) {
+    case 'absent':
+      line = <><span>正文只保存给你自己，读之前先从 arXiv 获取一份。</span><Button size="sm" variant="default" onClick={onAsk}><Download />获取正文</Button></>;
+      break;
+    case 'queued': case 'fetching':
+      line = <span className="pc-pending">正在从 arXiv 获取正文…</span>;
+      break;
+    case 'ready':
+      line = <span>正文已就绪 · {textSource(text)}{text.personal ? ' · 只保存给你自己' : ''}</span>;
+      break;
+    case 'none':
+      line = <span>arXiv 没有这篇论文的 HTML 版本，只能<a href={arxivURL(p.arxivId, 'pdf', p.version)} target="_blank" rel="noreferrer">在 arXiv 查看 PDF</a>。</span>;
+      break;
+    case 'failed':
+      line = <><span className="pc-failed">获取正文失败：{text.error || '未知原因'}</span><Button size="sm" variant="ghost" onClick={onAsk}><RotateCw />重试</Button></>;
+      break;
+  }
+  return <div className={'pc-text ' + text.state}>{line}</div>;
 }

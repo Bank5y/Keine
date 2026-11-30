@@ -1,23 +1,73 @@
 package server_test
 
 import (
+	"compress/gzip"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Bank5y/keine/internal/paper"
 	"github.com/Bank5y/keine/internal/server"
 )
 
-// fakeArxiv answers from the recorded arXivRaw records of internal/paper's
-// testdata, and for ids given extra metadata; any other id is not on arXiv.
+// fakeArxiv answers from the recorded arXivRaw records and HTML pages of
+// internal/paper's testdata, and for ids given extra metadata; any other
+// id is not on arXiv. ReAct has arXiv's HTML, Maldacena's paper only
+// ar5iv's. htmlErrs, when set, fail the next HTML fetches of an id.
 type fakeArxiv struct {
-	extra map[string]paper.Meta
-	calls *countedCalls
+	extra    map[string]paper.Meta
+	calls    *countedCalls
+	htmlErrs *htmlErrs
+}
+
+type htmlErrs struct {
+	mu   sync.Mutex
+	errs map[string][]error
+}
+
+func (f fakeArxiv) HTML(_ context.Context, id string, version int) (paper.Page, error) {
+	if f.htmlErrs != nil {
+		f.htmlErrs.mu.Lock()
+		errs := f.htmlErrs.errs[id]
+		if len(errs) > 0 {
+			f.htmlErrs.errs[id] = errs[1:]
+		}
+		f.htmlErrs.mu.Unlock()
+		if len(errs) > 0 {
+			return paper.Page{}, errs[0]
+		}
+	}
+	var name, base, from string
+	switch id {
+	case "2210.03629":
+		name, base, from = "react-v3", fmt.Sprintf("https://arxiv.org/html/%sv%d", id, version), "arxiv"
+	case "hep-th/9711200", "2401.00002":
+		name, base, from = "ar5iv-hep-th-9711200", "https://ar5iv.labs.arxiv.org/html/"+id, "ar5iv"
+	default:
+		return paper.Page{}, paper.ErrNoHTML
+	}
+	f2, err := os.Open("../paper/testdata/html/" + name + ".html.gz")
+	if err != nil {
+		return paper.Page{}, err
+	}
+	defer f2.Close()
+	gz, err := gzip.NewReader(f2)
+	if err != nil {
+		return paper.Page{}, err
+	}
+	body, err := io.ReadAll(gz)
+	return paper.Page{Body: body, Base: base, From: from}, err
+}
+
+func (fakeArxiv) Asset(_ context.Context, url string) ([]byte, error) {
+	return []byte(`<svg xmlns="http://www.w3.org/2000/svg"><!-- ` + url + ` --></svg>`), nil
 }
 
 type countedCalls struct {
@@ -154,4 +204,97 @@ func TestLibrarySearchFilterAndSort(t *testing.T) {
 		t.Errorf("bob's view: %v", p)
 	}
 	expectError(t, bob.do("GET", "/api/papers/999", nil), http.StatusNotFound, "paper_not_found")
+}
+
+// waitText waits until the reader's text of the paper is in one of the
+// states, and returns its status.
+func waitText(t *testing.T, c *client, id float64, states ...string) map[string]any {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		text := c.mustOK(c.do("GET", fmt.Sprintf("/api/papers/%d", int(id)), nil)).json()["text"].(map[string]any)
+		for _, s := range states {
+			if text["state"] == s {
+				return text
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("text still %v, want %v", text, states)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func TestSharedTextComesInWhenAPaperIsAdded(t *testing.T) {
+	t.Parallel()
+	a := newApp(t)
+	alice, bob := a.user("alice"), a.user("bob")
+	id := addPaper(t, alice, "2210.03629")["id"].(float64)
+
+	st := waitText(t, bob, id, "ready")
+	if st["source"] != "arxiv" || st["version"].(float64) != 3 || st["personal"] != false {
+		t.Errorf("status = %v", st)
+	}
+	text := bob.mustOK(bob.do("GET", fmt.Sprintf("/api/papers/%d/text", int(id)), nil)).json()["text"].(map[string]any)
+	outline := text["outline"].([]any)
+	if first := outline[1].(map[string]any); first["id"] != "S1" || first["title"] != "Introduction" {
+		t.Errorf("outline[1] = %v", first)
+	}
+	html := text["html"].(string)
+	src := fmt.Sprintf("/api/papers/%d/texts/%d/files/img1.svg", int(id), int(text["id"].(float64)))
+	if !strings.Contains(html, `src="`+src+`"`) || !strings.Contains(html, `data-s="S1.p1.1.s1"`) {
+		t.Error("the text has no stored image or no marked sentence")
+	}
+	r := bob.do("GET", src, nil)
+	expectStatus(t, r, http.StatusOK)
+	if !strings.Contains(string(r.body), "teaser-new.svg") || !strings.Contains(r.header.Get("Content-Security-Policy"), "sandbox") {
+		t.Errorf("image: %q %v", r.body, r.header)
+	}
+	expectError(t, bob.do("GET", fmt.Sprintf("/api/papers/%d/texts/%d/files/..%%2Fx", int(id), int(text["id"].(float64))), nil), http.StatusNotFound, "no_paper_text")
+}
+
+func TestPersonalCopyIsOnlyItsReaders(t *testing.T) {
+	t.Parallel()
+	a := newApp(t)
+	alice, bob := a.user("alice"), a.user("bob")
+	id := addPaper(t, alice, "hep-th/9711200")["id"].(float64)
+	path := fmt.Sprintf("/api/papers/%d/text", int(id))
+
+	if st := waitText(t, alice, id, "absent"); st["personal"] != true {
+		t.Errorf("status = %v", st)
+	}
+	expectError(t, alice.do("GET", path, nil), http.StatusNotFound, "no_paper_text")
+	alice.mustOK(alice.do("POST", path, nil))
+	if st := waitText(t, alice, id, "ready"); st["source"] != "ar5iv" || st["version"] != nil {
+		t.Errorf("alice's copy = %v", st)
+	}
+	alice.mustOK(alice.do("GET", path, nil))
+
+	waitText(t, bob, id, "absent")
+	expectError(t, bob.do("GET", path, nil), http.StatusNotFound, "no_paper_text")
+	bob.mustOK(bob.do("POST", path, nil))
+	waitText(t, bob, id, "ready")
+	aliceText := alice.mustOK(alice.do("GET", path, nil)).json()["text"].(map[string]any)["id"]
+	bobText := bob.mustOK(bob.do("GET", path, nil)).json()["text"].(map[string]any)["id"]
+	if aliceText == bobText {
+		t.Error("bob reads alice's copy")
+	}
+}
+
+func TestFailedTextIsFetchedAgainAndMissingHTMLIsNone(t *testing.T) {
+	t.Parallel()
+	cc := paper.Meta{Title: "T", Licence: "http://creativecommons.org/licenses/by/4.0/", Versions: []paper.Version{{N: 1}}}
+	errs := &htmlErrs{errs: map[string][]error{"2401.00002": {fmt.Errorf("%w: busy", paper.ErrUnavailable)}}}
+	a := newApp(t, withArxiv(fakeArxiv{extra: map[string]paper.Meta{"2401.00001": cc, "2401.00002": cc}, htmlErrs: errs}))
+	alice := a.user("alice")
+
+	none := addPaper(t, alice, "2401.00001")["id"].(float64)
+	waitText(t, alice, none, "none")
+
+	flaky := addPaper(t, alice, "2401.00002")["id"].(float64)
+	if st := waitText(t, alice, flaky, "failed"); st["error"] != "暂时连不上 arXiv" {
+		t.Errorf("failed = %v", st)
+	}
+	alice.mustOK(alice.do("POST", fmt.Sprintf("/api/papers/%d/text", int(flaky)), nil))
+	waitText(t, alice, flaky, "ready")
 }

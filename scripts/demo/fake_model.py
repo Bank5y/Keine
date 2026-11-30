@@ -10,7 +10,7 @@ the failed-test state.
 
     python3 scripts/demo/fake_model.py 18999
 """
-import http.server, json, pathlib, re, sys, time, urllib.parse
+import gzip, html, http.server, json, pathlib, re, sys, time, urllib.parse
 
 REPLY = ["这是", "演示用的", "模型回复。"]
 
@@ -85,19 +85,30 @@ def chunk(delta, finish=None):
 # arXiv stand-in (KEINE_ARXIV_MIRROR): OAI-PMH answers from the recorded
 # records in internal/paper/testdata; any other id is not on arXiv.
 ARXIV = pathlib.Path(__file__).resolve().parents[2] / "internal" / "paper" / "testdata"
+# the recorded HTML: ReAct from arXiv, Maldacena's paper only from ar5iv
+PAGES = {"/arxiv/html/2210.03629v3": "react-v3.html.gz", "/arxiv/ar5iv/html/hep-th/9711200": "ar5iv-hep-th-9711200.html.gz"}
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
-        if u.path != "/arxiv/oai":
+        if u.path == "/arxiv/oai":
+            ident = urllib.parse.parse_qs(u.query).get("identifier", [""])[0].removeprefix("oai:arXiv.org:")
+            f = ARXIV / ("raw-" + ident.replace("/", "-") + ".xml")
+            self.reply("text/xml", (f if f.is_file() else ARXIV / "raw-missing.xml").read_bytes())
+        elif u.path in PAGES:
+            self.reply("text/html; charset=utf-8", gzip.decompress((ARXIV / "html" / PAGES[u.path]).read_bytes()))
+        elif u.path.startswith("/arxiv/html/") and u.path.count("/") > 3:
+            # an image of a page: a placeholder, named after the file
+            name = html.escape(u.path.rsplit("/", 1)[-1])
+            self.reply("image/svg+xml", (f'<svg xmlns="http://www.w3.org/2000/svg" width="548" height="300"><rect width="548" height="300" fill="#e8e6df"/>'
+                                         f'<text x="274" y="155" font-size="20" text-anchor="middle" fill="#666">{name}</text></svg>').encode())
+        else:
             self.send_error(404)
-            return
-        ident = urllib.parse.parse_qs(u.query).get("identifier", [""])[0].removeprefix("oai:arXiv.org:")
-        f = ARXIV / ("raw-" + ident.replace("/", "-") + ".xml")
-        body = (f if f.is_file() else ARXIV / "raw-missing.xml").read_bytes()
+
+    def reply(self, ctype, body):
         self.send_response(200)
-        self.send_header("Content-Type", "text/xml")
+        self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)

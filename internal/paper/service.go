@@ -69,6 +69,13 @@ func (s *Service) Add(ctx context.Context, userID int64, input string) (id int64
 		if id, created, err = s.insert(ctx, userID, arxivID, m); err != nil {
 			return 0, false, err
 		}
+		if created && SharingOf(m.Licence) != Personal {
+			// the shared text comes in at once; a personal copy waits
+			// until its reader asks to read
+			if _, err = s.db.Exec(ctx, "INSERT INTO paper_texts (paper_id) VALUES ($1) ON CONFLICT DO NOTHING", id); err != nil {
+				return 0, false, err
+			}
+		}
 	} else if err != nil {
 		return 0, false, err
 	}
