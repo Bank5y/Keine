@@ -1,0 +1,11 @@
+# 用例取自本地 Keine 的课程。expect 是我预想的类别，只在揭示后显示，用来看分类准不准。
+- {id: emc, expect: standalone, course: 24, lesson: l01, quote: EMC, prefix: 直到毕业之后，我加入, suffix: ，第一个项目就是基于Linux开发分布式文件系统}
+- {id: berners-lee, expect: standalone, course: 8, lesson: l02, quote: 蒂姆·伯纳斯-李, prefix: 任职于欧洲核子研究中心（CERN）的, suffix: （Tim Berners-Lee）发表了一篇论文}
+- {id: netscape, expect: standalone, course: 8, lesson: l02, quote: Netscape Navigator}
+- {id: nginx, expect: standalone, course: 8, lesson: l44, quote: Nginx}
+- {id: duijieyuan, expect: contextual, course: 24, lesson: l04, quote: 客户对接员, prefix: 我们把这些人统称为, suffix: 。你可以跟客户说}
+- {id: waibao-boss, expect: contextual, course: 24, lesson: l04, quote: 其内核就相当于这家外包公司的老板}
+- {id: glibc-zhongjie, expect: contextual, course: 24, lesson: l10, quote: 中介, prefix: 没问题，Linux还提供了glibc这个, suffix: 。它更熟悉系统调用的细节}
+- {id: glibc, expect: hybrid, course: 24, lesson: l10, quote: glibc, suffix: 对系统调用的封装}
+- {id: vlan, expect: hybrid, course: 23, lesson: l07, quote: VLAN, prefix: 们常说的, suffix: ，或者叫}
+- {id: kmp, expect: hybrid, course: 22, lesson: l35, quote: KMP算法, prefix: 要说最知名的一种的话，那就非, suffix: 莫属}
