@@ -65,6 +65,9 @@ type turnMeta struct {
 	// NodeNote is the note the turn a node forks with was asked with, kept
 	// as it was so its history does not change with the wording (#164)
 	NodeNote string `json:"nodeNote,omitempty"`
+	// Kind is the selection kind the analysis named (#233); none on the
+	// turns after it
+	Kind assistant.SelectionKind `json:"kind,omitempty"`
 }
 
 // newTurnMeta is the metadata of a turn run with p on t, the site's model
@@ -75,7 +78,7 @@ func newTurnMeta(t assistant.Turn, p assistant.Prompt, m assistant.Meta) turnMet
 		source = "own"
 	}
 	return turnMeta{Source: source, Model: t.Model, Prompt: p.Version, Style: p.Style.ID, StyleVersion: p.Style.Version,
-		Usage: m.Usage, Estimated: m.Estimated, Searches: m.Searches, Sources: m.Sources, Degraded: m.Degraded}
+		Usage: m.Usage, Estimated: m.Estimated, Searches: m.Searches, Sources: m.Sources, Degraded: m.Degraded, Kind: m.Kind}
 }
 
 // stagedAnalyses keeps each reader's latest finished analysis, one each: a

@@ -150,3 +150,42 @@ func TestAReplyCitesOnlyWhatItWasOffered(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 }
+
+// A case may say what kind its selection is (#233): an answer naming
+// another kind, or none, fails; a case that says nothing checks none.
+func TestTheAnswerNamesTheKindTheCaseExpects(t *testing.T) {
+	hybrid := "<exp_kind>hybrid</exp_kind>\n" + good
+	if fs := Check(hybrid, Case{Quote: "任期", SelectionKind: "hybrid"}, zhLesson, &parses{}); len(fs) != 0 {
+		t.Fatalf("the kind expected: %v", fs)
+	}
+	for name, raw := range map[string]string{"another kind": "<exp_kind>standalone</exp_kind>\n" + good, "no kind": good} {
+		fs := Check(raw, Case{Quote: "任期", SelectionKind: "hybrid"}, zhLesson, &parses{})
+		if got := rules(fs); !slices.Equal(got, []string{RuleKind}) {
+			t.Errorf("%s: rules %v (%v)", name, got, fs)
+		}
+	}
+	if fs := Check("<exp_kind>standalone</exp_kind>\n"+good, Case{Quote: "任期"}, zhLesson, &parses{}); len(fs) != 0 {
+		t.Fatalf("a case with no kind: %v", fs)
+	}
+}
+
+// A contextual concept is explained, not guarded against (过度防御): an
+// answer saying where the course's analogy breaks fails (#233).
+func TestAContextualConceptIsNotGuardedAgainst(t *testing.T) {
+	analogy := func(body string) string {
+		return "<exp_kind>contextual</exp_kind>\n<exp_title>客户对接员</exp_title>\n<exp_concept>把外设比作对接客户的员工。</exp_concept>\n<exp_explanation>\n" + body + "\n</exp_explanation>"
+	}
+	plain := analogy("键盘、鼠标这些输入设备就是客户对接员，把客户的需求交给公司。")
+	if fs := Check(plain, Case{Quote: "客户对接员"}, zhLesson, &parses{}); len(fs) != 0 {
+		t.Fatalf("an analogy explained: %v", fs)
+	}
+	guarded := analogy("键盘、鼠标这些输入设备就是客户对接员。\n\n**比喻不成立的地方**\n\n- 设备不会主动谈需求。")
+	if got := rules(Check(guarded, Case{Quote: "客户对接员"}, zhLesson, &parses{})); !slices.Equal(got, []string{RuleOverDefense}) {
+		t.Fatalf("an analogy guarded against: %v", got)
+	}
+	// the same words in another kind of answer are its own business
+	other := strings.Replace(guarded, "contextual", "hybrid", 1)
+	if fs := Check(other, Case{Quote: "客户对接员"}, zhLesson, &parses{}); len(fs) != 0 {
+		t.Fatalf("a hybrid answer: %v", fs)
+	}
+}

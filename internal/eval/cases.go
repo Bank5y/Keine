@@ -28,8 +28,11 @@ type Case struct {
 	// misread, one in code or a table, one in a long lesson, or noise: one
 	// that carries no concept (a heading like 精选留言, a name, a sign-off,
 	// a count), which is analyzed all the same.
-	Kind   string `yaml:"kind" json:"kind"`
-	Course int64  `yaml:"course" json:"course"`
+	Kind string `yaml:"kind" json:"kind"`
+	// SelectionKind is the selection kind the analysis should name (#233),
+	// none when the case does not say; not to be confused with Kind.
+	SelectionKind assistant.SelectionKind `yaml:"selection_kind" json:"selectionKind,omitempty"`
+	Course        int64                   `yaml:"course" json:"course"`
 	// Version is the course version (its files folder) the case was
 	// written against; a course updated since is reported, not analyzed.
 	Version string `yaml:"version" json:"version"`
@@ -118,6 +121,9 @@ func (c Case) check() error {
 	if len(missing) > 0 {
 		slices.Sort(missing)
 		return fmt.Errorf("missing %s", strings.Join(missing, ", "))
+	}
+	if c.SelectionKind != "" && assistant.KindOf(string(c.SelectionKind)) != c.SelectionKind {
+		return fmt.Errorf("selection_kind must be standalone, contextual, hybrid or unknown")
 	}
 	if !assistant.ValidLength(c.Length) {
 		return fmt.Errorf("length must be related or full")

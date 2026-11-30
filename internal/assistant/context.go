@@ -47,12 +47,39 @@ const (
 	headLessonSections = "## 本讲小节目录"
 )
 
-//go:embed prompts/analysis.md
-var analysisSystem string
+var (
+	//go:embed prompts/analysis.md
+	analysisSystem string
+	//go:embed prompts/analysis_web.md
+	analysisWeb string
+)
 
-// AnalysisPrompt is the prompt of an analysis. The sources that change
+// AnalysisPrompt is the prompt of an analysis on a model that searches no
+// web; AnalysisWebPrompt, of the same version, on one that does, which
+// has a standalone entity searched first (#233). The sources that change
 // least come first, so the start of the request can be cached.
-var AnalysisPrompt = newPrompt("analysis-4", analysisSystem, DefaultStyle, SourceCourseInfo, SourceOutline, SourceSelection, SourceLesson)
+var (
+	AnalysisPrompt    = analysisPrompt("")
+	AnalysisWebPrompt = analysisPrompt(analysisWeb)
+)
+
+// analysisPrompt is the analysis prompt with the paragraph on searching
+// the web, or none.
+func analysisPrompt(web string) Prompt {
+	if web != "" {
+		web = "\n" + strings.TrimSpace(web) + "\n"
+	}
+	system := strings.Replace(analysisSystem, "{{WEB}}", web, 1)
+	return newPrompt("analysis-5", system, DefaultStyle, SourceCourseInfo, SourceOutline, SourceSelection, SourceLesson)
+}
+
+// AnalysisPromptOf is the analysis prompt of a run on t.
+func AnalysisPromptOf(t Turn) Prompt {
+	if t.Searches() {
+		return AnalysisWebPrompt
+	}
+	return AnalysisPrompt
+}
 
 // Selected marks the selected place in the lesson text.
 const (

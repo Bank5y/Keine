@@ -42,7 +42,21 @@ const (
 	// RuleCitation: a reply cites a number it was not offered (ADR 0013):
 	// none of the sources of its chain or of its own searches.
 	RuleCitation = "citations_offered"
+	// RuleKind: the analysis named a selection kind other than the case's
+	// (#233).
+	RuleKind = "selection_kind"
+	// RuleOverDefense: a contextual concept's explanation guards against
+	// the course's analogy (过度防御: where it breaks, what it is not)
+	// instead of explaining it (#233).
+	RuleOverDefense = "no_over_defense"
+	// RuleSearchFirst: a standalone entity was answered without a search,
+	// on a model that can search (#233).
+	RuleSearchFirst = "standalone_searched"
 )
+
+// overDefense is what an explanation says when it guards against an
+// analogy rather than explaining it.
+var overDefense = []string{"不成立", "不完全成立", "并不等同", "不完全等同", "别误以为", "不要误解", "容易误解"}
 
 // Failure is a hard rule an analysis or a turn after it broke, and how.
 type Failure struct {
@@ -71,6 +85,17 @@ func Check(raw string, c Case, lesson string, mermaid MermaidParser) []Failure {
 	out = append(out, parseDiagrams(a.Explanation, mermaid)...)
 	if title := strings.TrimSpace(a.Title); title != "" && !titleFollows(title, c.Quote, lesson) {
 		out = append(out, Failure{Rule: RuleLanguage, Detail: fmt.Sprintf("正文是%s, 标题不是", languageName(chinese(prose(lesson))))})
+	}
+	kind := assistant.AnswerKind(raw)
+	if c.SelectionKind != "" && kind != c.SelectionKind {
+		out = append(out, Failure{Rule: RuleKind, Detail: fmt.Sprintf("类别是 %s, 用例是 %s", kind, c.SelectionKind)})
+	}
+	if kind == assistant.KindContextual {
+		for _, w := range overDefense {
+			if strings.Contains(a.Explanation, w) {
+				out = append(out, Failure{Rule: RuleOverDefense, Detail: "出现了「" + w + "」"})
+			}
+		}
 	}
 	return append(out, keywords(a.Title+"\n"+a.Concept+"\n"+a.Explanation, c.MustInclude, c.MustNotInclude)...)
 }

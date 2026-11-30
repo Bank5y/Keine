@@ -81,10 +81,11 @@ func (s *Server) analyze(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("selection not marked in the lesson source", "course", id, "lesson", lessonID)
 	}
 
-	msgs, narrow, err := lessonctx.AnalysisMessages(p, in.Quote, in.Length, assistant.LimitsOf(turn))
+	msgs, narrow, err := lessonctx.AnalysisMessages(p, in.Quote, in.Length, turn)
 	if !writeRunError(w, r, err) {
 		return
 	}
+	prompt := assistant.AnalysisPromptOf(turn)
 	user := currentUser(r).ID
 	if !turn.Own && !writeCreditsError(w, r, s.credits.Afford(ctx, user, credits.Estimate(assistant.EstimateMessages(msgs), turn))) {
 		return
@@ -117,14 +118,14 @@ func (s *Server) analyze(w http.ResponseWriter, r *http.Request) {
 	if narrow {
 		lessonText = "related"
 	}
-	snapshot := analysisSnapshot{Version: 1, Prompt: assistant.AnalysisPrompt.Version, LessonText: lessonText}
+	snapshot := analysisSnapshot{Version: 1, Prompt: prompt.Version, LessonText: lessonText}
 	for _, m := range msgs {
 		snapshot.Messages = append(snapshot.Messages, snapshotMessage{Role: m.Role, Content: m.Content})
 	}
 	analysisID := s.staged.keep(user, stagedAnalysis{
 		courseID: id, lessonID: lessonID, quote: anchor.Quote{Exact: in.Quote, Prefix: in.Prefix, Suffix: in.Suffix},
 		analysis: a, snapshot: snapshot, until: s.opts.Now().Add(analysisTTL),
-		meta: newTurnMeta(turn, assistant.AnalysisPrompt, meta),
+		meta: newTurnMeta(turn, prompt, meta),
 	})
 	_ = sse.send("done", analysisDone{AnalysisID: analysisID, Analysis: a, Degraded: meta.Degraded, Sources: meta.Sources})
 }

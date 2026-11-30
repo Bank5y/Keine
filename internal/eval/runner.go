@@ -49,6 +49,9 @@ type Result struct {
 	// Raw is what the model's last call wrote; Analysis its three parts.
 	Raw      string             `json:"raw"`
 	Analysis assistant.Analysis `json:"analysis"`
+	// SelectionKind is the selection kind the analysis named (#233); not
+	// the case's Kind.
+	SelectionKind assistant.SelectionKind `json:"selectionKind,omitempty"`
 	// Error is the run's error code, "" when it answered.
 	Error    string                `json:"error,omitempty"`
 	Failures []Failure             `json:"failures"`
@@ -114,7 +117,7 @@ func (r *Runner) Run(ctx context.Context, c Case, attempt int) (Result, error) {
 	if err != nil {
 		return res, err
 	}
-	msgs, related, err := lessonctx.AnalysisMessages(p, c.Quote, c.Length, assistant.LimitsOf(turn))
+	msgs, related, err := lessonctx.AnalysisMessages(p, c.Quote, c.Length, turn)
 	var choice *assistant.LengthChoiceError
 	switch {
 	case errors.As(err, &choice):
@@ -133,6 +136,7 @@ func (r *Runner) Run(ctx context.Context, c Case, attempt int) (Result, error) {
 		return res, ctx.Err()
 	}
 	res.Analysis, res.Raw, res.Sources = a, w.rec.last(), meta.Sources
+	res.SelectionKind = assistant.AnswerKind(res.Raw)
 	res.Stats = w.stats(meta, turn.Rates, res.Stats)
 	res.Error = errorCode(err)
 	switch res.Error {
@@ -142,6 +146,9 @@ func (r *Runner) Run(ctx context.Context, c Case, attempt int) (Result, error) {
 			res.Analysis, _ = assistant.CheckAnalysis(res.Raw)
 		}
 		res.Failures = append(res.Failures, Check(res.Raw, c, p.Lesson.Markdown, r.Mermaid)...)
+		if turn.Searches() && res.SelectionKind == assistant.KindStandalone && !w.rec.didSearch() {
+			res.Failures = append(res.Failures, Failure{Rule: RuleSearchFirst, Detail: "独立实体没有先搜索就作答了"})
+		}
 		if res.Error == assistant.CodeOutputTruncated {
 			res.Failures = append(res.Failures, Failure{Rule: RuleServer, Detail: "答复太长, 被截断了"})
 		}
@@ -237,6 +244,15 @@ type recorder struct {
 	calls  int
 	reread bool
 	linked []string
+	// searched: some call called web_search, or the provider searched
+	searched bool
+}
+
+// didSearch tells whether some call of the run searched the web.
+func (r *recorder) didSearch() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.searched
 }
 
 func (r *recorder) Stream(ctx context.Context, req assistant.Request, emit func(assistant.Event) error) (assistant.Result, error) {
@@ -247,6 +263,12 @@ func (r *recorder) Stream(ctx context.Context, req assistant.Request, emit func(
 			text.WriteString(e.Text)
 		case assistant.EventToolCall:
 			r.toolCall(e.ToolCall)
+		case assistant.EventWeb:
+			if e.Web != nil && e.Web.Kind == assistant.ToolWebSearch {
+				r.mu.Lock()
+				r.searched = true
+				r.mu.Unlock()
+			}
 		}
 		return emit(e)
 	})
@@ -273,6 +295,9 @@ func (r *recorder) toolCall(c *assistant.ToolCall) {
 		return
 	}
 	r.calls++
+	if c.Name == assistant.ToolWebSearch {
+		r.searched = true
+	}
 	if c.Name != assistant.ToolReadLesson {
 		return
 	}

@@ -2,6 +2,8 @@ package assistant
 
 import (
 	"errors"
+	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -13,6 +15,9 @@ const (
 	PartTitle       Part = "title"
 	PartConcept     Part = "concept"
 	PartExplanation Part = "explanation"
+	// PartKind is the selection kind (#233), which the analysis names
+	// first; it is read but never streamed.
+	PartKind Part = "kind"
 )
 
 var allParts = []Part{PartTitle, PartConcept, PartExplanation}
@@ -32,13 +37,27 @@ type tagForm struct {
 	remedy string
 	// output tokens it may write, with thinking off and on
 	maxTokens, maxThinking int
+	// quiet are parts read but never streamed
+	quiet []Part
+	// breaks are the parts a blank line ends, and the part read after it,
+	// which then runs to the end unless its tag closes it (#233)
+	breaks map[Part]Part
 }
+
+// blankLine ends a part of a form's breaks.
+var blankLine = regexp.MustCompile(`\n[ \t\r]*\n`)
 
 func (f *tagForm) open(s Part) string  { return "<" + f.prefix + string(s) + ">" }
 func (f *tagForm) close(s Part) string { return "</" + f.prefix + string(s) + ">" }
 
 // analysisForm is the analysis's: three parts in exp_ tags.
-var analysisForm = &tagForm{prefix: "exp_", parts: allParts, remedy: remedyFormat, maxTokens: maxTokens, maxThinking: maxTokensThinking}
+//
+// A part left open is still read apart, as models now and then leave the
+// concept open (#233): any part ends where another's tag opens, and the
+// concept, a sentence, ends at a blank line, the explanation starting
+// after it.
+var analysisForm = &tagForm{prefix: "exp_", parts: append(slices.Clone(allParts), PartKind), quiet: []Part{PartKind},
+	breaks: map[Part]Part{PartConcept: PartExplanation}, remedy: remedyFormat, maxTokens: maxTokens, maxThinking: maxTokensThinking}
 
 func init() { analysisForm.check = checkAnalysis }
 
@@ -64,6 +83,11 @@ type tagParser struct {
 	repeated bool
 	// emitted: some text was passed on
 	emitted bool
+	// implied is the part a blank line started (breaks), "" when none
+	implied Part
+	// onClose hears of each part read to its end; an error from it stops
+	// the parsing and is returned by feed as it is
+	onClose func(Part, string) error
 }
 
 func newTagParser(emit func(Part, string) error) *tagParser {
@@ -105,15 +129,32 @@ func (p *tagParser) feed(s string) error {
 			return err
 		}
 		p.buf = p.buf[i:]
+		sec, opens := p.opening()
 		switch {
 		case strings.HasPrefix(p.buf, end):
 			p.buf = p.buf[len(end):]
-			if !p.discard {
-				p.closed[p.cur] = true
+			if err := p.close(); err != nil {
+				return err
 			}
-			p.cur, p.discard, p.started, p.ws = "", false, false, ""
-		case strings.HasPrefix(end, p.buf):
-			return nil // the closing tag may be cut here
+			p.leave()
+		case opens && sec == p.cur && p.implied == sec:
+			// the tag of a part a blank line already started
+			p.buf = p.buf[len(p.form.open(sec)):]
+			p.implied = ""
+		case opens && sec != p.cur:
+			// a part left open ends where the next one opens
+			if err := p.close(); err != nil {
+				return err
+			}
+			p.leave()
+			p.buf = p.buf[len(p.form.open(sec)):]
+			p.enter(sec)
+		case p.closingOther():
+			// the closing tag of a part already ended (by a blank line, or
+			// as the next one opened) is no text of this one
+			p.buf = p.buf[strings.IndexByte(p.buf, '>')+1:]
+		case p.mayTag():
+			return nil // a tag may be cut here
 		default:
 			if err := p.write("<"); err != nil {
 				return err
@@ -144,6 +185,56 @@ func (p *tagParser) mayOpen() bool {
 	return false
 }
 
+// closingOther tells whether the buffer starts with the closing tag of a
+// part other than the current one.
+func (p *tagParser) closingOther() bool {
+	for _, s := range p.form.parts {
+		if s != p.cur && strings.HasPrefix(p.buf, p.form.close(s)) {
+			return true
+		}
+	}
+	return false
+}
+
+// mayTag tells whether the buffer may still grow into a tag of the form,
+// opening or closing.
+func (p *tagParser) mayTag() bool {
+	if p.mayOpen() {
+		return true
+	}
+	for _, s := range p.form.parts {
+		if strings.HasPrefix(p.form.close(s), p.buf) {
+			return true
+		}
+	}
+	return false
+}
+
+// close marks the current part read to its end, and tells onClose.
+func (p *tagParser) close() error {
+	if p.discard {
+		return nil
+	}
+	p.closed[p.cur] = true
+	if p.onClose != nil {
+		return p.onClose(p.cur, p.get(p.cur))
+	}
+	return nil
+}
+
+// leave ends the current part.
+func (p *tagParser) leave() {
+	p.cur, p.discard, p.started, p.ws, p.implied = "", false, false, "", ""
+}
+
+// finish ends the answer: a part a blank line started, still open, ends
+// with it.
+func (p *tagParser) finish() {
+	if p.implied != "" && p.cur == p.implied && !p.discard {
+		p.closed[p.cur] = true
+	}
+}
+
 func (p *tagParser) enter(s Part) {
 	p.cur = s
 	if _, seen := p.text[s]; seen {
@@ -165,7 +256,27 @@ func (p *tagParser) write(s string) error {
 			return nil
 		}
 	}
-	s = p.ws + s
+	s, p.ws = p.ws+s, ""
+	if next, ok := p.form.breaks[p.cur]; ok {
+		if loc := blankLine.FindStringIndex(s); loc != nil {
+			if err := p.put(s[:loc[0]]); err != nil {
+				return err
+			}
+			if err := p.close(); err != nil {
+				return err
+			}
+			p.leave()
+			p.enter(next)
+			p.implied = next
+			return p.write(s[loc[1]:])
+		}
+	}
+	return p.put(s)
+}
+
+// put keeps s as the current part's text and passes it on, its trailing
+// whitespace held back until more text follows.
+func (p *tagParser) put(s string) error {
 	trimmed := strings.TrimRight(s, " \t\r\n")
 	p.ws = s[len(trimmed):]
 	if trimmed == "" {
@@ -173,6 +284,9 @@ func (p *tagParser) write(s string) error {
 	}
 	p.started = true
 	p.text[p.cur].WriteString(trimmed)
+	if slices.Contains(p.form.quiet, p.cur) {
+		return nil
+	}
 	p.emitted = true
 	return p.emit(p.cur, trimmed)
 }

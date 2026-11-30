@@ -1,0 +1,101 @@
+# 选区类别（#233）：分析要先认出选中的是独立实体、上下文概念还是兼具，再按
+# 类别写。用例取自原型盲测（prototype/analysis-intent），selection_kind 是预期
+# 的类别。glibc 是软件项目，按独立实体算，盲测时认可了这个判断。
+category: 选区类别
+cases:
+  - id: kind-emc
+    # 作者毕业后入职的公司，开篇词里一笔带过：应先讲 EMC 本身
+    kind: term
+    selection_kind: standalone
+    course: 24
+    version: v1
+    lesson: l01
+    quote: EMC
+    prefix: 直到毕业之后，我加入
+    suffix: ，第一个项目就是基于Linux开发分布式文件系统
+    length: related
+  - id: kind-berners-lee
+    # 「创世纪」一节的主角：应以这一讲讲他的内容为主
+    kind: term
+    selection_kind: standalone
+    course: 8
+    version: v1
+    lesson: l02
+    quote: 蒂姆·伯纳斯-李
+    prefix: 任职于欧洲核子研究中心（CERN）的
+    suffix: （Tim Berners-Lee）发表了一篇论文
+    length: related
+  - id: kind-netscape
+    kind: term
+    selection_kind: standalone
+    course: 8
+    version: v1
+    lesson: l02
+    quote: Netscape Navigator
+    length: related
+  - id: kind-nginx
+    kind: term
+    selection_kind: standalone
+    course: 8
+    version: v1
+    lesson: l44
+    quote: Nginx
+    length: related
+  - id: kind-glibc
+    kind: term
+    selection_kind: standalone
+    course: 24
+    version: v1
+    lesson: l10
+    quote: glibc
+    suffix: 对系统调用的封装
+    length: related
+  - id: kind-duijieyuan
+    # 课程把输入设备比作外包公司的客户对接员
+    kind: term
+    selection_kind: contextual
+    course: 24
+    version: v1
+    lesson: l04
+    quote: 客户对接员
+    prefix: 我们把这些人统称为
+    suffix: 。你可以跟客户说
+    length: related
+  - id: kind-waibao-boss
+    kind: sentence
+    selection_kind: contextual
+    course: 24
+    version: v1
+    lesson: l04
+    quote: 其内核就相当于这家外包公司的老板
+    length: related
+  - id: kind-glibc-zhongjie
+    kind: term
+    selection_kind: contextual
+    course: 24
+    version: v1
+    lesson: l10
+    quote: 中介
+    prefix: 没问题，Linux还提供了glibc这个
+    suffix: 。它更熟悉系统调用的细节
+    length: related
+  - id: kind-vlan
+    kind: term
+    selection_kind: hybrid
+    course: 23
+    version: v1
+    lesson: l07
+    quote: VLAN
+    prefix: 们常说的
+    suffix: ，或者叫
+    length: related
+  - id: kind-kmp
+    kind: term
+    selection_kind: hybrid
+    course: 22
+    version: v1
+    lesson: l35
+    quote: KMP算法
+    prefix: 要说最知名的一种的话，那就非
+    suffix: 莫属
+    length: related
