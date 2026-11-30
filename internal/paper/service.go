@@ -14,6 +14,9 @@ import (
 // ErrNotFound is a paper not in the library.
 var ErrNotFound = errors.New("paper not found")
 
+// ErrBadPosition is a reading position that is no sentence id.
+var ErrBadPosition = errors.New("not a sentence")
+
 // Service keeps the paper library.
 type Service struct {
 	db     *pgxpool.Pool
@@ -51,6 +54,14 @@ type Detail struct {
 	Versions   []Version  `json:"versions"`
 	Version    int        `json:"version"`
 	Mine       bool       `json:"mine"`
+	Reading    Reading    `json:"reading"`
+}
+
+// Reading is a reader's reading of a paper: marked read or not, and the
+// sentence they got to (empty before they opened it).
+type Reading struct {
+	Read     bool   `json:"read"`
+	Position string `json:"position"`
 }
 
 // Add puts the paper input names in the library, or finds it there, and in
@@ -166,12 +177,38 @@ func (s *Service) List(ctx context.Context, f Filter) ([]Summary, error) {
 		ORDER BY `+order, f.Category, q))
 }
 
-// Mine lists the reader's papers: the ones they added, newest first.
+// Mine lists the reader's papers: the ones they added or marked read,
+// the latest they touched first.
 func (s *Service) Mine(ctx context.Context, userID int64) ([]Summary, error) {
 	return collect(s.db.Query(ctx, "SELECT "+summaryColumns+` FROM papers p
 		JOIN paper_readers r ON r.paper_id = p.id AND r.user_id = $1
-		WHERE r.added_at IS NOT NULL
-		ORDER BY r.added_at DESC, p.id DESC`, userID))
+		WHERE r.added_at IS NOT NULL OR r.read_at IS NOT NULL
+		ORDER BY greatest(r.added_at, r.read_at, r.position_at) DESC, p.id DESC`, userID))
+}
+
+// SetPosition keeps the sentence the reader got to.
+func (s *Service) SetPosition(ctx context.Context, userID, paperID int64, sentence string) error {
+	if len(sentence) > 200 {
+		return ErrBadPosition
+	}
+	tag, err := s.db.Exec(ctx, `
+		INSERT INTO paper_readers (user_id, paper_id, position, position_at) SELECT $1, id, $3, now() FROM papers WHERE id = $2
+		ON CONFLICT (user_id, paper_id) DO UPDATE SET position = $3, position_at = now()`, userID, paperID, sentence)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return err
+}
+
+// SetRead marks the paper read or not for the reader.
+func (s *Service) SetRead(ctx context.Context, userID, paperID int64, read bool) error {
+	tag, err := s.db.Exec(ctx, `
+		INSERT INTO paper_readers (user_id, paper_id, read_at) SELECT $1, id, CASE WHEN $3 THEN now() END FROM papers WHERE id = $2
+		ON CONFLICT (user_id, paper_id) DO UPDATE SET read_at = CASE WHEN $3 THEN coalesce(paper_readers.read_at, now()) END`, userID, paperID, read)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return err
 }
 
 // Categories lists the primary categories of the library's papers, for
@@ -194,10 +231,11 @@ func (s *Service) Get(ctx context.Context, userID, id int64) (Detail, error) {
 	err := s.db.QueryRow(ctx, `
 		SELECT p.id, p.arxiv_id, p.title, p.authors, p.categories, p.licence, p.submitted_at, p.added_at, p.withdrawn,
 		       p.abstract, p.comments, p.journal_ref, p.doi, p.report_no, p.versions, p.version,
-		       EXISTS (SELECT 1 FROM paper_readers r WHERE r.paper_id = p.id AND r.user_id = $2 AND r.added_at IS NOT NULL)
-		FROM papers p WHERE p.id = $1`, id, userID).Scan(
+		       coalesce(r.added_at IS NOT NULL OR r.read_at IS NOT NULL, false), coalesce(r.read_at IS NOT NULL, false), coalesce(r.position, '')
+		FROM papers p LEFT JOIN paper_readers r ON r.paper_id = p.id AND r.user_id = $2
+		WHERE p.id = $1`, id, userID).Scan(
 		&d.ID, &d.ArxivID, &d.Title, &d.Authors, &categories, &licence, &d.Submitted, &d.Added, &d.Withdrawn,
-		&d.Abstract, &d.Comments, &d.JournalRef, &d.DOI, &d.ReportNo, &versions, &d.Version, &d.Mine)
+		&d.Abstract, &d.Comments, &d.JournalRef, &d.DOI, &d.ReportNo, &versions, &d.Version, &d.Mine, &d.Reading.Read, &d.Reading.Position)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return d, ErrNotFound
 	}

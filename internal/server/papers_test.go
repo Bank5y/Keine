@@ -298,3 +298,36 @@ func TestFailedTextIsFetchedAgainAndMissingHTMLIsNone(t *testing.T) {
 	alice.mustOK(alice.do("POST", fmt.Sprintf("/api/papers/%d/text", int(flaky)), nil))
 	waitText(t, alice, flaky, "ready")
 }
+
+func TestReadingPositionAndReadMark(t *testing.T) {
+	t.Parallel()
+	a := newApp(t)
+	alice, bob := a.user("alice"), a.user("bob")
+	id := int(addPaper(t, alice, "2210.03629")["id"].(float64))
+	path := fmt.Sprintf("/api/papers/%d", id)
+
+	expectStatus(t, bob.do("PUT", path+"/reading", map[string]any{"position": "S3.SS1.p2.1.s4"}), http.StatusNoContent)
+	p := bob.mustOK(bob.do("GET", path, nil)).json()["paper"].(map[string]any)
+	if r := p["reading"].(map[string]any); r["position"] != "S3.SS1.p2.1.s4" || r["read"] != false || p["mine"] != false {
+		t.Errorf("after reading: %v", p)
+	}
+	if ids := paperIDs(t, bob, "/api/my/papers"); len(ids) != 0 {
+		t.Errorf("opening a paper does not make it bob's: %v", ids)
+	}
+	expectStatus(t, bob.do("PUT", path+"/reading", map[string]any{"read": true}), http.StatusNoContent)
+	p = bob.mustOK(bob.do("GET", path, nil)).json()["paper"].(map[string]any)
+	if r := p["reading"].(map[string]any); r["read"] != true || r["position"] != "S3.SS1.p2.1.s4" || p["mine"] != true {
+		t.Errorf("after marking read: %v", p)
+	}
+	if ids := paperIDs(t, bob, "/api/my/papers"); len(ids) != 1 {
+		t.Errorf("a paper bob read is his: %v", ids)
+	}
+	expectStatus(t, bob.do("PUT", path+"/reading", map[string]any{"read": false}), http.StatusNoContent)
+	if r := bob.mustOK(bob.do("GET", path, nil)).json()["paper"].(map[string]any)["reading"].(map[string]any); r["read"] != false {
+		t.Errorf("unmarked: %v", r)
+	}
+	if r := alice.mustOK(alice.do("GET", path, nil)).json()["paper"].(map[string]any)["reading"].(map[string]any); r["position"] != "" {
+		t.Errorf("alice's reading: %v", r)
+	}
+	expectError(t, bob.do("PUT", "/api/papers/999/reading", map[string]any{"read": true}), http.StatusNotFound, "paper_not_found")
+}

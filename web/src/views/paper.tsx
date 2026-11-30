@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
-import { ArrowLeft, Download, ExternalLink, RotateCw } from 'lucide-react';
+import { ArrowLeft, BookOpen, Check, Download, ExternalLink, RotateCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Empty } from '@/components/common';
 import { Skeleton } from '@/components/skeleton';
 import { api, ApiError } from '@/lib/api';
 import { arxivURL, day, fetchingText, SHARING_NOTE, textSource, type PaperDetail, type TextStatus } from '@/lib/papers';
-import { Link } from '@/lib/router';
+import { Link, navigate } from '@/lib/router';
 
 // PaperView is a paper's card: what arXiv says of it (as its abstract page
 // does), its licence and what Keine may share of it.
@@ -46,6 +46,12 @@ export function PaperView({ id }: { id: number }) {
         {p.withdrawn ? <span className="tag rejected">作者已撤回</span> : null}
       </div>
       {text ? <TextLine p={p} text={text} onAsk={ask} /> : null}
+      {text && text.state !== 'none' ? (
+        <div className="pc-actions">
+          <Button variant="default" onClick={() => navigate(`/papers/${p.id}/read`)}><BookOpen />{p.reading.position ? '继续阅读' : '阅读'}</Button>
+          {p.reading.read ? <span className="pc-read"><Check />已读</span> : null}
+        </div>
+      ) : null}
       <section className="pc-abstract">
         <h2>摘要</h2>
         <p>{p.abstract}</p>
@@ -89,7 +95,7 @@ function TextLine({ p, text, onAsk }: { p: PaperDetail; text: TextStatus; onAsk:
   let line;
   switch (text.state) {
     case 'absent':
-      line = <><span>正文只保存给你自己，读之前先从 arXiv 获取一份。</span><Button size="sm" variant="default" onClick={onAsk}><Download />获取正文</Button></>;
+      line = <><span>正文只保存给你自己：第一次阅读时从 arXiv 获取一份。</span><Button size="sm" variant="ghost" onClick={onAsk}><Download />现在获取</Button></>;
       break;
     case 'queued': case 'fetching':
       line = <span className="pc-pending">正在从 arXiv 获取正文…</span>;

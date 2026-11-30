@@ -26,6 +26,8 @@ func writePaperError(w http.ResponseWriter, r *http.Request, err error) bool {
 		writeError(w, http.StatusNotFound, "not_on_arxiv", "arXiv 上没有这篇论文")
 	case errors.Is(err, paper.ErrNotFound):
 		writeError(w, http.StatusNotFound, "paper_not_found", "论文不存在")
+	case errors.Is(err, paper.ErrBadPosition):
+		writeError(w, http.StatusBadRequest, "bad_request", "阅读位置不正确")
 	case errors.Is(err, paper.ErrNoText):
 		writeError(w, http.StatusNotFound, "no_paper_text", "正文还不能阅读")
 	case errors.Is(err, paper.ErrUnavailable):
@@ -158,4 +160,32 @@ func (s *Server) paperFile(w http.ResponseWriter, r *http.Request) {
 	setUserFileHeaders(w)
 	w.Header().Set("Cache-Control", "private, max-age=86400")
 	_, _ = io.Copy(w, rc)
+}
+
+// setPaperReading keeps where the reader got to, or marks the paper read
+// or not; a body may carry either or both.
+func (s *Server) setPaperReading(w http.ResponseWriter, r *http.Request) {
+	id, ok := paperIDParam(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Position *string `json:"position"`
+		Read     *bool   `json:"read"`
+	}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	u := currentUser(r)
+	if body.Position != nil {
+		if !writePaperError(w, r, s.papers.SetPosition(r.Context(), u.ID, id, *body.Position)) {
+			return
+		}
+	}
+	if body.Read != nil {
+		if !writePaperError(w, r, s.papers.SetRead(r.Context(), u.ID, id, *body.Read)) {
+			return
+		}
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
