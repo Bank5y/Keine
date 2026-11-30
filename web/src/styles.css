@@ -2506,3 +2506,8 @@ a.rn:hover .t { color: var(--ink-accent); }
 .paper-preview .paper-text .ltx_figure, .paper-preview .paper-text .ltx_table { margin: 0; }
 .paper-preview .paper-text .ltx_bibblock { display: inline; }
 .paper-preview .ltx_title { margin: 0; font-size: 15px; }
+@media (min-width: 1440px) {
+  .docs.paper-docs.with-notes { grid-template-columns: minmax(0, 1fr) 220px 220px; gap: 32px; }
+}
+.nc.nc-group .t { font-weight: 600; color: var(--text-3); font-size: 12px; letter-spacing: .06em; }
+.nb-kind { display: inline-block; margin-right: 6px; padding: 0 6px; border-radius: 3px; font-size: 11px; color: var(--ink-accent); box-shadow: inset 0 0 0 1px var(--ink-accent); }

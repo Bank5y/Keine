@@ -331,3 +331,60 @@ func TestReadingPositionAndReadMark(t *testing.T) {
 	}
 	expectError(t, bob.do("PUT", "/api/papers/999/reading", map[string]any{"read": true}), http.StatusNotFound, "paper_not_found")
 }
+
+func TestAnnotationsOnAPaper(t *testing.T) {
+	t.Parallel()
+	a := newApp(t)
+	alice, bob := a.user("alice"), a.user("bob")
+	id := int(addPaper(t, alice, "2210.03629")["id"].(float64))
+	waitText(t, alice, float64(id), "ready")
+	base := fmt.Sprintf("/api/papers/%d", id)
+	html := alice.mustOK(alice.do("GET", base+"/text", nil)).json()["text"].(map[string]any)["html"].(string)
+	text := paper.TextOf(html)
+	// a quote across a formula keeps the formula as its TeX
+	at := strings.Index(text, "receives an observation $")
+	if at < 0 {
+		t.Fatal("no formula in the text")
+	}
+	quote := text[at : at+60]
+	made := alice.do("POST", base+"/annotations", map[string]any{"style": "highlight", "color": "yellow", "quote": quote, "prefix": text[at-20 : at], "suffix": text[at+60 : at+80]})
+	expectStatus(t, made, http.StatusCreated)
+	ann := made.json()
+	if ann["range"] == nil {
+		t.Fatalf("annotation not located: %v", ann)
+	}
+	alice.mustOK(alice.do("POST", base+"/annotations", map[string]any{"style": "underline", "quote": "Consider the example of cooking up a dish in the kitchen."}))
+	expectError(t, alice.do("POST", base+"/annotations", map[string]any{"style": "underline", "quote": "not in the paper at all"}), http.StatusUnprocessableEntity, "quote_not_found")
+
+	list := alice.mustOK(alice.do("GET", base+"/annotations", nil)).list("annotations")
+	if len(list) != 2 || list[1].(map[string]any)["range"] == nil {
+		t.Fatalf("alice's annotations: %v", list)
+	}
+	if l := bob.mustOK(bob.do("GET", base+"/annotations", nil)).list("annotations"); len(l) != 0 {
+		t.Errorf("bob sees alice's annotations: %v", l)
+	}
+
+	aid := int(ann["id"].(float64))
+	alice.mustOK(alice.do("PUT", fmt.Sprintf("/api/annotations/%d/note", aid), map[string]any{"note": "o_t 是观察"}))
+	nb := alice.mustOK(alice.do("GET", "/api/my/annotations", nil)).json()
+	papers := nb["papers"].([]any)
+	if len(papers) != 1 || papers[0].(map[string]any)["count"].(float64) != 2 {
+		t.Errorf("notebook papers: %v", papers)
+	}
+	entry := nb["annotations"].([]any)[1].(map[string]any)
+	if entry["paper"].(map[string]any)["title"] != "ReAct: Synergizing Reasoning and Acting in Language Models" || entry["course"] != nil || entry["note"] != "o_t 是观察" {
+		t.Errorf("notebook entry: %v", entry)
+	}
+	for q, want := range map[string]int{"kind=paper": 2, "kind=course": 0, fmt.Sprintf("paper=%d", id): 2, "noted=1": 1} {
+		if n := len(alice.mustOK(alice.do("GET", "/api/my/annotations?"+q, nil)).list("annotations")); n != want {
+			t.Errorf("%s: %d entries, want %d", q, n, want)
+		}
+	}
+	expectStatus(t, alice.do("DELETE", fmt.Sprintf("/api/annotations/%d", aid), nil), http.StatusNoContent)
+	if l := alice.mustOK(alice.do("GET", base+"/annotations", nil)).list("annotations"); len(l) != 1 {
+		t.Errorf("after deleting: %v", l)
+	}
+
+	personal := int(addPaper(t, alice, "hep-th/9711200")["id"].(float64))
+	expectError(t, alice.do("GET", fmt.Sprintf("/api/papers/%d/annotations", personal), nil), http.StatusNotFound, "no_paper_text")
+}

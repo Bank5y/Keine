@@ -22,7 +22,7 @@ type Placement struct {
 
 // ownAnnotation loads one of the viewer's annotations with the lesson it is on.
 func (s *Service) ownAnnotation(ctx context.Context, viewer auth.User, id int64) (a Annotation, courseID int64, key string, err error) {
-	err = scanAnnotation(s.db.QueryRow(ctx, "SELECT course_id, lesson_key, "+annotationColumns+" FROM annotations WHERE id = $1 AND user_id = $2", id, viewer.ID),
+	err = scanAnnotation(s.db.QueryRow(ctx, "SELECT course_id, lesson_key, "+annotationColumns+" FROM annotations WHERE id = $1 AND user_id = $2 AND course_id IS NOT NULL", id, viewer.ID),
 		&a, &courseID, &key)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrAnnotationNotFound
