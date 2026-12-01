@@ -2477,8 +2477,9 @@ a.rn:hover .t { color: var(--ink-accent); }
 .paper-text .ltx_eqn_center_padleft, .paper-text .ltx_eqn_center_padright { width: 50%; }
 .paper-text .ltx_eqn_eqno { width: 0; white-space: nowrap; text-align: right; color: var(--text-3); padding-left: 12px; }
 .paper-text .ltx_equation, .paper-text .ltx_equationgroup { display: block; overflow-x: auto; }
-.paper-text math { font-size: 1.05em; }
-.paper-text math[display="block"] { display: block; margin: 12px auto; overflow-x: auto; }
+.paper-text math, .prose math, .math math { font-size: 1.05em; }
+/* block math, not block: block drops MathML's own layout, which centres it */
+.paper-text math[display="block"], .prose math[display="block"], .math math[display="block"] { display: block math; margin: 12px auto; overflow-x: auto; }
 .paper-text .ltx_theorem { margin: 20px 0; padding-left: 14px; border-left: 2px solid var(--rule); }
 .paper-text .ltx_title_theorem { font-size: inherit; margin: 0 0 4px; }
 .paper-text .ltx_proof { margin: 16px 0; }

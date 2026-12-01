@@ -42,5 +42,5 @@ function citedParts(table: Map<number, Cited>): Components {
 export function CitedMarkdown({ text, table, components }: { text: string; table: Map<number, Cited> } & Pick<ComponentProps<typeof LazyMarkdown>, 'components'>) {
   const plugins = useMemo(() => [remarkCitations(table)], [table]);
   const parts = useMemo(() => ({ ...components, ...citedParts(table) }), [components, table]);
-  return <LazyMarkdown text={text} components={parts} remarkPlugins={plugins} />;
+  return <LazyMarkdown text={text} components={parts} remarkPlugins={plugins} math />;
 }

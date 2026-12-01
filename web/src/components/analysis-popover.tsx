@@ -4,6 +4,7 @@ import { ChevronDown, ChevronUp, Pin, RotateCcw, Sparkles, X } from 'lucide-reac
 import { toast } from 'sonner';
 import type { Components, ExtraProps } from 'react-markdown';
 import { CodeBlock } from '@/components/code-block';
+import { MathText } from '@/components/math-text';
 import { LazyMarkdown } from '@/components/lazy-markdown';
 import { Mermaid } from '@/components/mermaid';
 import { Button } from '@/components/ui/button';
@@ -163,7 +164,7 @@ export function AnalysisPopover({ place, quote, at, onClose, onPinned, docked }:
           <div className="analysis-head">
             <Sparkles className="analysis-mark" />
             <span className="analysis-kind">分析</span>
-            <span className="analysis-quote" title={quote.quote}>「{quote.quote}」</span>
+            <span className="analysis-quote" title={quote.quote}>「<MathText text={quote.quote} />」</span>
             <button type="button" className="analysis-close" aria-label="关闭" onClick={requestClose}><X /></button>
           </div>
           {main}
@@ -304,13 +305,13 @@ function Body({ state }: { state: Exclude<AnalysisState, { status: 'choose' }> }
   return (
     <div className="analysis-body" aria-live="polite" aria-busy={state.status === 'streaming'}>
       <Lookups activities={state.activities} />
-      {p.title ? <h3 className={cn('analysis-title', at === 'title' && 'caret')}>{p.title}</h3> : null}
-      {p.concept ? <p className={cn('analysis-concept', at === 'concept' && 'caret')}>{p.concept}</p> : null}
+      {p.title ? <h3 className={cn('analysis-title', at === 'title' && 'caret')}><MathText text={p.title} /></h3> : null}
+      {p.concept ? <p className={cn('analysis-concept', at === 'concept' && 'caret')}><MathText text={p.concept} /></p> : null}
       {p.explanation ? (
         <>
           <div className="analysis-label">概念解释</div>
           <div className={cn('analysis-explanation', at === 'explanation' && 'caret')}>
-            <LazyMarkdown text={p.explanation} components={state.status === 'done' ? finishedParts : streamingParts} />
+            <LazyMarkdown math text={p.explanation} components={state.status === 'done' ? finishedParts : streamingParts} />
           </div>
         </>
       ) : null}

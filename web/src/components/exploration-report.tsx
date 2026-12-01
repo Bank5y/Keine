@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronLeft, Download, RotateCcw } from 'lucide-react';
 import { documentParts } from '@/components/analysis-popover';
+import { MathText } from '@/components/math-text';
 import { LazyMarkdown } from '@/components/lazy-markdown';
 import { ApiError } from '@/lib/api';
 import {
@@ -115,13 +116,13 @@ function ReportBody({ parts: p, references, writing }: { parts: Record<ReportPar
   const last = writing ? (['points', 'body', 'summary', 'title'] as const).find((k) => p[k]) : undefined;
   return (
     <article className="dlg-report-doc">
-      {p.title ? <h1 className={cn(last === 'title' && 'caret')}>{p.title}</h1> : null}
+      {p.title ? <h1 className={cn(last === 'title' && 'caret')}><MathText text={p.title} /></h1> : null}
       {p.summary ? (
-        <section><h2>摘要</h2><p className={cn('dlg-report-summary', last === 'summary' && 'caret')}>{p.summary}</p></section>
+        <section><h2>摘要</h2><p className={cn('dlg-report-summary', last === 'summary' && 'caret')}><MathText text={p.summary} /></p></section>
       ) : null}
-      {p.body ? <div className={cn('dlg-reply prose-wrap', last === 'body' && 'caret')}><LazyMarkdown text={p.body} components={documentParts} /></div> : null}
+      {p.body ? <div className={cn('dlg-reply prose-wrap', last === 'body' && 'caret')}><LazyMarkdown math text={p.body} components={documentParts} /></div> : null}
       {p.points ? (
-        <section><h2>要点</h2><div className={cn('dlg-reply prose-wrap', last === 'points' && 'caret')}><LazyMarkdown text={p.points} components={documentParts} /></div></section>
+        <section><h2>要点</h2><div className={cn('dlg-reply prose-wrap', last === 'points' && 'caret')}><LazyMarkdown math text={p.points} components={documentParts} /></div></section>
       ) : null}
       {references?.length ? (
         <section className="dlg-report-refs">

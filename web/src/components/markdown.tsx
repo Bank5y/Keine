@@ -4,6 +4,7 @@ import rehypeRaw from 'rehype-raw';
 import rehypeSanitize from 'rehype-sanitize';
 import rehypeSlug from 'rehype-slug';
 import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
 import type { Components, Options } from 'react-markdown';
 import type { Ref } from 'react';
 import { common } from 'lowlight';
@@ -18,6 +19,7 @@ import powershell from 'highlight.js/lib/languages/powershell';
 import protobuf from 'highlight.js/lib/languages/protobuf';
 import scala from 'highlight.js/lib/languages/scala';
 import { CodeBlock } from '@/components/code-block';
+import { rehypeMath } from '@/lib/tex';
 import { cn } from '@/lib/utils';
 
 // highlight.js's common set already covers go, rust, sql, yaml, bash and the
@@ -42,17 +44,27 @@ const defaults: Components = {
   img: ({ node: _n, ...p }) => <img {...p} loading="lazy" alt={p.alt || ''} />,
 };
 
+const highlight: NonNullable<Options['rehypePlugins']>[number] = [rehypeHighlight, { detect: false, ignoreMissing: true, languages }];
+const plain: Options['rehypePlugins'] = [rehypeRaw, rehypeSanitize, rehypeSlug, highlight];
+// with formulas: drawn after sanitizing (KaTeX writes them), then read.
+// unified runs a plugin used twice only once, so the second read is a
+// plugin of its own.
+const readFormulas: typeof rehypeRaw = (...args) => rehypeRaw(...args);
+const withMath: Options['rehypePlugins'] = [rehypeRaw, rehypeSanitize, rehypeMath, readFormulas, rehypeSlug, highlight];
+
 // Markdown renders course text like a documentation site. Raw HTML in the
 // text is allowed but sanitized, since course text comes from uploaders.
-// remarkPlugins come after GitHub Markdown's.
-export function Markdown({ text, base, className, components, rootRef, remarkPlugins }: {
-  text: string; base?: string; className?: string; components?: Components; rootRef?: Ref<HTMLDivElement>; remarkPlugins?: Options['remarkPlugins'];
+// remarkPlugins come after GitHub Markdown's. math draws $…$ and $$…$$ as
+// formulas: the assistant's replies, not course text, where a $ is a $.
+export function Markdown({ text, base, className, components, rootRef, remarkPlugins, math }: {
+  text: string; base?: string; className?: string; components?: Components; rootRef?: Ref<HTMLDivElement>; remarkPlugins?: Options['remarkPlugins']; math?: boolean;
 }) {
+  const remark = [remarkGfm, ...(math ? [remarkMath] : []), ...(remarkPlugins ?? [])];
   return (
     <div className={cn('prose', className)} ref={rootRef}>
       <ReactMarkdown
-        remarkPlugins={remarkPlugins ? [remarkGfm, ...remarkPlugins] : [remarkGfm]}
-        rehypePlugins={[rehypeRaw, rehypeSanitize, rehypeSlug, [rehypeHighlight, { detect: false, ignoreMissing: true, languages }]]}
+        remarkPlugins={remark}
+        rehypePlugins={math ? withMath : plain}
         urlTransform={resolver(base)}
         components={components ? { ...defaults, ...components } : defaults}
       >

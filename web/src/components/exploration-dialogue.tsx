@@ -5,6 +5,7 @@ import { Credit, documentParts, Lookups, Notice, Ticker } from '@/components/ana
 import { Confirm } from '@/components/confirm';
 import { ReportView } from '@/components/exploration-report';
 import { CitedMarkdown } from '@/components/cited-markdown';
+import { MathText } from '@/components/math-text';
 import { LazyMarkdown } from '@/components/lazy-markdown';
 import { QuotedWords, QuoteField, type FieldHandle, type TurnNo } from '@/components/quote-field';
 import { SelectionBar } from '@/components/selection-bar';
@@ -163,7 +164,7 @@ export function ExplorationDialogue({ detail: d, onDetail, onClose, escTaken }: 
       <header className="dlg-head">
         <Telescope aria-hidden />
         <span className="dlg-head-title">展开探索</span>
-        <span className="dlg-head-sub">· {d.title}</span>
+        <span className="dlg-head-sub">· <MathText text={d.title} /></span>
         <Crumbs nodes={d.nodes} current={node.id} opening={opening?.kind ?? null} onOpen={open} />
         <span className="dlg-head-count">节点 {count}</span>
         <button type="button" className={cn('dlg-head-report', reporting && 'on')} disabled={!!pending} aria-pressed={reporting}
@@ -456,10 +457,10 @@ function TurnView({ d, node, turn: t, first, last, busy, full, forking, turnNo, 
       {forking ? <div className="exp-page-here"><GitBranch aria-hidden />从此处岔出</div> : null}
       {first ? (
         <div className="dlg-reply dlg-analysis">
-          <h3 className="analysis-title">{d.title}</h3>
-          <p className="analysis-concept">{d.concept}</p>
+          <h3 className="analysis-title"><MathText text={d.title} /></h3>
+          <p className="analysis-concept"><MathText text={d.concept} /></p>
           <div className="analysis-label">概念解释</div>
-          <div className="analysis-explanation"><LazyMarkdown text={d.explanation} components={documentParts} /></div>
+          <div className="analysis-explanation"><LazyMarkdown math text={d.explanation} components={documentParts} /></div>
         </div>
       ) : (
         <>
