@@ -45,12 +45,14 @@ export function OnPageSide({ label, children }: { label: string; children: React
 // TocTab is where the on-page toc goes in wide mode: a tab at the right
 // edge with the section in view (label), which slides the toc out when
 // pointed at. Over the page, out of its entrance animation's transform,
-// which would hold it.
+// which would hold it. The panel sits in a clear margin (toc-tab-reach), so
+// a pointer that strays just past its edge keeps it out; the card takes
+// focus, which slides it out for the keyboard.
 export function TocTab({ label, children }: { label: string; children: ReactNode }) {
   return createPortal(
     <aside className="toc-tab" aria-label="目录">
-      <span className="toc-tab-face"><List /><span>{label}</span></span>
-      <div className="toc-tab-panel">{children}</div>
+      <span className="toc-tab-face" tabIndex={0}><List /><span>{label}</span></span>
+      <div className="toc-tab-reach"><div className="toc-tab-panel">{children}</div></div>
     </aside>,
     document.body,
   );

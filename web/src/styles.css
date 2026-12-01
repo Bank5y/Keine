@@ -2537,23 +2537,36 @@ a.rn:hover .t { color: var(--ink-accent); }
 }
 
 /* the outline's tab at the right edge, wide: a small card with the
-   section in view, which slides the outline out when pointed at */
-.toc-tab { position: fixed; right: 0; top: calc(var(--sticky-top) + 8px); z-index: 12; animation: toc-tab-in .35s ease-out both; }
+   section in view, which slides the outline out when pointed at. The card
+   is felt a little past its edge (its ::before), the outline in a clear
+   margin around it (.toc-tab-reach); leaving, the outline waits a moment
+   before it slides back, visible and so pointable again meanwhile. */
+.toc-tab { --linger: .35s; --slide: .32s cubic-bezier(.2, .8, .2, 1); position: fixed; right: 0; top: calc(var(--sticky-top) + 8px); z-index: 12; animation: toc-tab-in .35s ease-out both; }
 .toc-tab-face {
+  position: relative;
   display: flex; align-items: center; gap: 8px; max-width: 168px; padding: 8px 14px 8px 12px; border-radius: 12px 0 0 12px;
   border: 1px solid var(--glass-line); border-right: 0; background: var(--glass); backdrop-filter: blur(16px) saturate(1.4); -webkit-backdrop-filter: blur(16px) saturate(1.4);
-  box-shadow: var(--shadow-float); font-size: 12px; color: var(--text-2); cursor: default; transition: opacity .2s ease;
+  box-shadow: var(--shadow-float); font-size: 12px; color: var(--text-2); cursor: default; outline: none; transition: opacity .2s ease var(--linger);
 }
+.toc-tab-face::before { content: ''; position: absolute; inset: -14px 0 -14px -24px; }
 .toc-tab-face svg { width: 15px; height: 15px; flex-shrink: 0; color: var(--ink-accent); }
 .toc-tab-face > span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.toc-tab-reach {
+  position: absolute; top: -14px; right: 0; padding: 14px 12px 28px 28px;
+  transform: translateX(calc(100% + 24px)); visibility: hidden;
+  transition: transform var(--slide) var(--linger), visibility 0s linear calc(var(--linger) + .32s);
+}
 .toc-tab-panel {
-  position: absolute; top: 0; right: 12px; width: 280px; max-height: calc(100vh - var(--sticky-top) - 48px); overflow-y: auto; overscroll-behavior: contain;
+  width: 280px; max-height: calc(100vh - var(--sticky-top) - 48px); overflow-y: auto; overscroll-behavior: contain;
   padding: 16px 18px; border-radius: 14px; border: 1px solid var(--glass-line); background: var(--glass-strong);
   backdrop-filter: blur(20px) saturate(1.4); -webkit-backdrop-filter: blur(20px) saturate(1.4); box-shadow: var(--shadow-float);
-  opacity: 0; transform: translateX(calc(100% + 24px)); pointer-events: none; transition: transform .32s cubic-bezier(.2, .8, .2, 1), opacity .2s ease;
+  opacity: 0; transition: opacity .2s ease var(--linger); /* on the panel, not the reach: an ancestor's opacity would cut its blur off from the page */
 }
-.toc-tab:hover .toc-tab-panel, .toc-tab:focus-within .toc-tab-panel { opacity: 1; transform: none; pointer-events: auto; }
-.toc-tab:hover .toc-tab-face, .toc-tab:focus-within .toc-tab-face { opacity: 0; }
+.toc-tab:hover .toc-tab-reach, .toc-tab:focus-within .toc-tab-reach {
+  transform: none; visibility: visible; transition: transform var(--slide), visibility 0s;
+}
+.toc-tab:hover .toc-tab-panel, .toc-tab:focus-within .toc-tab-panel { opacity: 1; transition-delay: 0s; }
+.toc-tab:hover .toc-tab-face, .toc-tab:focus-within .toc-tab-face { opacity: 0; transition-delay: 0s; }
 @keyframes toc-tab-in { from { opacity: 0; transform: translateX(100%); } }
 @media (max-width: 1180px) { .toc-tab { display: none; } }
 
