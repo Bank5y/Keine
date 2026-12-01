@@ -2478,6 +2478,13 @@ a.rn:hover .t { color: var(--ink-accent); }
 .paper-text figcaption, .paper-text .ltx_caption { display: block; margin: 10px auto 0; max-width: 92%; text-align: left; font-size: 14px; line-height: 1.65; color: var(--text-2); }
 .paper-text .ltx_tabular { margin: 0 auto; border-collapse: collapse; font-size: 14px; line-height: 1.5; }
 .paper-text .ltx_tabular td, .paper-text .ltx_tabular th, .paper-text span.ltx_td { padding: 3px 8px; }
+/* LaTeXML makes a row's or column's label a th (ltx_th) whatever its face:
+   the bold is the paper's own (ltx_font_bold), not the browser's for a th.
+   :where, so a th that is ltx_font_bold stays bold */
+.paper-text :where(th) { font-weight: inherit; }
+/* the one style the cleaner keeps: a colour with a hue the paper gives its
+   text (Reflexion's green ✓, red ✗) */
+.paper-text [style*="--ltx-fg-color"] { color: var(--ltx-fg-color); }
 /* a table LaTeXML lays out in spans (one set in a minipage, as ReAct's prompts) */
 .paper-text span.ltx_tabular { display: table; text-align: left; }
 .paper-text span.ltx_tr { display: table-row; }

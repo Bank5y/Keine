@@ -231,3 +231,37 @@ func TestCleanBoxInParagraphIsASentence(t *testing.T) {
 		t.Error("the title in its box is no sentence")
 	}
 }
+
+// A colour the paper gives its text (Reflexion's green ✓ and red ✗) is
+// kept, as LaTeXML's own property, and nothing else of the style: a grey
+// (black in the paper, unreadable on a dark page) or a colour not in hex
+// goes, as does a style that tries more.
+func TestCleanKeepsTextColour(t *testing.T) {
+	page := `<html><body><article class="ltx_document"><section id="S1" class="ltx_section">
+<table class="ltx_tabular"><tr class="ltx_tr">
+<td class="ltx_td"><span class="ltx_text" id="a" style="font-size:90%;--ltx-fg-color:#24D624;">✓</span></td>
+<td class="ltx_td"><span class="ltx_text" id="b" style="color:#EB1E1E">✗</span></td>
+<td class="ltx_td"><span class="ltx_text" id="c" style="--ltx-fg-color:#000000;">black</span></td>
+<td class="ltx_td"><span class="ltx_text" id="d" style="color:red">named</span></td>
+<td class="ltx_td"><span class="ltx_text" id="e" style="--ltx-fg-color:#24D624;background:url(x)">more</span></td>
+<td class="ltx_td"><span class="ltx_text" id="f" style="--ltx-fg-color:#24D624);x:y">bad</span></td>
+<td class="ltx_td"><span class="ltx_text" id="g" style="color:#1g2g3g">bad</span></td>
+</tr></table></section></article></body></html>`
+	d, err := Clean([]byte(page), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, good := range []string{`id="a" style="--ltx-fg-color:#24d624"`, `id="b" style="--ltx-fg-color:#eb1e1e"`} {
+		if !strings.Contains(d.HTML, good) {
+			t.Errorf("lost %q:\n%s", good, d.HTML)
+		}
+	}
+	if n := strings.Count(d.HTML, "style="); n != 3 {
+		t.Errorf("%d styles kept, want 3 (a, b, e's colour):\n%s", n, d.HTML)
+	}
+	for _, bad := range []string{"url(", "font-size", "x:y", "#000000", "red"} {
+		if strings.Contains(d.HTML, bad) {
+			t.Errorf("kept %q:\n%s", bad, d.HTML)
+		}
+	}
+}

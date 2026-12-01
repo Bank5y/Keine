@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"strconv"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -231,6 +232,10 @@ func sanitizeElement(parent, c *html.Node) {
 			}
 		case k == "src" && tag == "img":
 			attrs = append(attrs, a)
+		case k == "style" && c.Namespace == "":
+			if col := textColour(a.Val); col != "" {
+				attrs = append(attrs, html.Attribute{Key: "style", Val: "--ltx-fg-color:" + col})
+			}
 		case keep[k]:
 			attrs = append(attrs, a)
 		}
@@ -547,4 +552,42 @@ func TextOf(stored string) string {
 		return ""
 	}
 	return PlainText(root)
+}
+
+// textColour is the colour a style gives its text (LaTeXML's
+// --ltx-fg-color, or color), as #rrggbb, when it is a hex colour with a
+// hue: the one inline style kept, as a paper's green ✓ and red ✗ say
+// something. A grey goes (black in the paper, it would vanish on a dark
+// page), as does anything else the style holds.
+func textColour(style string) string {
+	col := ""
+	for _, decl := range strings.Split(style, ";") {
+		k, v, ok := strings.Cut(decl, ":")
+		if !ok {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "--ltx-fg-color", "color":
+			col = strings.ToLower(strings.TrimSpace(v))
+		}
+	}
+	if len(col) == 4 && col[0] == '#' { // #rgb
+		col = string([]byte{'#', col[1], col[1], col[2], col[2], col[3], col[3]})
+	}
+	if len(col) != 7 || col[0] != '#' {
+		return ""
+	}
+	var rgb [3]int
+	for i := range rgb {
+		v, err := strconv.ParseUint(col[1+2*i:3+2*i], 16, 8)
+		if err != nil {
+			return ""
+		}
+		rgb[i] = int(v)
+	}
+	lo, hi := min(rgb[0], rgb[1], rgb[2]), max(rgb[0], rgb[1], rgb[2])
+	if hi-lo < 48 {
+		return ""
+	}
+	return col
 }
