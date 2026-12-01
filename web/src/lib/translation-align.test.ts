@@ -1,0 +1,31 @@
+import { describe, expect, it } from 'vitest';
+import { alignment, headingTitles, linkedOf, plainTitle, type UnitView } from '@/lib/translation-align';
+
+const units: UnitView[] = [
+  { id: 'S1.p1.1', kind: 'paragraph', state: 'done', source: ['S1.p1.1.s1', 'S1.p1.1.s2'], sentences: [{ id: 'S1.p1.1.s1', html: '一。' }, { id: 'S1.p1.1.s2', html: '二。' }] },
+  { id: 'S1.p2.1', kind: 'paragraph', state: 'done', whole: true, source: ['S1.p2.1.s1', 'S1.p2.1.s2', 'S1.p2.1.s3'], sentences: [{ id: 'S1.p2.1', html: '整段。' }] },
+  { id: 'S1.p3.1', kind: 'paragraph', state: 'pending', source: ['S1.p3.1.s1'], sentences: [] },
+  { id: 'S1.title', kind: 'heading', state: 'done', source: ['S1.title'], sentences: [{ id: 'S1.title', html: '<span class="ltx_tag ltx_tag_section">1 </span>引言 &amp; 背景' }] },
+];
+
+describe('alignment', () => {
+  const a = alignment(units);
+  it('links a sentence to its translation', () => {
+    expect(linkedOf(a, 'S1.p1.1.s2')).toEqual({ orig: ['S1.p1.1.s2'], trans: ['S1.p1.1.s2'] });
+  });
+  it('links a paragraph kept whole as a whole, from either side', () => {
+    const whole = { orig: ['S1.p2.1.s1', 'S1.p2.1.s2', 'S1.p2.1.s3'], trans: ['S1.p2.1'] };
+    expect(linkedOf(a, 'S1.p2.1.s2')).toEqual(whole);
+    expect(linkedOf(a, 'S1.p2.1')).toEqual(whole);
+  });
+  it('links a sentence not translated yet to itself', () => {
+    expect(linkedOf(a, 'S1.p3.1.s1')).toEqual({ orig: ['S1.p3.1.s1'], trans: ['S1.p3.1.s1'] });
+  });
+});
+
+describe('translated titles', () => {
+  it('leaves out the number and the markup', () => {
+    expect(plainTitle('<span class="ltx_tag ltx_tag_section">1 </span>引言 &amp; 背景')).toBe('引言 & 背景');
+    expect(headingTitles(units)).toEqual({ S1: '引言 & 背景' });
+  });
+});

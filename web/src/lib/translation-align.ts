@@ -1,0 +1,58 @@
+// How the sentences of a paper's text and of its full translation answer
+// each other (#256), for the side-by-side view's linked highlight and the
+// translated view's peek at the original: sentence by sentence, or, for a
+// paragraph kept whole (整段对齐), the whole paragraph on both sides.
+
+export interface UnitView {
+  id: string;
+  kind: 'title' | 'heading' | 'paragraph' | 'caption' | 'footnote';
+  state: 'pending' | 'done' | 'failed';
+  // the ids of the sentences it translates
+  source: string[];
+  whole?: boolean;
+  sentences: { id: string; html: string }[];
+}
+
+// Linked are the sentences to light up together: on the original side and
+// on the translation's, by their data-s.
+export interface Linked { orig: string[]; trans: string[] }
+
+// alignment maps a sentence id of either side to what it is linked with.
+export function alignment(units: UnitView[]): Map<string, Linked> {
+  const out = new Map<string, Linked>();
+  for (const u of units) {
+    if (u.state !== 'done') continue;
+    if (u.whole) {
+      const l = { orig: u.source, trans: [u.id] };
+      for (const id of [...u.source, u.id]) out.set(id, l);
+      continue;
+    }
+    for (const s of u.sentences) out.set(s.id, { orig: [s.id], trans: [s.id] });
+  }
+  return out;
+}
+
+// linkedOf is what a sentence is linked with: itself on both sides when
+// its unit is not translated (yet).
+export const linkedOf = (a: Map<string, Linked>, id: string): Linked => a.get(id) ?? { orig: [id], trans: [id] };
+
+// plainTitle is a heading's translation as plain text, for the outline:
+// its number tag and markup left out.
+export function plainTitle(html: string): string {
+  return html
+    .replace(/<span class="ltx_tag[^"]*">[\s\S]*?<\/span>/, '')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#34;|&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
+    .trim();
+}
+
+// headingTitles are the translated titles of the sections and
+// subsections, by their ids, for the outline in the translated view.
+export function headingTitles(units: UnitView[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const u of units) {
+    if (u.kind !== 'heading' || u.state !== 'done' || !u.sentences.length) continue;
+    out[u.id.replace(/\.title$/, '')] = plainTitle(u.sentences[0].html);
+  }
+  return out;
+}

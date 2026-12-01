@@ -374,3 +374,41 @@ func TestNoTranslationWithoutATranslationModel(t *testing.T) {
 	}
 	expectError(t, alice.do("POST", fmt.Sprintf("/api/papers/%d/translation", id), nil), http.StatusConflict, "translation_unavailable")
 }
+
+// TestTheTranslationIsReadUnitByUnit: each unit's translated sentences as
+// markup, its placeholders back as the original markup, with the ids of
+// the sentences it translates; a unit still on its way has none.
+func TestTheTranslationIsReadUnitByUnit(t *testing.T) {
+	t.Parallel()
+	m := newTranslator()
+	a := translationApp(t, m)
+	alice, bob := a.user("alice"), a.user("bob")
+	id := readyPaper(t, alice, "2401.00002")
+	expectError(t, alice.do("GET", fmt.Sprintf("/api/papers/%d/translation/text", id), nil), http.StatusNotFound, "no_translation")
+	alice.mustOK(alice.do("POST", fmt.Sprintf("/api/papers/%d/translation", id), nil))
+	waitTranslation(t, alice, id, "done")
+
+	got := bob.mustOK(bob.do("GET", fmt.Sprintf("/api/papers/%d/translation/text", id), nil)).json()
+	units := got["units"].([]any)
+	if len(units) == 0 || got["translation"].(map[string]any)["state"] != "done" {
+		t.Fatalf("got %v", got)
+	}
+	var formula bool
+	for _, x := range units {
+		u := x.(map[string]any)
+		ss := u["sentences"].([]any)
+		if u["state"] != "done" || len(ss) != len(u["source"].([]any)) {
+			t.Fatalf("unit %v", u)
+		}
+		for _, s := range ss {
+			h := s.(map[string]any)["html"].(string)
+			if !strings.HasPrefix(h, "译：") || strings.Contains(h, "⟦") {
+				t.Errorf("%v: %q", s, h)
+			}
+			formula = formula || strings.Contains(h, "<math")
+		}
+	}
+	if !formula {
+		t.Error("no formula restored")
+	}
+}

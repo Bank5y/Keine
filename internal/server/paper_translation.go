@@ -117,6 +117,26 @@ func (s *Server) showPaperTranslation(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"translation": st, "estimate": est})
 }
 
+// readPaperTranslation is the reader's translation of a paper as the
+// translated and side-by-side views read it: its status, and each unit's
+// translation so far.
+func (s *Server) readPaperTranslation(w http.ResponseWriter, r *http.Request) {
+	id, ok := paperIDParam(w, r)
+	if !ok {
+		return
+	}
+	ctx, viewer := r.Context(), currentUser(r)
+	units, err := s.papers.TranslationText(ctx, viewer.ID, id)
+	if !writeTranslationError(w, r, err) {
+		return
+	}
+	st, err := s.papers.TranslationStatus(ctx, viewer.ID, id)
+	if !writeTranslationError(w, r, err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"translation": st, "units": units})
+}
+
 // startPaperTranslation starts the reader's translation of a paper, when
 // they can afford what it is expected to cost.
 func (s *Server) startPaperTranslation(w http.ResponseWriter, r *http.Request) {
