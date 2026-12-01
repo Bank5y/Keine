@@ -2507,8 +2507,10 @@ a.rn:hover .t { color: var(--ink-accent); }
 .paper-text .ltx_listing { margin: 16px 0; padding: 12px 14px; overflow-x: auto; border-radius: var(--radius); background: var(--surface); font-family: var(--mono); font-size: 13px; line-height: 1.6; text-align: left; }
 .paper-text .ltx_listingline { white-space: pre; }
 .paper-text .ltx_itemize, .paper-text .ltx_enumerate { margin: 0 0 16px; padding-left: 24px; }
-.paper-text .ltx_item { margin: 4px 0; }
-.paper-text .ltx_item > .ltx_tag { margin-left: -24px; display: inline-block; width: 24px; }
+/* an item's tag (•, 1., (a)) hangs in the list's indent, beside the item's
+   first line: inline, it would sit alone on a line over the block paragraph */
+.paper-text .ltx_item { position: relative; margin: 4px 0; }
+.paper-text .ltx_item > .ltx_tag { position: absolute; top: 0; right: 100%; margin: 0; padding-right: 8px; white-space: nowrap; }
 .paper-text li.ltx_item { list-style: none; }
 .paper-text .ltx_note { position: relative; }
 .paper-text .ltx_note_outer { display: none; }
@@ -2539,36 +2541,36 @@ a.rn:hover .t { color: var(--ink-accent); }
 /* the outline's tab at the right edge, wide: a small card with the
    section in view, which slides the outline out when pointed at. The card
    is felt a little past its edge (its ::before), the outline in a clear
-   margin around it (.toc-tab-reach); leaving, the outline waits a moment
+   margin around it (.outline-tab-reach); leaving, the outline waits a moment
    before it slides back, visible and so pointable again meanwhile. */
-.toc-tab { --linger: .35s; --slide: .32s cubic-bezier(.2, .8, .2, 1); position: fixed; right: 0; top: calc(var(--sticky-top) + 8px); z-index: 12; animation: toc-tab-in .35s ease-out both; }
-.toc-tab-face {
+.outline-tab { --linger: .35s; --slide: .32s cubic-bezier(.2, .8, .2, 1); position: fixed; right: 0; top: calc(var(--sticky-top) + 8px); z-index: 12; animation: outline-tab-in .35s ease-out both; }
+.outline-tab-face {
   position: relative;
   display: flex; align-items: center; gap: 8px; max-width: 168px; padding: 8px 14px 8px 12px; border-radius: 12px 0 0 12px;
   border: 1px solid var(--glass-line); border-right: 0; background: var(--glass); backdrop-filter: blur(16px) saturate(1.4); -webkit-backdrop-filter: blur(16px) saturate(1.4);
   box-shadow: var(--shadow-float); font-size: 12px; color: var(--text-2); cursor: default; outline: none; transition: opacity .2s ease var(--linger);
 }
-.toc-tab-face::before { content: ''; position: absolute; inset: -14px 0 -14px -24px; }
-.toc-tab-face svg { width: 15px; height: 15px; flex-shrink: 0; color: var(--ink-accent); }
-.toc-tab-face > span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.toc-tab-reach {
+.outline-tab-face::before { content: ''; position: absolute; inset: -14px 0 -14px -24px; }
+.outline-tab-face svg { width: 15px; height: 15px; flex-shrink: 0; color: var(--ink-accent); }
+.outline-tab-face > span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.outline-tab-reach {
   position: absolute; top: -14px; right: 0; padding: 14px 12px 28px 28px;
   transform: translateX(calc(100% + 24px)); visibility: hidden;
   transition: transform var(--slide) var(--linger), visibility 0s linear calc(var(--linger) + .32s);
 }
-.toc-tab-panel {
+.outline-tab-panel {
   width: 280px; max-height: calc(100vh - var(--sticky-top) - 48px); overflow-y: auto; overscroll-behavior: contain;
   padding: 16px 18px; border-radius: 14px; border: 1px solid var(--glass-line); background: var(--glass-strong);
   backdrop-filter: blur(20px) saturate(1.4); -webkit-backdrop-filter: blur(20px) saturate(1.4); box-shadow: var(--shadow-float);
   opacity: 0; transition: opacity .2s ease var(--linger); /* on the panel, not the reach: an ancestor's opacity would cut its blur off from the page */
 }
-.toc-tab:hover .toc-tab-reach, .toc-tab:focus-within .toc-tab-reach {
+.outline-tab:hover .outline-tab-reach, .outline-tab:focus-within .outline-tab-reach {
   transform: none; visibility: visible; transition: transform var(--slide), visibility 0s;
 }
-.toc-tab:hover .toc-tab-panel, .toc-tab:focus-within .toc-tab-panel { opacity: 1; transition-delay: 0s; }
-.toc-tab:hover .toc-tab-face, .toc-tab:focus-within .toc-tab-face { opacity: 0; transition-delay: 0s; }
-@keyframes toc-tab-in { from { opacity: 0; transform: translateX(100%); } }
-@media (max-width: 1180px) { .toc-tab { display: none; } }
+.outline-tab:hover .outline-tab-panel, .outline-tab:focus-within .outline-tab-panel { opacity: 1; transition-delay: 0s; }
+.outline-tab:hover .outline-tab-face, .outline-tab:focus-within .outline-tab-face { opacity: 0; transition-delay: 0s; }
+@keyframes outline-tab-in { from { opacity: 0; transform: translateX(100%); } }
+@media (max-width: 1180px) { .outline-tab { display: none; } }
 
 /* a lesson, wide (as a paper): the text takes the columns' room, the
    course's contents behind the dock's button, the headings in the tab */
