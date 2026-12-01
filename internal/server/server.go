@@ -444,6 +444,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/papers/{id}/texts/{text}/files/{name}", s.signedIn(s.paperFile))
 	s.mux.HandleFunc("GET /api/papers/{id}/translation", s.signedIn(s.showPaperTranslation))
 	s.mux.HandleFunc("POST /api/papers/{id}/translation", s.signedIn(s.startPaperTranslation))
+	s.mux.HandleFunc("GET /api/papers/{id}/translation/text", s.signedIn(s.readPaperTranslation))
 	s.mux.HandleFunc("POST /api/papers/{id}/translation/continue", s.signedIn(s.continuePaperTranslation))
 	s.mux.HandleFunc("POST /api/papers/{id}/translation/units/{unit}/retry", s.signedIn(s.retryPaperTranslationUnit))
 	s.mux.HandleFunc("POST /api/papers/{id}/translation/redo", s.adminOnly(s.redoPaperTranslation))

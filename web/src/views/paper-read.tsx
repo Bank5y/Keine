@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowLeft, Check, List, RotateCw } from 'lucide-react';
+import { ArrowLeft, Check, Languages, List, RotateCw } from 'lucide-react';
 import { toast } from 'sonner';
 import { Annotator } from '@/components/annotator';
 import { Empty } from '@/components/common';
@@ -14,6 +14,9 @@ import { Link } from '@/lib/router';
 import { useLessonBar } from '@/lib/use-lesson-bar';
 import { useNarrow } from '@/lib/use-narrow';
 import { cn } from '@/lib/utils';
+import { translatedDoc } from '@/lib/translated-doc';
+import { alignment, headingTitles, linkedOf, type UnitView } from '@/lib/translation-align';
+import { estimateText, translating, type Translation, type TranslationView } from '@/lib/translation';
 
 interface PaperText { id: number; source: string; version?: number; html: string; outline: OutlineEntry[] }
 
@@ -21,9 +24,12 @@ interface PaperText { id: number; source: string; version?: number; html: string
 // the sentence read last is looked for
 const LINE = 150;
 
+type View = 'original' | 'translated' | 'compare';
+const VIEW_KEY = 'keine:paper-view';
+
 // PaperReadView reads a paper: its text with the section outline at the
-// right, no course sidebar (#242). Only the original text shows for now;
-// the translated and side-by-side views come with the full translation.
+// right, no course sidebar (#242), in one of three views (#256): the
+// original, the translated text, or both side by side.
 export function PaperReadView({ id }: { id: number }) {
   const narrow = useNarrow();
   const barShown = useLessonBar(narrow);
@@ -38,6 +44,11 @@ export function PaperReadView({ id }: { id: number }) {
   const [textEl, setTextEl] = useState<HTMLDivElement | null>(null);
   const [rail, setRail] = useState<HTMLElement | null>(null);
   const asked = useRef(false);
+  const tr = useTranslation(id, status?.state === 'ready');
+  const [chosen, setChosen] = useState<View>(() => (localStorage.getItem(VIEW_KEY) as View | null) ?? 'original');
+  // the translated views need a translation that has started
+  const view: View = tr.units ? chosen : 'original';
+  const choose = (v: View) => { setChosen(v); localStorage.setItem(VIEW_KEY, v); };
 
   const load = () => api<{ paper: PaperDetail; text: TextStatus }>('GET', `/api/papers/${id}`).then((r) => {
     setP(r.paper);
@@ -75,6 +86,11 @@ export function PaperReadView({ id }: { id: number }) {
   const active = useActiveSection(outline, !!text);
   usePosition(id, text, p?.reading.position ?? '', body);
   const preview = usePreview(body);
+  const laid = useMemo(() => (text && tr.units && view !== 'original' ? translatedDoc(text.html, tr.units, view) : null), [text, tr.units, view]);
+  const align = useMemo(() => alignment(tr.units ?? []), [tr.units]);
+  const titles = useMemo(() => (view === 'translated' && tr.units ? headingTitles(tr.units) : undefined), [view, tr.units]);
+  const linked = useLinked(body, align, view === 'compare');
+  const peek = usePeek(body, laid?.originals, view === 'translated');
 
   const markRead = async (v: boolean) => {
     try {
@@ -98,11 +114,18 @@ export function PaperReadView({ id }: { id: number }) {
     addEventListener(SECTION_EVENT, go);
     return () => { removeEventListener(SECTION_EVENT, go); clearTimeout(timer); };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  const html = useMemo(() => ({ __html: text?.html ?? '' }), [text]);
-  const outlineNav = <OutlineNav entries={text?.outline ?? []} active={active} onPick={jump} />;
+  const html = useMemo(() => ({ __html: laid?.html ?? text?.html ?? '' }), [text, laid]);
+  const outlineNav = <OutlineNav entries={text?.outline ?? []} active={active} onPick={jump} titles={titles} />;
+  // a failed unit's 重试, in the text
+  const onText = (e: ReactMouseEvent) => {
+    const b = (e.target as Element).closest<HTMLElement>('[data-retry]');
+    if (b) { void tr.retry(b.dataset.retry!); return; }
+    linked.onClick(e);
+    preview.onClick(e);
+  };
 
   return (
-    <div className="page enter docs paper-docs with-notes">
+    <div className={cn('page enter docs paper-docs', view === 'original' && 'with-notes', view === 'compare' && 'compare')}>
       {narrow ? createPortal(
         <header className={cn('lesson-bar', !barShown && 'away')} inert={!barShown}>
           <Link className="lesson-bar-btn" href={`/papers/${id}`} aria-label="返回论文"><ArrowLeft /></Link>
@@ -114,7 +137,7 @@ export function PaperReadView({ id }: { id: number }) {
       <div className="docs-main">
         <div className="paper-bar">
           {narrow ? null : <Link className="back" href={`/papers/${id}`}><ArrowLeft />论文</Link>}
-          <ViewSwitch />
+          <ViewSwitch view={view} onChoose={choose} t={tr.view} onStart={tr.start} />
           <span className="paper-bar-gap" />
           {!narrow && text ? <Button variant="ghost" size="sm" className="paper-outline-btn" onClick={() => setDrawer(true)}><List />节目录</Button> : null}
           {p ? <ReadButton read={read} onToggle={() => markRead(!read)} /> : null}
@@ -122,7 +145,8 @@ export function PaperReadView({ id }: { id: number }) {
         {err ? <Empty glyph="阙" title={err} /> : null}
         {!err && status && !text ? <Waiting p={p} status={status} onRetry={retry} /> : null}
         {text ? (
-          <article className="paper-doc fresh" onClick={preview.onClick} onMouseOver={preview.onOver} onMouseOut={preview.onOut}>
+          <article className={cn('paper-doc fresh', view !== 'original' && `view-${view}`)} onClick={onText}
+            onMouseOver={(e) => { preview.onOver(e); linked.onOver(e); peek.onOver(e); }} onMouseOut={(e) => { preview.onOut(e); linked.onOut(e); peek.onOut(e); }}>
             <div className="paper-text" ref={(el) => { body.current = el; setTextEl(el); }} dangerouslySetInnerHTML={html} />
             <div className="paper-source">{textSource({ state: 'ready', source: text.source as 'arxiv' | 'ar5iv', version: text.version, personal: false })} · <a href={arxivURL(p?.arxivId ?? '', 'abs')} target="_blank" rel="noreferrer">在 arXiv 查看</a></div>
             <div className="done-bar">
@@ -131,27 +155,143 @@ export function PaperReadView({ id }: { id: number }) {
             </div>
           </article>
         ) : null}
-        {text ? <Annotator key={`annotations-${text.id}`} paperId={id} root={textEl} rail={rail} /> : null}
+        {text && view === 'original' ? <Annotator key={`annotations-${text.id}`} paperId={id} root={textEl} rail={rail} /> : null}
         {!err && !status ? <ReaderSkeleton /> : null}
       </div>
       <aside className="docs-notes" ref={setRail} aria-label="笔记" />
       <aside className="docs-side docs-right paper-outline" aria-label="节目录">{text ? outlineNav : null}</aside>
       <Drawer open={drawer} onOpenChange={setDrawer} side="right" title="节目录">{outlineNav}</Drawer>
       {preview.shown ? <PreviewBox {...preview.shown} onEnter={preview.keep} onLeave={preview.hide} /> : null}
+      {peek.shown ? <PreviewBox kind="ref" {...peek.shown} onEnter={() => {}} onLeave={peek.hide} /> : null}
     </div>
   );
 }
 
-// ViewSwitch picks how the text shows: the original, or (once the full
-// translation is there) the translation or both side by side.
-function ViewSwitch() {
-  return (
-    <div className="view-switch" role="radiogroup" aria-label="视图">
-      <button type="button" role="radio" aria-checked="true" className="active">原文</button>
-      <button type="button" role="radio" aria-checked="false" disabled title="全文翻译后可用">转换</button>
-      <button type="button" role="radio" aria-checked="false" disabled title="全文翻译后可用">对照</button>
-    </div>
+// ViewSwitch picks how the text shows: the original, or once the full
+// translation has started the translation or both side by side. Before,
+// 翻译全文 with what it is expected to cost; while it runs, its progress.
+function ViewSwitch({ view, onChoose, t, onStart }: { view: View; onChoose: (v: View) => void; t: TranslationView | null; onStart: () => void }) {
+  const none = !t || t.translation.state === 'none';
+  const item = (v: View, label: string) => (
+    <button type="button" role="radio" aria-checked={view === v} className={view === v ? 'active' : undefined}
+      disabled={v !== 'original' && none} title={v !== 'original' && none ? '全文翻译后可用' : undefined} onClick={() => onChoose(v)}>{label}</button>
   );
+  return (
+    <>
+      <div className="view-switch" role="radiogroup" aria-label="视图">
+        {item('original', '原文')}{item('translated', '转换')}{item('compare', '对照')}
+      </div>
+      {none && t?.estimate ? (
+        <span className="paper-translate">
+          <Button variant="ghost" size="sm" onClick={onStart}><Languages />翻译全文</Button>
+          <span className="paper-translate-cost">{estimateText(t.estimate)}</span>
+        </span>
+      ) : null}
+      {t && !none ? <TranslationProgress t={t.translation} /> : null}
+    </>
+  );
+}
+
+// TranslationProgress is the bar's word on a translation that is not
+// through, or that left units untranslated.
+function TranslationProgress({ t }: { t: Translation }) {
+  if (t.state === 'done' && !t.failed) return null;
+  const pct = t.total ? Math.round(((t.done + t.failed) / t.total) * 100) : 0;
+  let what = `翻译中 ${t.done}/${t.total}`;
+  if (t.state === 'paused') what = `翻译已暂停 ${t.done}/${t.total}`;
+  if (t.state === 'done') what = `${t.failed} 段未能翻译`;
+  return (
+    <span className={cn('paper-tr-progress', t.state)} role="status">
+      {t.state !== 'done' ? <span className="bar"><span style={{ width: `${pct}%` }} /></span> : null}
+      {what}
+    </span>
+  );
+}
+
+// useTranslation follows the reader's translation of the paper, once the
+// text is ready: its status and estimate, and once it has started, its
+// units, asked again every few seconds while it runs.
+function useTranslation(id: number, ready: boolean) {
+  const [view, setView] = useState<TranslationView | null>(null);
+  const [units, setUnits] = useState<UnitView[] | null>(null);
+  const url = `/api/papers/${id}/translation`;
+  const loadText = () => api<{ translation: Translation; units: UnitView[] }>('GET', url + '/text').then((r) => {
+    setUnits(r.units);
+    setView((v) => ({ translation: r.translation, estimate: v?.estimate ?? null }));
+  });
+  useEffect(() => {
+    setView(null);
+    setUnits(null);
+    if (!ready) return;
+    api<TranslationView>('GET', url).then((v) => {
+      setView(v);
+      if (v.translation.state !== 'none') void loadText().catch(() => {});
+    }).catch(() => {});
+  }, [url, ready]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!view || !translating(view.translation)) return undefined;
+    const t = setTimeout(() => { loadText().catch(() => {}); }, 3000);
+    return () => clearTimeout(t);
+  }, [view]); // eslint-disable-line react-hooks/exhaustive-deps
+  const post = async (path: string) => {
+    try {
+      await api('POST', url + path);
+      await loadText();
+    } catch (ex) { toast.error(ex instanceof ApiError ? ex.message : '操作失败'); }
+  };
+  return { view, units, start: () => post(''), retry: (unit: string) => post(`/units/${encodeURIComponent(unit)}/retry`) };
+}
+
+// useLinked lights up, in the side-by-side view, a sentence and its
+// counterpart on the other side as the reader hovers either (a tap on a
+// touch screen); a paragraph kept whole lights up whole.
+function useLinked(body: React.RefObject<HTMLDivElement | null>, align: Map<string, { orig: string[]; trans: string[] }>, on: boolean) {
+  const lit = useRef<HTMLElement[]>([]);
+  const clear = () => { lit.current.forEach((el) => el.classList.remove('linked')); lit.current = []; };
+  const light = (e: ReactMouseEvent) => {
+    const s = (e.target as Element).closest<HTMLElement>('.ltx_s[data-s]');
+    clear();
+    if (!on || !s || !body.current?.contains(s)) return;
+    const l = linkedOf(align, s.dataset.s!);
+    for (const id of new Set([...l.orig, ...l.trans])) {
+      body.current.querySelectorAll<HTMLElement>(`.ltx_s[data-s="${CSS.escape(id)}"]`).forEach((el) => { el.classList.add('linked'); lit.current.push(el); });
+    }
+  };
+  useEffect(() => { if (!on) clear(); }, [on]);
+  return {
+    onOver: (e: ReactMouseEvent) => { if (matchMedia('(hover: hover)').matches) light(e); },
+    onOut: (e: ReactMouseEvent) => { if (matchMedia('(hover: hover)').matches && !(e.relatedTarget as Element | null)?.closest?.('.ltx_s.linked')) clear(); },
+    onClick: (e: ReactMouseEvent) => { if (!matchMedia('(hover: hover)').matches) light(e); },
+  };
+}
+
+// usePeek shows, in the translated view, a sentence's original once the
+// reader has held the pointer on it for half a second.
+function usePeek(body: React.RefObject<HTMLDivElement | null>, originals: Map<string, string> | undefined, on: boolean) {
+  const [shown, setShown] = useState<{ html: string; x: number; y: number; below: boolean } | null>(null);
+  const timer = useRef(0);
+  const hide = () => { clearTimeout(timer.current); setShown(null); };
+  useEffect(() => hide, [on]);
+  return {
+    shown: on ? shown : null,
+    hide,
+    onOver: (e: ReactMouseEvent) => {
+      const s = (e.target as Element).closest<HTMLElement>('.ltx_s.tr[data-s]');
+      if (!on || !s || !body.current?.contains(s) || !originals || !matchMedia('(hover: hover)').matches) return;
+      if ((e.target as Element).closest('a.ltx_ref, .ltx_note_mark')) return;
+      clearTimeout(timer.current);
+      timer.current = window.setTimeout(() => {
+        const html = originals.get(s.dataset.s!);
+        if (!html) return;
+        const r = s.getBoundingClientRect();
+        const below = r.top < innerHeight / 2;
+        setShown({ html, x: Math.min(Math.max(e.clientX, 180), innerWidth - 180), y: below ? r.bottom + 8 : r.top - 8, below });
+      }, 500);
+    },
+    onOut: (e: ReactMouseEvent) => {
+      if ((e.target as Element).closest('.ltx_s.tr[data-s]')) { clearTimeout(timer.current); setShown(null); }
+    },
+  };
 }
 
 function ReadButton({ read, onToggle }: { read: boolean; onToggle: () => void }) {
@@ -160,11 +300,11 @@ function ReadButton({ read, onToggle }: { read: boolean; onToggle: () => void })
     : <Button variant="outline" size="sm" className="read-mark" onClick={onToggle}><Check />标为已读</Button>;
 }
 
-function OutlineNav({ entries, active, onPick }: { entries: OutlineEntry[]; active: string; onPick: (id: string) => void }) {
+function OutlineNav({ entries, active, onPick, titles }: { entries: OutlineEntry[]; active: string; onPick: (id: string) => void; titles?: Record<string, string> }) {
   const item = (e: OutlineEntry, sub: boolean) => (
     <a key={e.id} href={'#' + e.id} className={cn('op-item', sub && 'sub', e.id === active && 'active')}
       onClick={(ev) => { ev.preventDefault(); history.replaceState(null, '', '#' + e.id); onPick(e.id); }}>
-      {entryLabel(e)}
+      {titles?.[e.id] ? entryLabel({ ...e, title: titles[e.id] }) : entryLabel(e)}
     </a>
   );
   return (

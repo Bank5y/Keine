@@ -439,3 +439,46 @@ func (s *Service) FinishTranslation(ctx context.Context, j TranslationJob) error
 	}
 	return tx.Commit(ctx)
 }
+
+// UnitView is a unit of a translation as the reader reads it: the ids of
+// the sentences it translates, where it stands, and once done its
+// translation.
+type UnitView struct {
+	ID     string   `json:"id"`
+	Kind   UnitKind `json:"kind"`
+	State  string   `json:"state"`
+	Source []string `json:"source"`
+	TranslatedUnit
+}
+
+// TranslationText is the reader's translation of the paper, unit by unit
+// in reading order.
+func (s *Service) TranslationText(ctx context.Context, userID, paperID int64) ([]UnitView, error) {
+	_, _, id, err := s.readerTranslation(ctx, userID, paperID)
+	if err != nil {
+		return nil, err
+	}
+	if id == 0 {
+		return nil, ErrNoTranslation
+	}
+	rows, err := s.db.Query(ctx, `SELECT unit_id, source->>'kind', state, jsonb_path_query_array(source, '$.sentences[*].id'), result
+		FROM paper_translation_units WHERE translation_id = $1 ORDER BY position`, id)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (UnitView, error) {
+		var u UnitView
+		var src, result []byte
+		if err := r.Scan(&u.ID, &u.Kind, &u.State, &src, &result); err != nil {
+			return u, err
+		}
+		if err := json.Unmarshal(src, &u.Source); err != nil {
+			return u, err
+		}
+		u.Sentences = []TranslatedSentence{}
+		if result != nil {
+			return u, json.Unmarshal(result, &u.TranslatedUnit)
+		}
+		return u, nil
+	})
+}
