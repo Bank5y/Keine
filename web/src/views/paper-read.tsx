@@ -18,7 +18,7 @@ import { useLessonBar } from '@/lib/use-lesson-bar';
 import { useNarrow } from '@/lib/use-narrow';
 import { nearest } from '@/lib/hover-near';
 import { cn } from '@/lib/utils';
-import { spanOf, translatedDoc, translatedSentences } from '@/lib/translated-doc';
+import { originalCopy, spanOf, translatedDoc, translatedSentences } from '@/lib/translated-doc';
 import { alignment, findAcross, headingTitles, linkedOf, originalSentences, type Linked, type UnitView } from '@/lib/translation-align';
 import { TextMap } from '@/lib/annotations';
 import { estimateText, translating, updatable, type Translation, type TranslationView } from '@/lib/translation';
@@ -109,8 +109,9 @@ export function PaperReadView({ id }: { id: number }) {
   // the original text, out of sight, which a selection in the translation
   // is mapped onto (#257)
   const [orig, setOrig] = useState<HTMLDivElement | null>(null);
-  // (without its ids, which the text that shows keeps)
-  const origHTML = useMemo(() => ({ __html: laid ? (text?.html ?? '').replace(/\sid="[^"]*"/g, '') : '' }), [laid, text]);
+  // (kept while the view is translated: laid is laid out again each time the translation is asked for)
+  const translatedShown = !!laid;
+  const origHTML = useMemo(() => ({ __html: translatedShown && text ? originalCopy(text.html) : '' }), [translatedShown, text]);
   const mapSelection = (range: Range): Mapped | null => {
     if (!body.current || !orig) return null;
     const ids = translatedSentences(range, body.current);

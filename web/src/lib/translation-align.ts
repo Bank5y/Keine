@@ -7,6 +7,8 @@ export interface UnitView {
   id: string;
   kind: 'title' | 'heading' | 'paragraph' | 'caption' | 'footnote';
   state: 'pending' | 'done' | 'failed';
+  // with the model now (a unit being updated is done and translating)
+  translating?: boolean;
   // the ids of the sentences it translates
   source: string[];
   whole?: boolean;

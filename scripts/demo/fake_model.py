@@ -10,7 +10,7 @@ the failed-test state.
 
     python3 scripts/demo/fake_model.py 18999
 """
-import gzip, html, http.server, json, pathlib, re, sys, time, urllib.parse
+import gzip, html, http.server, json, os, pathlib, re, sys, time, urllib.parse
 
 REPLY = ["这是", "演示用的", "模型回复。"]
 
@@ -258,10 +258,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def translate(self, req):
         """A batch of a paper's full translation: each sentence as 〔译〕 and its text, placeholders kept,
-        a little slowly so the card shows the progress."""
+        a little slowly so the card shows the progress (DEMO_TRANSLATE_DELAY seconds a batch, to see the
+        units on their way)."""
         asked = req["messages"][-1]["content"].split("## 要翻译的句子\n", 1)[-1]
         items = [{"id": s["id"], "text": "〔译〕" + s["text"]} for s in json.loads(asked)]
-        time.sleep(0.3)
+        time.sleep(float(os.environ.get("DEMO_TRANSLATE_DELAY", "0.3")))
         body = chunk({"content": json.dumps(items, ensure_ascii=False)}) + chunk({}, "stop")
         usage = {"prompt_tokens": 1500, "completion_tokens": 1800}
         body += "data: " + json.dumps({"choices": [], "usage": usage}) + "\n\ndata: [DONE]\n\n"

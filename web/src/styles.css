@@ -2658,6 +2658,15 @@ figure .cmp-run { padding-left: 0; border-left: 0; color: var(--text-2); }
 .cmp-skel > span:last-child { width: 60%; }
 @keyframes cmp-skel { from { background-position: 100% 0; } to { background-position: -100% 0; } }
 .cmp-failed { padding-top: 6px; font-family: var(--sans); font-size: 13px; color: var(--danger); }
+/* a unit with the model now: a turning ring in the margin before it, or, for a translation not there yet beside the original, with 翻译中 */
+.tr-busy-host { position: relative; }
+.tr-busy { position: absolute; left: -26px; top: .5em; width: 13px; height: 13px; box-sizing: border-box; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--info); animation: tr-busy .8s linear infinite; }
+.cmp-busy { display: flex; align-items: center; gap: 8px; padding-top: 6px; font-family: var(--sans); font-size: 13px; color: var(--text-2); }
+.cmp-busy > .tr-busy { position: static; flex: none; }
+/* in a table cell or a figure, no margin to stand in: before the text */
+:is(.ltx_td, figure) .tr-busy-host > .tr-busy { position: static; display: inline-block; margin-right: 6px; vertical-align: -1px; }
+@keyframes tr-busy { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .tr-busy { animation: none; } }
 .tr-retry { margin-left: 8px; border: 0; padding: 1px 8px; border-radius: var(--radius); font-family: var(--sans); font-size: 12px; color: var(--danger); background: var(--danger-soft); cursor: pointer; }
 .view-compare .ltx_s, .view-translated .ltx_s.whole { transition: background-color .12s; border-radius: 2px; }
 /* the highlight takes in the space around the words, half the gap between lines */

@@ -583,3 +583,116 @@ func TestATranslationByOlderUnitRulesIsPutInStepAtStart(t *testing.T) {
 		t.Errorf("translated again: %v, want the one unit", sent)
 	}
 }
+
+// textUnits are the units of the reader's translation of the paper, as
+// the translated views read them.
+func textUnits(t *testing.T, c *client, id int) []map[string]any {
+	t.Helper()
+	got := c.mustOK(c.do("GET", fmt.Sprintf("/api/papers/%d/translation/text", id), nil)).json()
+	var out []map[string]any
+	for _, x := range got["units"].([]any) {
+		out = append(out, x.(map[string]any))
+	}
+	return out
+}
+
+// translatingUnits are the units shown as being translated, and the state
+// of each.
+func translatingUnits(t *testing.T, c *client, id int) (map[string]bool, map[string]string) {
+	t.Helper()
+	on, states := map[string]bool{}, map[string]string{}
+	for _, u := range textUnits(t, c, id) {
+		states[u["id"].(string)] = u["state"].(string)
+		if u["translating"] == true {
+			on[u["id"].(string)] = true
+		}
+	}
+	return on, states
+}
+
+// sentUnits are the units whose sentences a batch sent.
+func sentUnits(t *testing.T, c *client, id int, batch []paper.SourceSentence) map[string]bool {
+	t.Helper()
+	sent := map[string]bool{}
+	for _, b := range batch {
+		sent[b.ID] = true
+	}
+	want := map[string]bool{}
+	for _, u := range textUnits(t, c, id) {
+		for _, s := range u["source"].([]any) {
+			if sent[s.(string)] {
+				want[u["id"].(string)] = true
+			}
+		}
+	}
+	return want
+}
+
+// TestTheUnitsOnTheirWayAreShownAsBeingTranslated: while a batch is with
+// the model, its units read as being translated; those done and those
+// still waiting do not.
+func TestTheUnitsOnTheirWayAreShownAsBeingTranslated(t *testing.T) {
+	t.Parallel()
+	m := newTranslator()
+	m.answer = func(n int, in []paper.SourceSentence) (string, error) {
+		if n == 1 {
+			return rote(in), nil
+		}
+		return "", errHold
+	}
+	a := translationApp(t, m)
+	alice := a.user("alice")
+	id := readyPaper(t, alice, "2401.00002")
+	alice.mustOK(alice.do("POST", fmt.Sprintf("/api/papers/%d/translation", id), nil))
+	<-m.held
+
+	want := sentUnits(t, alice, id, m.sent()[1])
+	on, states := translatingUnits(t, alice, id)
+	if len(want) == 0 || len(on) != len(want) {
+		t.Fatalf("translating %v, want %v", on, want)
+	}
+	var waiting bool
+	for u, st := range states {
+		if on[u] != want[u] {
+			t.Errorf("%s (%s) translating %v", u, st, on[u])
+		}
+		if on[u] && st != "pending" {
+			t.Errorf("%s translating but %s", u, st)
+		}
+		waiting = waiting || st == "pending" && !on[u]
+	}
+	if !waiting {
+		t.Error("no unit left waiting")
+	}
+}
+
+// TestAUnitBeingUpdatedReadsAsItWasAndAsBeingTranslated: a unit
+// translated again for 更新译文 keeps its old translation while it is on
+// its way.
+func TestAUnitBeingUpdatedReadsAsItWasAndAsBeingTranslated(t *testing.T) {
+	t.Parallel()
+	m := newTranslator()
+	a := translationApp(t, m)
+	alice := a.user("alice")
+	id := readyPaper(t, alice, "2401.00002")
+	alice.mustOK(alice.do("POST", fmt.Sprintf("/api/papers/%d/translation", id), nil))
+	waitTranslation(t, alice, id, "done")
+	batches := len(m.sent())
+	asIfBefore(t, a, id, "UPDATE paper_translation_units SET prompt = 'paper-translation-0' WHERE position < 2 AND "+ofPaper)
+	m.mu.Lock()
+	m.answer = func(int, []paper.SourceSentence) (string, error) { return "", errHold }
+	m.mu.Unlock()
+
+	expectStatus(t, alice.do("POST", fmt.Sprintf("/api/papers/%d/translation/update", id), nil), http.StatusAccepted)
+	<-m.held
+	want := sentUnits(t, alice, id, m.sent()[batches])
+	on, states := translatingUnits(t, alice, id)
+	if len(want) == 0 || len(on) != len(want) {
+		t.Fatalf("translating %v, want %v", on, want)
+	}
+	for u := range want {
+		if !on[u] || states[u] != "done" {
+			t.Errorf("%s: translating %v, %s", u, on[u], states[u])
+		}
+	}
+}

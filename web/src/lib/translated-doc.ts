@@ -39,6 +39,8 @@ export function translatedDoc(html: string, units: UnitView[], mode: 'translated
     if (mode === 'translated') {
       if (u.state === 'done') translateParagraph(p, u, byId);
       else if (u.state === 'failed') p.append(retry(doc, id));
+      // a footnote's text shows only in its note's box
+      if (u.translating && u.kind !== 'footnote') markBusy(p);
       continue;
     }
     const caption = p.tagName === 'FIGCAPTION';
@@ -47,7 +49,7 @@ export function translatedDoc(html: string, units: UnitView[], mode: 'translated
     // sentence, internal/paper/sentences.go, and stay as they are)
     const runs = runsOf(p);
     if (runs.length > 1 || runs[0]?.table) {
-      compareAroundTables(doc, runs, u, id);
+      compareAroundTables(doc, runs, u);
       continue;
     }
     // in a paragraph (a table cell's, in one set in a paragraph) a div
@@ -59,7 +61,8 @@ export function translatedDoc(html: string, units: UnitView[], mode: 'translated
       side = p.cloneNode(true) as HTMLElement;
       translateParagraph(side, u, byId);
       stripIds(side);
-    } else side = placeholder(doc, u.state, id, tag);
+      if (u.translating && u.kind !== 'footnote') markBusy(side);
+    } else side = placeholder(doc, u, tag);
     side.classList.add('cmp-tr');
     side.dataset.chrome = '';
     if (caption) {
@@ -73,25 +76,30 @@ export function translatedDoc(html: string, units: UnitView[], mode: 'translated
     row.append(p, side);
   }
 
-  // headings and the title
+  // headings and the title: the translation is one sentence, of the
+  // heading's id (as the hidden original's heading is, originalCopy), so a
+  // selection of it maps to the original's
   for (const u of units) {
-    if ((u.kind !== 'heading' && u.kind !== 'title') || u.state !== 'done' || !u.sentences.length) continue;
-    const h = u.kind === 'title'
-      ? root.querySelector<HTMLElement>('.ltx_title_document')
-      : doc.getElementById(u.id.replace(/\.title$/, ''))?.querySelector<HTMLElement>(':scope > .ltx_title');
+    if (u.kind !== 'heading' && u.kind !== 'title') continue;
+    const h = headingOf(root, u.id);
     if (!h) continue;
-    if (mode === 'translated') {
-      h.innerHTML = u.sentences[0].html;
-      h.classList.add('tr');
-      h.dataset.chrome = '';
-    } else {
+    if (u.state === 'done' && u.sentences.length) {
       const t = doc.createElement('span');
-      t.className = 'cmp-heading-tr';
+      t.className = 'ltx_s tr';
+      t.dataset.s = u.id;
       t.dataset.chrome = '';
       t.innerHTML = u.sentences[0].html;
-      stripIds(t);
-      h.append(t);
+      if (mode === 'translated') {
+        h.replaceChildren(t);
+        h.classList.add('tr');
+        h.dataset.chrome = '';
+      } else {
+        t.classList.add('cmp-heading-tr');
+        stripIds(t);
+        h.append(t);
+      }
     }
+    if (u.translating) markBusy(h);
   }
   return { html: root.innerHTML };
 }
@@ -129,13 +137,16 @@ function translateParagraph(p: HTMLElement, u: UnitView, byId: Map<string, UnitV
   }
 }
 
-// placeholder is what stands for a translation not there: a skeleton
-// while it is on its way, 重试 when it failed.
-function placeholder(doc: Document, state: UnitView['state'], unit: string, tag: 'div' | 'span'): HTMLElement {
+// placeholder is what stands for a translation not there: 翻译中 while
+// it is with the model, a skeleton while it waits, 重试 when it failed.
+function placeholder(doc: Document, u: UnitView, tag: 'div' | 'span'): HTMLElement {
   const side = doc.createElement(tag);
-  if (state === 'failed') {
+  if (u.state === 'failed') {
     side.className = 'cmp-failed';
-    side.append('未能翻译', retry(doc, unit));
+    side.append('未能翻译', retry(doc, u.id));
+  } else if (u.translating) {
+    side.className = 'cmp-busy';
+    side.append(busy(doc), '翻译中');
   } else {
     side.className = 'cmp-skel';
     side.innerHTML = '<span></span><span></span><span></span>';
@@ -169,7 +180,7 @@ function runsOf(p: HTMLElement): { nodes: ChildNode[]; table?: Element }[] {
 // table is set in: after each run of its sentences, their translation
 // (all of it after the first, for a paragraph kept whole), so the table
 // shows once, in its place.
-function compareAroundTables(doc: Document, runs: ReturnType<typeof runsOf>, u: UnitView, id: string) {
+function compareAroundTables(doc: Document, runs: ReturnType<typeof runsOf>, u: UnitView) {
   const by = new Map(u.sentences.map((s) => [s.id, s.html]));
   let first = true;
   for (const run of runs) {
@@ -178,7 +189,7 @@ function compareAroundTables(doc: Document, runs: ReturnType<typeof runsOf>, u: 
     let side: HTMLElement;
     if (u.state !== 'done') {
       if (!first) continue;
-      side = placeholder(doc, u.state, id, 'span');
+      side = placeholder(doc, u, 'span');
     } else {
       side = doc.createElement('span');
       // a paragraph kept whole: all of it after the first run
@@ -195,11 +206,52 @@ function compareAroundTables(doc: Document, runs: ReturnType<typeof runsOf>, u: 
         side.append(t, ' ');
       }
     }
+    if (first && u.state === 'done' && u.translating) markBusy(side);
     first = false;
     side.classList.add('cmp-tr', 'cmp-run');
     side.dataset.chrome = '';
     spans[spans.length - 1].after(side);
   }
+}
+
+// busy is the turning mark of a unit with the model now; markBusy sets it
+// in the margin before el.
+function busy(doc: Document): HTMLElement {
+  const b = doc.createElement('span');
+  b.className = 'tr-busy';
+  b.dataset.chrome = '';
+  b.setAttribute('aria-hidden', 'true');
+  b.title = '翻译中';
+  return b;
+}
+
+function markBusy(el: HTMLElement) {
+  el.classList.add('tr-busy-host');
+  el.prepend(busy(el.ownerDocument));
+}
+
+// headingOf is the heading a heading or title unit translates.
+function headingOf(root: HTMLElement, unit: string): HTMLElement | null {
+  if (unit === 'title') return root.querySelector<HTMLElement>('.ltx_title_document');
+  const section = unit.replace(/\.title$/, '');
+  return root.ownerDocument.getElementById(section)?.querySelector<HTMLElement>(':scope > .ltx_title') ?? null;
+}
+
+// originalCopy is the original text kept out of sight under the
+// translated views, which a selection in the translation is mapped onto
+// (#257): without the ids the text that shows keeps, and each heading a
+// sentence of its unit's id, as its translation is.
+export function originalCopy(html: string): string {
+  const doc = new DOMParser().parseFromString(`<div>${html}</div>`, 'text/html');
+  const root = doc.body.firstElementChild as HTMLElement;
+  for (const h of root.querySelectorAll<HTMLElement>('.ltx_title')) {
+    const id = h.classList.contains('ltx_title_document') ? 'title' : h.parentElement?.id ? `${h.parentElement.id}.title` : '';
+    if (!id || !/^H[1-6]$/.test(h.tagName)) continue;
+    h.classList.add('ltx_s');
+    h.dataset.s = id;
+  }
+  stripIds(root);
+  return root.innerHTML;
 }
 
 function retry(doc: Document, unit: string): HTMLElement {

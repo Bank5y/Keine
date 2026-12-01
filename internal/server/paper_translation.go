@@ -377,7 +377,10 @@ func (s *Server) runTranslation(ctx context.Context, j paper.TranslationJob) {
 			}
 			continue
 		}
-		if !s.translateBatch(ctx, j, turn, batch) {
+		done := s.papers.Sending(j.ID, batch)
+		ok := s.translateBatch(ctx, j, turn, batch)
+		done()
+		if !ok {
 			return
 		}
 	}

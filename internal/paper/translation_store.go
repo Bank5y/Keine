@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 
@@ -407,6 +408,7 @@ func (s *Service) PendingUnits(ctx context.Context, translationID int64) ([]Pend
 // KeepUnit keeps a unit's translation, made with the prompt's version; a
 // unit no longer pending (an admin's redo replaced it) is left alone.
 func (s *Service) KeepUnit(ctx context.Context, translationID int64, u PendingUnit, t TranslatedUnit, prompt string) error {
+	defer s.sent.through(translationID, u)
 	b, err := json.Marshal(t)
 	if err != nil {
 		return err
@@ -476,6 +478,7 @@ func (s *Service) UpdateTranslation(ctx context.Context, userID, paperID int64, 
 
 // FailUnit marks a unit failed, and why.
 func (s *Service) FailUnit(ctx context.Context, translationID int64, u PendingUnit, why string) error {
+	defer s.sent.through(translationID, u)
 	_, err := s.db.Exec(ctx, `UPDATE paper_translation_units SET state = 'failed', error = $4
 		WHERE translation_id = $1 AND position = $2 AND round = $3 AND state = 'pending'`, translationID, u.Position, u.Round, why)
 	return err
@@ -529,6 +532,9 @@ type UnitView struct {
 	Kind   UnitKind `json:"kind"`
 	State  string   `json:"state"`
 	Source []string `json:"source"`
+	// Translating: it is with the model now, in the batch on its way (a
+	// unit being updated is done and translating)
+	Translating bool `json:"translating,omitempty"`
 	TranslatedUnit
 }
 
@@ -542,7 +548,7 @@ func (s *Service) TranslationText(ctx context.Context, userID, paperID int64) ([
 	if id == 0 {
 		return nil, ErrNoTranslation
 	}
-	rows, err := s.db.Query(ctx, `SELECT unit_id, source->>'kind', state, jsonb_path_query_array(source, '$.sentences[*].id'), result
+	rows, err := s.db.Query(ctx, `SELECT unit_id, source->>'kind', state, jsonb_path_query_array(source, '$.sentences[*].id'), result, round
 		FROM paper_translation_units WHERE translation_id = $1 ORDER BY position`, id)
 	if err != nil {
 		return nil, err
@@ -550,9 +556,11 @@ func (s *Service) TranslationText(ctx context.Context, userID, paperID int64) ([
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (UnitView, error) {
 		var u UnitView
 		var src, result []byte
-		if err := r.Scan(&u.ID, &u.Kind, &u.State, &src, &result); err != nil {
+		var round int
+		if err := r.Scan(&u.ID, &u.Kind, &u.State, &src, &result, &round); err != nil {
 			return u, err
 		}
+		u.Translating = u.State == "pending" && s.sent.has(id, u.ID, round)
 		if err := json.Unmarshal(src, &u.Source); err != nil {
 			return u, err
 		}
@@ -566,4 +574,69 @@ func (s *Service) TranslationText(ctx context.Context, userID, paperID int64) ([
 		}
 		return u, json.Unmarshal(result, &u.TranslatedUnit)
 	})
+}
+
+// Sending tells that the units are with the model now, for the
+// translation's readers to see, until each is kept or failed (KeepUnit,
+// FailUnit) or done is called, once the batch is through. It is kept in
+// memory: a batch the server stopped while it was on its way is not on
+// its way, its units are pending again.
+func (s *Service) Sending(translationID int64, units []PendingUnit) (done func()) {
+	return s.sent.put(translationID, units)
+}
+
+// sentUnit is a unit of a round: a redo's units have the same ids as the
+// round before, whose batch may still be on its way.
+type sentUnit struct {
+	id    string
+	round int
+}
+
+// inFlight are the units of each translation with the model now: its
+// batch on its way, one at a time (a translation runs on one worker).
+type inFlight struct {
+	mu      sync.Mutex
+	batches map[int64]*sentBatch
+}
+
+// sentBatch is one batch's units still with the model; done ends that
+// batch alone, not one sent after it.
+type sentBatch struct{ units map[sentUnit]bool }
+
+func (f *inFlight) put(translationID int64, units []PendingUnit) func() {
+	b := &sentBatch{units: make(map[sentUnit]bool, len(units))}
+	for _, u := range units {
+		b.units[sentUnit{u.ID, u.Round}] = true
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.batches == nil {
+		f.batches = map[int64]*sentBatch{}
+	}
+	f.batches[translationID] = b
+	return func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.batches[translationID] == b {
+			delete(f.batches, translationID)
+		}
+	}
+}
+
+// through takes a unit kept or failed out of its batch: retried, it waits
+// for a batch of its own.
+func (f *inFlight) through(translationID int64, u PendingUnit) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if b := f.batches[translationID]; b != nil {
+		delete(b.units, sentUnit{u.ID, u.Round})
+	}
+}
+
+// has tells whether the unit of the round is with the model now.
+func (f *inFlight) has(translationID int64, id string, round int) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	b := f.batches[translationID]
+	return b != nil && b.units[sentUnit{id, round}]
 }

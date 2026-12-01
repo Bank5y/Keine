@@ -21,6 +21,8 @@ var ErrBadPosition = errors.New("not a sentence")
 type Service struct {
 	db     *pgxpool.Pool
 	source Source
+	// sent are the translation units with the model now
+	sent inFlight
 }
 
 func NewService(db *pgxpool.Pool, source Source) *Service {
