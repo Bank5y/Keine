@@ -412,3 +412,17 @@ func TestTheTranslationIsReadUnitByUnit(t *testing.T) {
 		t.Error("no formula restored")
 	}
 }
+
+// TestOnTheDictionaryPathAPaperIsNotTranslated (#276): the full
+// translation needs the AI path.
+func TestOnTheDictionaryPathAPaperIsNotTranslated(t *testing.T) {
+	t.Parallel()
+	m := newTranslator()
+	a := translationApp(t, m)
+	alice := a.user("alice")
+	id := readyPaper(t, alice, "2401.00002")
+	setLookupMode(t, alice, "dict")
+	expectError(t, alice.do("POST", fmt.Sprintf("/api/papers/%d/translation", id), nil), http.StatusConflict, "translation_needs_ai")
+	setLookupMode(t, alice, "ai")
+	alice.mustOK(alice.do("POST", fmt.Sprintf("/api/papers/%d/translation", id), nil))
+}

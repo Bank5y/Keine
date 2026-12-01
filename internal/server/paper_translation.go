@@ -145,6 +145,9 @@ func (s *Server) startPaperTranslation(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !s.onAIPath(w, r, "translation_needs_ai", "全文翻译要用 AI：在「我的」里把划词与翻译切到 AI 释义后可用") {
+		return
+	}
 	ctx, viewer := r.Context(), currentUser(r)
 	turn, err := s.translationTurn(ctx, &viewer.ID)
 	if !writeTranslationModelError(w, r, err) {
@@ -179,6 +182,9 @@ func (s *Server) continuePaperTranslation(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
+	if !s.onAIPath(w, r, "translation_needs_ai", "全文翻译要用 AI：在「我的」里把划词与翻译切到 AI 释义后可用") {
+		return
+	}
 	ctx, viewer := r.Context(), currentUser(r)
 	turn, err := s.translationTurn(ctx, &viewer.ID)
 	if !writeTranslationModelError(w, r, err) {
@@ -199,6 +205,9 @@ func (s *Server) continuePaperTranslation(w http.ResponseWriter, r *http.Request
 func (s *Server) retryPaperTranslationUnit(w http.ResponseWriter, r *http.Request) {
 	id, ok := paperIDParam(w, r)
 	if !ok {
+		return
+	}
+	if !s.onAIPath(w, r, "translation_needs_ai", "全文翻译要用 AI：在「我的」里把划词与翻译切到 AI 释义后可用") {
 		return
 	}
 	ctx, viewer := r.Context(), currentUser(r)

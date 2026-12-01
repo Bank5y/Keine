@@ -20,6 +20,7 @@ import { alignment, headingTitles, linkedOf, originalSentences, type UnitView } 
 import { lookName, TextMap, type Annotation, type Quote } from '@/lib/annotations';
 import type { Exploration } from '@/lib/explorations';
 import { estimateText, translating, type Translation, type TranslationView } from '@/lib/translation';
+import { useUser } from '@/lib/session';
 
 interface PaperText { id: number; source: string; version?: number; html: string; outline: OutlineEntry[] }
 
@@ -207,6 +208,8 @@ export function PaperReadView({ id }: { id: number }) {
 // 翻译全文 with what it is expected to cost; while it runs, its progress.
 function ViewSwitch({ view, onChoose, t, onStart }: { view: View; onChoose: (v: View) => void; t: TranslationView | null; onStart: () => void }) {
   const none = !t || t.translation.state === 'none';
+  // the full translation is the AI path's (#276)
+  const ai = (useUser()?.lookupMode ?? 'ai') === 'ai';
   const item = (v: View, label: string) => (
     <button type="button" role="radio" aria-checked={view === v} className={view === v ? 'active' : undefined}
       disabled={v !== 'original' && none} title={v !== 'original' && none ? '全文翻译后可用' : undefined} onClick={() => onChoose(v)}>{label}</button>
@@ -218,8 +221,8 @@ function ViewSwitch({ view, onChoose, t, onStart }: { view: View; onChoose: (v: 
       </div>
       {none && t?.estimate ? (
         <span className="paper-translate">
-          <Button variant="ghost" size="sm" onClick={onStart}><Languages />翻译全文</Button>
-          <span className="paper-translate-cost">{estimateText(t.estimate)}</span>
+          <Button variant="ghost" size="sm" disabled={!ai} onClick={onStart}><Languages />翻译全文</Button>
+          <span className="paper-translate-cost">{ai ? estimateText(t.estimate) : '要在「我的」里开启 AI 释义'}</span>
         </span>
       ) : null}
       {t && !none ? <TranslationProgress t={t.translation} /> : null}

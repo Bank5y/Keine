@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { ErrorBox, PageHead } from '@/components/common';
 import { AppearanceSection } from '@/components/appearance';
+import { LookupModeSection } from '@/components/lookup-mode';
 import { OwnModelSection } from '@/components/own-model';
 import { api, ApiError } from '@/lib/api';
 import { Link } from '@/lib/router';
@@ -58,6 +59,7 @@ export function AccountView({ user }: { user: User }) {
         ) : null}
         {user.credits ? <Credits account={user.credits} /> : null}
         <AppearanceSection />
+        <LookupModeSection mode={user.lookupMode ?? 'ai'} />
         {user.ownModels?.enabled ? <OwnModelSection /> : null}
         <section className="me-section" aria-labelledby="pw-head">
           <h2 id="pw-head">修改密码</h2>

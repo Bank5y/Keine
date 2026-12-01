@@ -33,6 +33,12 @@ func Normal(s string) string {
 	return strings.ToLower(strings.Trim(s, " ,.;:!?\"'“”‘’()[]"))
 }
 
+// Shown is a selection as a card heads it: on one line, trimmed of space
+// and the punctuation around it, its case kept.
+func Shown(s string) string {
+	return strings.Trim(strings.Join(strings.Fields(s), " "), " ,.;:!?\"'“”‘’()[]")
+}
+
 // Classify tells what a selection is: one word, two to five words, or
 // else a sentence.
 func Classify(s string) Kind {

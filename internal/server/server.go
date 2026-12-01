@@ -22,6 +22,7 @@ import (
 	"github.com/Bank5y/keine/internal/dict"
 	"github.com/Bank5y/keine/internal/embedding"
 	"github.com/Bank5y/keine/internal/filestore"
+	"github.com/Bank5y/keine/internal/lookup"
 	"github.com/Bank5y/keine/internal/netguard"
 	"github.com/Bank5y/keine/internal/notify"
 	"github.com/Bank5y/keine/internal/paper"
@@ -97,8 +98,10 @@ type Server struct {
 	notifications *notify.Service
 	papers        *paper.Service
 	// dict is the dictionary of selection translation (#258)
-	dict   *dict.Store
-	models *assistant.Models
+	dict *dict.Store
+	// lookupModes keeps each reader's selection translation path (#276)
+	lookupModes *lookup.Modes
+	models      *assistant.Models
 	// own keeps the readers' own models
 	own *assistant.OwnModels
 	// runs keeps the assistant runs within MaxRuns, one a reader
@@ -164,6 +167,7 @@ func New(ctx context.Context, opts Options) (*Server, error) {
 	}
 	s.papers = paper.NewService(pool, opts.Arxiv)
 	s.dict = dict.NewStore(pool)
+	s.lookupModes = lookup.NewModes(pool)
 	if err := s.dict.ResumeDownloads(ctx); err != nil {
 		pool.Close()
 		return nil, err
@@ -338,6 +342,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/session", s.logout)
 	s.mux.HandleFunc("GET /api/me", s.signedIn(s.me))
 	s.mux.HandleFunc("PUT /api/me/password", s.signedIn(s.changePassword))
+	s.mux.HandleFunc("PUT /api/me/lookup", s.signedIn(s.setLookupMode))
 	s.mux.HandleFunc("POST /api/me/ai-notice", s.signedIn(s.readNotice))
 	s.mux.HandleFunc("GET /api/me/own-model", s.signedIn(s.getOwnModel))
 	s.mux.HandleFunc("PUT /api/me/own-model", s.signedIn(s.saveOwnModel))
@@ -461,7 +466,6 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/papers/{id}/translation/redo", s.adminOnly(s.redoPaperTranslation))
 	s.mux.HandleFunc("POST /api/papers/{id}/lookup", s.signedIn(s.lookUp))
 	s.mux.HandleFunc("POST /api/papers/{id}/lookup/translation", s.signedIn(s.translateSelection))
-	s.mux.HandleFunc("POST /api/papers/{id}/lookup/entity", s.signedIn(s.tellEntity))
 	s.mux.HandleFunc("GET /api/admin/dictionary", s.adminOnly(s.dictionaryState))
 	s.mux.HandleFunc("POST /api/admin/dictionary/download", s.adminOnly(s.downloadDictionary))
 	s.mux.HandleFunc("POST /api/admin/dictionary/upload", s.adminOnly(s.uploadDictionary))
