@@ -44,9 +44,15 @@ const (
 	TurnFollowup     TurnKind = "followup"
 	TurnReport       TurnKind = "report"
 	TurnConceptIndex TurnKind = "concept_index"
+	// TurnTranslation translates papers (#255). The assistant works
+	// without it: a site that has not mapped it offers no translation.
+	TurnTranslation TurnKind = "translation"
 )
 
-var TurnKinds = []TurnKind{TurnAnalysis, TurnFollowup, TurnReport, TurnConceptIndex}
+var TurnKinds = []TurnKind{TurnAnalysis, TurnFollowup, TurnReport, TurnConceptIndex, TurnTranslation}
+
+// optionalTurns are the kinds the assistant is available without.
+var optionalTurns = []TurnKind{TurnTranslation}
 
 func ValidTurnKind(k string) bool {
 	for _, t := range TurnKinds {
@@ -287,7 +293,7 @@ func (s *Models) Problem(ctx context.Context) (*Problem, error) {
 	}
 	var missing []TurnKind
 	for _, k := range TurnKinds {
-		if !mapped[k] {
+		if !mapped[k] && !slices.Contains(optionalTurns, k) {
 			missing = append(missing, k)
 		}
 	}

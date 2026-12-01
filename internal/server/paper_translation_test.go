@@ -1,0 +1,376 @@
+package server_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Bank5y/keine/internal/assistant"
+	"github.com/Bank5y/keine/internal/paper"
+	"github.com/Bank5y/keine/internal/server"
+)
+
+// translator is a model that translates by rote: each sentence comes back
+// as 译 and its text, placeholders kept. answer, when set, answers a call
+// instead (its number from 1, and the sentences sent); hold, when set,
+// holds a call answer says to hold until it is cancelled.
+type translator struct {
+	mu       sync.Mutex
+	requests [][]paper.SourceSentence
+	answer   func(n int, in []paper.SourceSentence) (string, error)
+	// usage is what each call reports it used
+	usage assistant.Usage
+	held  chan struct{}
+}
+
+var errHold = errors.New("hold")
+
+func newTranslator() *translator { return &translator{held: make(chan struct{}, 8)} }
+
+func rote(in []paper.SourceSentence) string {
+	out := make([]paper.SourceSentence, len(in))
+	for i, s := range in {
+		out[i] = paper.SourceSentence{ID: s.ID, Text: "译：" + s.Text}
+	}
+	b, _ := json.Marshal(out)
+	return "```json\n" + string(b) + "\n```"
+}
+
+func (m *translator) Stream(ctx context.Context, req assistant.Request, emit func(assistant.Event) error) (assistant.Result, error) {
+	if len(req.Tools) == 1 && req.Tools[0].Name == "connection_check" {
+		return assistant.Result{Finish: assistant.FinishStop}, nil
+	}
+	if req.Messages[0].Content != assistant.TranslationPrompt.System {
+		return assistant.Result{}, &assistant.Error{Category: assistant.ErrUnavailable, Detail: "not a translation"}
+	}
+	last := req.Messages[len(req.Messages)-1].Content
+	var in []paper.SourceSentence
+	if err := json.Unmarshal([]byte(last[strings.Index(last, "## 要翻译的句子\n")+len("## 要翻译的句子\n"):]), &in); err != nil {
+		return assistant.Result{}, err
+	}
+	m.mu.Lock()
+	m.requests = append(m.requests, in)
+	reply, err := rote(in), error(nil)
+	if m.answer != nil {
+		reply, err = m.answer(len(m.requests), in)
+	}
+	m.mu.Unlock()
+	if errors.Is(err, errHold) {
+		m.held <- struct{}{}
+		<-ctx.Done()
+		return assistant.Result{}, ctx.Err()
+	}
+	if err != nil {
+		return assistant.Result{}, err
+	}
+	if err := emit(assistant.Event{Kind: assistant.EventText, Text: reply}); err != nil {
+		return assistant.Result{}, err
+	}
+	return assistant.Result{Finish: assistant.FinishStop, Usage: m.usage}, nil
+}
+
+func (m *translator) sent() [][]paper.SourceSentence {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([][]paper.SourceSentence(nil), m.requests...)
+}
+
+func withBackoff(d time.Duration) appOption {
+	return func(o *server.Options) { o.TranslationBackoff = d }
+}
+
+// sharedLicence is a paper served with Maldacena's text (ar5iv) under a
+// licence that lets its translation be shared.
+var sharedPaper = map[string]paper.Meta{"2401.00002": {Title: "Large N", Licence: "http://creativecommons.org/licenses/by/4.0/", Versions: []paper.Version{{N: 1}}}}
+
+// translationApp is an app whose every turn kind, translation too, runs on
+// m.
+func translationApp(t *testing.T, m *translator) *app {
+	t.Helper()
+	a := newApp(t, withModel(m), withMasterKey(masterKey), withBackoff(time.Millisecond), withArxiv(fakeArxiv{extra: sharedPaper}))
+	mapModel(t, a, map[string]any{"searchRoute": "off"}, false)
+	return a
+}
+
+func translation(t *testing.T, c *client, id int) map[string]any {
+	t.Helper()
+	return c.mustOK(c.do("GET", fmt.Sprintf("/api/papers/%d/translation", id), nil)).json()
+}
+
+// waitTranslation waits until the reader's translation of the paper is in
+// the state, and returns it.
+func waitTranslation(t *testing.T, c *client, id int, state string) map[string]any {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		tr := translation(t, c, id)["translation"].(map[string]any)
+		if tr["state"] == state {
+			return tr
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("translation still %v, want %s", tr, state)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// readyPaper adds the paper for c and waits for c's text of it.
+func readyPaper(t *testing.T, c *client, input string) int {
+	t.Helper()
+	id := int(addPaper(t, c, input)["id"].(float64))
+	c.do("POST", fmt.Sprintf("/api/papers/%d/text", id), nil)
+	waitText(t, c, float64(id), "ready")
+	return id
+}
+
+func TestASharedTranslationIsEveryReadersAndItsRequesterIsTold(t *testing.T) {
+	t.Parallel()
+	m := newTranslator()
+	a := translationApp(t, m)
+	alice, bob := a.user("alice"), a.user("bob")
+	id := readyPaper(t, alice, "2401.00002")
+
+	before := translation(t, alice, id)
+	if before["translation"].(map[string]any)["state"] != "none" || before["estimate"].(map[string]any)["credits"].(float64) <= 0 {
+		t.Fatalf("before: %v", before)
+	}
+	expectStatus(t, alice.do("POST", fmt.Sprintf("/api/papers/%d/translation", id), nil), http.StatusAccepted)
+	done := waitTranslation(t, alice, id, "done")
+	if done["total"] != done["done"] || done["total"].(float64) == 0 || done["requester"] != true || done["personal"] != false {
+		t.Errorf("alice's: %v", done)
+	}
+	if bobs := waitTranslation(t, bob, id, "done"); bobs["requester"] != false || bobs["done"] != done["done"] {
+		t.Errorf("bob's: %v", bobs)
+	}
+	expectError(t, bob.do("POST", fmt.Sprintf("/api/papers/%d/translation", id), nil), http.StatusConflict, "translation_exists")
+
+	// the sentences went out with their placeholders, batch by batch
+	var held bool
+	for _, batch := range m.sent() {
+		for _, s := range batch {
+			held = held || strings.Contains(s.Text, "⟦m1⟧")
+		}
+	}
+	if !held || len(m.sent()) < 2 {
+		t.Errorf("%d batches, a formula held: %v", len(m.sent()), held)
+	}
+
+	var told bool
+	for _, n := range notificationList(t, alice) {
+		if n["kind"] == "translation_done" {
+			told = fmt.Sprint(n["payload"].(map[string]any)["paperId"]) == fmt.Sprint(id)
+		}
+	}
+	if !told {
+		t.Errorf("alice not told: %v", notificationList(t, alice))
+	}
+	if len(notificationList(t, bob)) != 0 {
+		t.Error("bob told")
+	}
+}
+
+func TestAPersonalTranslationIsItsRequestersAlone(t *testing.T) {
+	t.Parallel()
+	a := translationApp(t, newTranslator())
+	alice, bob := a.user("alice"), a.user("bob")
+	id := readyPaper(t, alice, "hep-th/9711200")
+	alice.mustOK(alice.do("POST", fmt.Sprintf("/api/papers/%d/translation", id), nil))
+	if mine := waitTranslation(t, alice, id, "done"); mine["personal"] != true {
+		t.Errorf("alice's: %v", mine)
+	}
+
+	readyPaper(t, bob, "hep-th/9711200")
+	if bobs := translation(t, bob, id)["translation"].(map[string]any); bobs["state"] != "none" {
+		t.Fatalf("bob sees %v", bobs)
+	}
+	expectStatus(t, bob.do("POST", fmt.Sprintf("/api/papers/%d/translation", id), nil), http.StatusAccepted)
+	waitTranslation(t, bob, id, "done")
+}
+
+func TestATranslationGoesOnAfterARestart(t *testing.T) {
+	t.Parallel()
+	first := newTranslator()
+	first.answer = func(n int, in []paper.SourceSentence) (string, error) {
+		if n == 1 {
+			return rote(in), nil
+		}
+		return "", errHold
+	}
+	a := translationApp(t, first)
+	alice := a.user("alice")
+	id := readyPaper(t, alice, "2401.00002")
+	alice.mustOK(alice.do("POST", fmt.Sprintf("/api/papers/%d/translation", id), nil))
+	<-first.held
+	sentBefore := first.sent()[0]
+	a.server.Close()
+
+	second := newTranslator()
+	b := a.restart(withModel(second), withMasterKey(masterKey), withBackoff(time.Millisecond), withArxiv(fakeArxiv{extra: sharedPaper}))
+	alice = b.as("alice", "alice-password")
+	done := waitTranslation(t, alice, id, "done")
+	if done["total"] != done["done"] {
+		t.Errorf("after the restart: %v", done)
+	}
+	for _, batch := range second.sent() {
+		for _, s := range batch {
+			if s.ID == sentBefore[0].ID {
+				t.Errorf("%s translated again", s.ID)
+			}
+		}
+	}
+}
+
+func TestATranslationPausesWhenCreditsRunOutAndGoesOnWhenContinued(t *testing.T) {
+	t.Parallel()
+	m := newTranslator()
+	a := translationApp(t, m)
+	alice := a.user("alice")
+	id := readyPaper(t, alice, "2401.00002")
+	est := translation(t, alice, id)["estimate"].(map[string]any)["credits"].(float64)
+
+	onPlan(t, a, alice, est/2)
+	expectError(t, alice.do("POST", fmt.Sprintf("/api/papers/%d/translation", id), nil), http.StatusPaymentRequired, "credits_insufficient")
+
+	// enough to start; each batch then costs a credit
+	onPlan(t, a, alice, est+0.5)
+	m.mu.Lock()
+	m.usage = assistant.Usage{Input: n64(500_000), Output: n64(0)}
+	m.mu.Unlock()
+	alice.mustOK(alice.do("POST", fmt.Sprintf("/api/papers/%d/translation", id), nil))
+	paused := waitTranslation(t, alice, id, "paused")
+	if paused["paused"] != "credits" || paused["done"].(float64) == 0 || paused["done"] == paused["total"] {
+		t.Fatalf("paused: %v", paused)
+	}
+	expectError(t, alice.do("POST", fmt.Sprintf("/api/papers/%d/translation/continue", id), nil), http.StatusPaymentRequired, "credits_insufficient")
+
+	onPlan(t, a, alice, nil)
+	bob := a.user("bob")
+	expectError(t, bob.do("POST", fmt.Sprintf("/api/papers/%d/translation/continue", id), nil), http.StatusForbidden, "not_requester")
+	sent := len(m.sent())
+	alice.mustOK(alice.do("POST", fmt.Sprintf("/api/papers/%d/translation/continue", id), nil))
+	if done := waitTranslation(t, alice, id, "done"); done["done"] != done["total"] {
+		t.Errorf("continued: %v", done)
+	}
+	if len(m.sent()) == sent {
+		t.Error("nothing sent after continuing")
+	}
+}
+
+func TestAFailedUnitIsRetriedAtTheCostOfWhoRetriesIt(t *testing.T) {
+	t.Parallel()
+	m := newTranslator()
+	var failing string
+	broken := true
+	m.answer = func(n int, in []paper.SourceSentence) (string, error) {
+		// the first batch fails, every attempt, until the model is fixed
+		if n == 1 {
+			failing = in[0].ID
+		}
+		if broken && in[0].ID == failing {
+			return "", &assistant.Error{Category: assistant.ErrUnavailable, Detail: "down"}
+		}
+		return rote(in), nil
+	}
+	a := translationApp(t, m)
+	alice, bob := a.user("alice"), a.user("bob")
+	id := readyPaper(t, alice, "2401.00002")
+	alice.mustOK(alice.do("POST", fmt.Sprintf("/api/papers/%d/translation", id), nil))
+	done := waitTranslation(t, alice, id, "done")
+	failed := done["failedUnits"].([]any)
+	if len(failed) == 0 || done["failed"].(float64) != float64(len(failed)) {
+		t.Fatalf("done: %v", done)
+	}
+	unit := failed[0].(map[string]any)
+	if unit["error"] != assistant.CodeProviderError || !strings.HasPrefix(failing, unit["id"].(string)) {
+		t.Errorf("failed unit %v, first sent %s", unit, failing)
+	}
+
+	runs := len(runsOf(t, a, bob))
+	m.mu.Lock()
+	broken = false
+	m.mu.Unlock()
+	bob.mustOK(bob.do("POST", fmt.Sprintf("/api/papers/%d/translation/units/%s/retry", id, unit["id"]), nil))
+	again := waitTranslation(t, bob, id, "done")
+	if again["failed"].(float64) != float64(len(failed)-1) {
+		t.Errorf("after the retry: %v", again)
+	}
+	if got := runsOf(t, a, bob); len(got) != runs+1 || got[0].(map[string]any)["kind"] != "translation" {
+		t.Errorf("bob's runs: %v", got)
+	}
+	expectError(t, bob.do("POST", fmt.Sprintf("/api/papers/%d/translation/units/%s/retry", id, unit["id"]), nil), http.StatusNotFound, "no_translation")
+}
+
+func TestAUnitWhoseSentencesWillNotAlignIsKeptWhole(t *testing.T) {
+	t.Parallel()
+	m := newTranslator()
+	var merged string
+	m.answer = func(n int, in []paper.SourceSentence) (string, error) {
+		// the first paragraph of two sentences or more comes back merged
+		// into one sentence, every time
+		of := func(id string) string {
+			if i := strings.LastIndex(id, ".s"); i > 0 {
+				return id[:i]
+			}
+			return id
+		}
+		var out []paper.SourceSentence
+		for i, s := range in {
+			if merged == "" && strings.HasSuffix(s.ID, ".s1") && i+1 < len(in) && of(in[i+1].ID) == of(s.ID) {
+				merged = of(s.ID)
+			}
+			if of(s.ID) == merged && len(out) > 0 && of(out[len(out)-1].ID) == merged {
+				out[len(out)-1].Text += "译：" + s.Text
+				continue
+			}
+			out = append(out, paper.SourceSentence{ID: s.ID, Text: "译：" + s.Text})
+		}
+		b, _ := json.Marshal(out)
+		return string(b), nil
+	}
+	a := translationApp(t, m)
+	alice := a.user("alice")
+	id := readyPaper(t, alice, "2401.00002")
+	alice.mustOK(alice.do("POST", fmt.Sprintf("/api/papers/%d/translation", id), nil))
+	done := waitTranslation(t, alice, id, "done")
+	if done["whole"] != 1.0 || done["failed"] != 0.0 || done["done"] != done["total"] {
+		t.Errorf("done: %v (merged %s)", done, merged)
+	}
+}
+
+func TestTheAdminRedoesATranslationAtTheSitesCost(t *testing.T) {
+	t.Parallel()
+	a := translationApp(t, newTranslator())
+	alice := a.user("alice")
+	id := readyPaper(t, alice, "2401.00002")
+	alice.mustOK(alice.do("POST", fmt.Sprintf("/api/papers/%d/translation", id), nil))
+	waitTranslation(t, alice, id, "done")
+	runs := len(runsOf(t, a, alice))
+
+	expectStatus(t, alice.do("POST", fmt.Sprintf("/api/papers/%d/translation/redo", id), nil), http.StatusForbidden)
+	admin := a.admin()
+	expectStatus(t, admin.do("POST", fmt.Sprintf("/api/papers/%d/translation/redo", id), nil), http.StatusAccepted)
+	waitTranslation(t, admin, id, "done")
+	if got := len(runsOf(t, a, alice)); got != runs {
+		t.Errorf("alice charged for the redo: %d runs, had %d", got, runs)
+	}
+	if n := len(notificationList(t, alice)); n != 1 {
+		t.Errorf("alice told %d times", n)
+	}
+}
+
+func TestNoTranslationWithoutATranslationModel(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, withModel(newTranslator()), withMasterKey(masterKey), withArxiv(fakeArxiv{extra: sharedPaper}))
+	alice := a.user("alice")
+	id := readyPaper(t, alice, "2401.00002")
+	if est := translation(t, alice, id)["estimate"]; est != nil {
+		t.Errorf("estimate %v", est)
+	}
+	expectError(t, alice.do("POST", fmt.Sprintf("/api/papers/%d/translation", id), nil), http.StatusConflict, "translation_unavailable")
+}

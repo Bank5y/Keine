@@ -135,7 +135,7 @@ model = admin.req("POST", "/api/admin/models", {"format": "openai", "baseUrl": o
     "rates": {"input": 200, "cacheRead": 4, "cacheWrite": 0, "output": 800, "search": 0.5},
     # the demo reaches no web: no search service runs offline
     "searchRoute": "off"})["id"]
-for kind in ["analysis", "followup", "report", "concept_index"]: admin.req("PUT", f"/api/admin/turns/{kind}", {"modelId": model, "thinking": False})
+for kind in ["analysis", "followup", "report", "concept_index", "translation"]: admin.req("PUT", f"/api/admin/turns/{kind}", {"modelId": model, "thinking": False})
 
 # the paper library: alice adds two papers, bob adds ReAct too
 papers = [alice.req("POST", "/api/papers", {"input": i})["paper"]["id"] for i in ["hep-th/9711200", "https://arxiv.org/abs/2210.03629v3"]]
