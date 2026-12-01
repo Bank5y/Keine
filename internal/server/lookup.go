@@ -38,28 +38,157 @@ func (s *Server) dictionaryState(w http.ResponseWriter, r *http.Request) {
 
 // downloadDictionary fetches ECDICT and imports it, in the background.
 func (s *Server) downloadDictionary(w http.ResponseWriter, r *http.Request) {
-	switch err := s.dict.Begin(r.Context()); {
-	case errors.Is(err, dict.ErrBusy):
-		writeError(w, http.StatusConflict, "dictionary_busy", "词典正在下载")
+	s.fillDictionary(w, r, "下载或导入词典时出错", s.fetchDictionary)
+}
+
+// maxDictionaryUpload caps an uploaded dictionary (ecdict.csv is 63 MB).
+const maxDictionaryUpload = 512 << 20
+
+// uploadDictionary imports ECDICT uploaded by hand, where the server
+// cannot reach GitHub: ecdict.csv as the form's "entries" file, and
+// lemma.en.txt, if at hand, as its "lemmas".
+func (s *Server) uploadDictionary(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxDictionaryUpload)
+	mr, err := r.MultipartReader()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "请以 multipart 表单上传词典")
 		return
-	case err != nil:
+	}
+	files := map[string]*os.File{}
+	owned := false // the import, once begun, closes the files
+	defer func() {
+		if !owned {
+			for _, f := range files {
+				f.Close()
+			}
+		}
+	}()
+	for {
+		part, err := mr.NextPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if !writeDictionaryUploadError(w, r, err) {
+			return
+		}
+		name := part.FormName()
+		if (name != "entries" && name != "lemmas") || files[name] != nil {
+			continue
+		}
+		f, err := os.CreateTemp("", "keine-ecdict-*")
+		if err != nil {
+			writeInternal(w, r, err)
+			return
+		}
+		os.Remove(f.Name())
+		files[name] = f
+		if _, err := io.Copy(f, part); !writeDictionaryUploadError(w, r, err) {
+			return
+		}
+	}
+	entries := files["entries"]
+	if entries == nil {
+		writeError(w, http.StatusBadRequest, "bad_dictionary", "缺少词典文件 ecdict.csv")
+		return
+	}
+	for _, f := range files {
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			writeInternal(w, r, err)
+			return
+		}
+	}
+	if !writeDictionaryUploadError(w, r, dict.CheckEntries(entries)) {
+		return
+	}
+	if _, err := entries.Seek(0, io.SeekStart); err != nil {
 		writeInternal(w, r, err)
 		return
+	}
+	owned = s.fillDictionary(w, r, "导入词典时出错", func(ctx context.Context) error {
+		for _, f := range files {
+			defer f.Close()
+		}
+		var lemmas io.Reader = strings.NewReader("")
+		if f := files["lemmas"]; f != nil {
+			lemmas = f
+		}
+		return s.importDictionary(ctx, entries, lemmas)
+	})
+}
+
+// writeDictionaryUploadError answers the errors of receiving an
+// uploaded dictionary; true when there was none.
+func writeDictionaryUploadError(w http.ResponseWriter, r *http.Request, err error) bool {
+	var tooBig *http.MaxBytesError
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, dict.ErrNotECDICT):
+		writeError(w, http.StatusBadRequest, "bad_dictionary", "这不是 ECDICT 的 ecdict.csv：表头缺少 word、phonetic、translation、exchange、tag 等列")
+	case errors.As(err, &tooBig):
+		writeError(w, http.StatusRequestEntityTooLarge, "dictionary_too_large", "词典文件超过了大小上限")
+	default:
+		slog.Warn("dictionary upload interrupted", "err", err)
+		writeError(w, http.StatusBadRequest, "upload_failed", "上传中断，请重试")
+	}
+	return false
+}
+
+// fillDictionary marks the dictionary busy and fills it by fill, in the
+// background, answering with its state; false (answered) when it could
+// not begin. A failure is told by why.
+func (s *Server) fillDictionary(w http.ResponseWriter, r *http.Request, why string, fill func(context.Context) error) bool {
+	switch err := s.dict.Begin(r.Context()); {
+	case errors.Is(err, dict.ErrBusy):
+		writeError(w, http.StatusConflict, "dictionary_busy", "词典正在下载或导入")
+		return false
+	case err != nil:
+		writeInternal(w, r, err)
+		return false
 	}
 	s.building.Add(1)
 	go func() {
 		defer s.building.Done()
 		ctx := s.buildCtx
-		if err := s.fetchDictionary(ctx); err != nil {
-			slog.Warn("dictionary not downloaded", "err", err)
-			why := "下载或导入词典时出错"
+		if err := fill(ctx); err != nil {
+			slog.Warn("dictionary not filled", "err", err)
+			why := why
 			if ctx.Err() != nil {
-				why = "下载被服务重启打断了"
+				why = "被服务重启打断了"
 			}
 			_ = s.dict.Fail(context.WithoutCancel(ctx), why)
 		}
 	}()
 	s.dictionaryState(w, r)
+	return true
+}
+
+// tempFile copies r to a temporary file, gone once closed, and rewinds it.
+func tempFile(r io.Reader) (*os.File, error) {
+	f, err := os.CreateTemp("", "keine-ecdict-*")
+	if err != nil {
+		return nil, err
+	}
+	os.Remove(f.Name())
+	if _, err := io.Copy(f, r); err != nil {
+		f.Close()
+		return nil, err
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// importDictionary imports entries (ECDICT's CSV) and lemmas, telling
+// how far the import has read.
+func (s *Server) importDictionary(ctx context.Context, entries *os.File, lemmas io.Reader) error {
+	fi, err := entries.Stat()
+	if err != nil {
+		return err
+	}
+	return s.dict.Import(ctx, s.dict.Track("import", "ecdict.csv", fi.Size(), entries), lemmas)
 }
 
 func (s *Server) fetchDictionary(ctx context.Context) error {
@@ -74,6 +203,9 @@ func (s *Server) fetchDictionary(ctx context.Context) error {
 		if err != nil {
 			return nil, err
 		}
+		// uncompressed, so the response tells its length for the progress
+		// (Go drops it when it unzips a gzipped body)
+		req.Header.Set("Accept-Encoding", "identity")
 		resp, err := (&http.Client{Timeout: 30 * time.Minute}).Do(req)
 		if err != nil {
 			return nil, err
@@ -82,20 +214,7 @@ func (s *Server) fetchDictionary(ctx context.Context) error {
 		if resp.StatusCode != http.StatusOK {
 			return nil, fmt.Errorf("%s: %s", name, resp.Status)
 		}
-		f, err := os.CreateTemp("", "keine-ecdict-*")
-		if err != nil {
-			return nil, err
-		}
-		os.Remove(f.Name()) // gone once closed
-		if _, err := io.Copy(f, resp.Body); err != nil {
-			f.Close()
-			return nil, err
-		}
-		if _, err := f.Seek(0, io.SeekStart); err != nil {
-			f.Close()
-			return nil, err
-		}
-		return f, nil
+		return tempFile(s.dict.Track("download", name, resp.ContentLength, resp.Body))
 	}
 	lemmas, err := get("lemma.en.txt")
 	if err != nil {
@@ -107,7 +226,7 @@ func (s *Server) fetchDictionary(ctx context.Context) error {
 		return err
 	}
 	defer entries.Close()
-	return s.dict.Import(ctx, entries, lemmas)
+	return s.importDictionary(ctx, entries, lemmas)
 }
 
 type lookupRequest struct {

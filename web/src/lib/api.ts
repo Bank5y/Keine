@@ -63,6 +63,11 @@ export function sendFile<T = any>(path: string, file: Blob, onProgress: (p: numb
 // upload posts a file as multipart form data and reports the upload progress
 // (0..1); fetch cannot observe request progress, XMLHttpRequest can.
 export function upload<T = any>(path: string, field: string, file: File, onProgress: (p: number) => void, method = 'POST'): Promise<T> {
+  return uploadFiles<T>(path, { [field]: file }, onProgress, method);
+}
+
+// uploadFiles is upload with several files, each under its form field.
+export function uploadFiles<T = any>(path: string, files: Record<string, File>, onProgress: (p: number) => void, method = 'POST'): Promise<T> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open(method, path);
@@ -74,7 +79,7 @@ export function upload<T = any>(path: string, field: string, file: File, onProgr
       parse(res).then(resolve, reject);
     };
     const form = new FormData();
-    form.append(field, file);
+    for (const [field, file] of Object.entries(files)) form.append(field, file);
     xhr.send(form);
   });
 }

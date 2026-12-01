@@ -464,6 +464,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/papers/{id}/lookup/entity", s.signedIn(s.tellEntity))
 	s.mux.HandleFunc("GET /api/admin/dictionary", s.adminOnly(s.dictionaryState))
 	s.mux.HandleFunc("POST /api/admin/dictionary/download", s.adminOnly(s.downloadDictionary))
+	s.mux.HandleFunc("POST /api/admin/dictionary/upload", s.adminOnly(s.uploadDictionary))
 	s.mux.HandleFunc("GET /api/my/papers", s.signedIn(s.myPapers))
 	s.mux.HandleFunc("POST /api/courses/{id}/subscribe", s.signedIn(s.courseAction(s.subscribe)))
 	s.mux.HandleFunc("DELETE /api/courses/{id}/subscribe", s.signedIn(s.courseAction(s.unsubscribe)))
