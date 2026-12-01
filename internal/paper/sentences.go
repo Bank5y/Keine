@@ -12,7 +12,8 @@ import (
 
 // Sentences are marked once, when the text comes in, so the reader, the
 // translation and the reading position all count them the same way (#237):
-// each paragraph (ltx_p) and caption is a hard boundary; inside it a
+// each paragraph (ltx_p) and caption is a hard boundary, and so is a
+// table set in a paragraph, which is in no sentence; inside it a
 // formula, a citation or any other inline element is one unit that a
 // sentence never ends inside; footnotes are left out of the split. The
 // split is UAX #29, with the abbreviations of academic English held
@@ -126,10 +127,46 @@ func splitText(n *html.Node) string {
 	return strings.TrimSpace(strings.Join(strings.Fields(PlainText(n)), " "))
 }
 
+// markParagraph marks the sentences of p. A table set in it (LaTeXML
+// lays a minipage's table out in spans, as ReAct's prompts) is a hard
+// boundary and no part of any sentence: it is not prose to read through or
+// translate, as a table outside a paragraph is not.
 func markParagraph(p *html.Node, base string) int {
+	n := 0
+	var run []*html.Node
+	for c := p.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type == html.ElementNode && holdsTable(c) {
+			n = markRun(p, run, base, n)
+			run = nil
+			continue
+		}
+		run = append(run, c)
+	}
+	return markRun(p, run, base, n)
+}
+
+// holdsTable tells whether n is or holds a table outside a footnote.
+func holdsTable(n *html.Node) bool {
+	if hasClass(n, "ltx_note") {
+		return false
+	}
+	if hasClass(n, "ltx_tabular") {
+		return true
+	}
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type == html.ElementNode && holdsTable(c) {
+			return true
+		}
+	}
+	return false
+}
+
+// markRun marks the sentences of the nodes, a run of p's children, the
+// first numbered after the n already marked, and tells how many p has.
+func markRun(p *html.Node, nodes []*html.Node, base string, n int) int {
 	var units []unit
 	var b strings.Builder
-	for c := p.FirstChild; c != nil; c = c.NextSibling {
+	for _, c := range nodes {
 		u := unit{node: c, start: b.Len()}
 		switch c.Type {
 		case html.TextNode:
@@ -150,7 +187,7 @@ func markParagraph(p *html.Node, base string) int {
 	}
 	s := b.String()
 	if strings.TrimSpace(s) == "" {
-		return 0
+		return n
 	}
 	ends := splitSentences(s)
 	// a sentence ending inside an element ends after it
@@ -198,7 +235,6 @@ func markParagraph(p *html.Node, base string) int {
 		k := sentence(u)
 		groups[k] = append(groups[k], u.node)
 	}
-	n := 0
 	for _, g := range groups {
 		if len(g) == 0 || blank(g) {
 			continue

@@ -2464,8 +2464,16 @@ a.rn:hover .t { color: var(--ink-accent); }
 .paper-text .ltx_flex_figure { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 12px; }
 .paper-text .ltx_flex_break { flex-basis: 100%; }
 .paper-text figcaption, .paper-text .ltx_caption { display: block; margin: 10px auto 0; max-width: 92%; text-align: left; font-size: 14px; line-height: 1.65; color: var(--text-2); }
-.paper-text table.ltx_tabular { margin: 0 auto; border-collapse: collapse; font-size: 14px; line-height: 1.5; }
-.paper-text .ltx_tabular td, .paper-text .ltx_tabular th { padding: 3px 8px; }
+.paper-text .ltx_tabular { margin: 0 auto; border-collapse: collapse; font-size: 14px; line-height: 1.5; }
+.paper-text .ltx_tabular td, .paper-text .ltx_tabular th, .paper-text span.ltx_td { padding: 3px 8px; }
+/* a table LaTeXML lays out in spans (one set in a minipage, as ReAct's prompts) */
+.paper-text span.ltx_tabular { display: table; text-align: left; }
+.paper-text span.ltx_tr { display: table-row; }
+.paper-text span.ltx_td { display: table-cell; }
+.paper-text span.ltx_td:not(:has(> .ltx_inline-block)) { white-space: nowrap; }
+.paper-text span.ltx_td.ltx_align_top { vertical-align: top; }
+.paper-text span.ltx_td > .ltx_inline-block { display: inline-block; }
+.paper-text span.ltx_td > .ltx_inline-block > .ltx_p { display: block; margin: 0; }
 .paper-text .ltx_border_t { border-top: 1px solid var(--text-2); }
 .paper-text .ltx_border_tt { border-top: 2px solid var(--text-2); }
 .paper-text .ltx_border_b { border-bottom: 1px solid var(--text-2); }

@@ -186,3 +186,47 @@ func TestSplitSentences(t *testing.T) {
 		}
 	}
 }
+
+// A table LaTeXML lays out in spans inside a paragraph (ReAct's C.1
+// prompts) is no part of a sentence: the text around it is.
+func TestCleanTableInParagraphIsNoSentence(t *testing.T) {
+	page := `<html><body><article class="ltx_document"><section id="S1" class="ltx_section">
+<p id="S1.p1" class="ltx_p ltx_minipage">Hotpot QA Prompts
+<span class="ltx_tabular"><span class="ltx_tr"><span class="ltx_td">Question</span><span class="ltx_td"><span class="ltx_inline-block"><span class="ltx_p">What is it? It is.</span></span></span></span></span>
+That was all<span class="ltx_note ltx_role_footnote"><span class="ltx_note_outer"><span class="ltx_note_content"><span class="ltx_p">A note.</span></span></span></span>. Done.</p></section></article></body></html>`
+	d, err := Clean([]byte(page), func(n string) string { return "/files/" + n })
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss := sentencesOf(t, d)
+	want := map[string]string{"S1.p1.s1": "Hotpot QA Prompts", "S1.p1.s2": "That was allA note..", "S1.p1.s3": "Done."}
+	if len(ss) != len(want) {
+		t.Errorf("sentences: %q", ss)
+	}
+	for id, text := range want {
+		if ss[id] != text {
+			t.Errorf("%s = %q, want %q", id, ss[id], text)
+		}
+	}
+	react := clean(t, "react-v3")
+	for id, text := range sentencesOf(t, react) {
+		if strings.Contains(text, "Question") && strings.Contains(text, "Answer") {
+			t.Errorf("%s holds a prompt table: %.80q", id, text)
+		}
+	}
+}
+
+// A box of paragraphs in a paragraph that is no table (an old paper's
+// title, set in an inline block) is still read as a sentence.
+func TestCleanBoxInParagraphIsASentence(t *testing.T) {
+	ss := sentencesOf(t, clean(t, "ar5iv-hep-th-9711200"))
+	found := false
+	for _, text := range ss {
+		if strings.Contains(text, "The Large N Limit of Superconformal field theories and supergravity") {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("the title in its box is no sentence")
+	}
+}
