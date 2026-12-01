@@ -164,6 +164,7 @@ function TranslationPanel({ id }: { id: number }) {
     <div className="pc-translation-box">
       <div className={'pc-text pc-translation ' + t.state}>
         <span className={translating(t) ? 'pc-pending' : t.state === 'paused' ? 'pc-failed' : undefined}>{statusText(t)}</span>
+        {!t.personal && t.requestedBy ? <span>由 {t.requestedBy} 发起翻译</span> : null}
         {t.state === 'paused' && t.requester ? <Button size="sm" variant="ghost" disabled={busy} onClick={() => act('/continue')}><Play />继续</Button> : null}
         {t.state === 'paused' && !t.requester ? <span>等发起人继续</span> : null}
         {admin && t.state === 'done' ? (

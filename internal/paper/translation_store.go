@@ -47,13 +47,15 @@ type TranslationStatus struct {
 	// Personal: the translation is (would be) the reader's own; a shared
 	// one serves every reader (ADR 0017).
 	Personal bool `json:"personal"`
-	// Requester: the reader started it.
-	Requester bool              `json:"requester"`
-	Total     int               `json:"total"`
-	Done      int               `json:"done"`
-	Failed    int               `json:"failed"`
-	Whole     int               `json:"whole"`
-	Sections  []SectionProgress `json:"sections"`
+	// Requester: the reader started it. RequestedBy names who did, which
+	// a shared translation is signed with.
+	Requester   bool              `json:"requester"`
+	RequestedBy string            `json:"requestedBy,omitempty"`
+	Total       int               `json:"total"`
+	Done        int               `json:"done"`
+	Failed      int               `json:"failed"`
+	Whole       int               `json:"whole"`
+	Sections    []SectionProgress `json:"sections"`
 	// FailedUnits are the units that could not be translated, which can
 	// be retried one by one.
 	FailedUnits []FailedUnit `json:"failedUnits"`
@@ -128,9 +130,14 @@ func (s *Service) TranslationStatus(ctx context.Context, userID, paperID int64) 
 		return st, nil
 	}
 	var by *int64
-	if err := s.db.QueryRow(ctx, "SELECT state, paused, requested_by FROM paper_translations WHERE id = $1", id).
-		Scan(&st.State, &st.Paused, &by); err != nil {
+	var name *string
+	if err := s.db.QueryRow(ctx, `SELECT t.state, t.paused, t.requested_by, u.username
+		FROM paper_translations t LEFT JOIN users u ON u.id = t.requested_by WHERE t.id = $1`, id).
+		Scan(&st.State, &st.Paused, &by, &name); err != nil {
 		return st, err
+	}
+	if name != nil {
+		st.RequestedBy = *name
 	}
 	st.Requester = by != nil && *by == userID
 	at := map[string]int{}
@@ -258,7 +265,12 @@ func (s *Service) RetryUnit(ctx context.Context, userID, paperID int64, unitID s
 	}
 	var u TranslationUnit
 	var src []byte
-	err = s.db.QueryRow(ctx, `UPDATE paper_translation_units SET state = 'pending', error = '', payer_id = $3
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return u, err
+	}
+	defer tx.Rollback(ctx)
+	err = tx.QueryRow(ctx, `UPDATE paper_translation_units SET state = 'pending', error = '', payer_id = $3
 		WHERE translation_id = $1 AND unit_id = $2 AND state = 'failed' RETURNING source`, id, unitID, userID).Scan(&src)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return u, ErrNoTranslation
@@ -266,11 +278,15 @@ func (s *Service) RetryUnit(ctx context.Context, userID, paperID int64, unitID s
 	if err != nil {
 		return u, err
 	}
-	if _, err := s.db.Exec(ctx, "UPDATE paper_translations SET state = 'queued', updated_at = now() WHERE id = $1 AND state = 'done'", id); err != nil {
+	// a paused translation stays paused: its requester continues it, and
+	// the retried unit with it
+	if _, err := tx.Exec(ctx, "UPDATE paper_translations SET state = 'queued', updated_at = now() WHERE id = $1 AND state = 'done'", id); err != nil {
 		return u, err
 	}
-	err = json.Unmarshal(src, &u)
-	return u, err
+	if err := json.Unmarshal(src, &u); err != nil {
+		return u, err
+	}
+	return u, tx.Commit(ctx)
 }
 
 // RedoTranslation translates the reader's translation of the paper again

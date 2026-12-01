@@ -90,7 +90,8 @@ def chunk(delta, finish=None):
 
 # arXiv stand-in (KEINE_ARXIV_MIRROR): OAI-PMH answers from the recorded
 # records in internal/paper/testdata; any other id is not on arXiv.
-ARXIV = pathlib.Path(__file__).resolve().parents[2] / "internal" / "paper" / "testdata"
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+ARXIV = ROOT / "internal" / "paper" / "testdata"
 # the recorded HTML: ReAct from arXiv, Maldacena's paper only from ar5iv
 PAGES = {"/arxiv/html/2210.03629v3": "react-v3.html.gz", "/arxiv/ar5iv/html/hep-th/9711200": "ar5iv-hep-th-9711200.html.gz"}
 
@@ -102,6 +103,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             ident = urllib.parse.parse_qs(u.query).get("identifier", [""])[0].removeprefix("oai:arXiv.org:")
             f = ARXIV / ("raw-" + ident.replace("/", "-") + ".xml")
             self.reply("text/xml", (f if f.is_file() else ARXIV / "raw-missing.xml").read_bytes())
+        elif u.path.startswith("/ecdict/"):
+            f = ROOT / "internal" / "dict" / "testdata" / u.path.removeprefix("/ecdict/")
+            if f.is_file():
+                self.reply("text/plain; charset=utf-8", f.read_bytes())
+            else:
+                self.send_error(404)
         elif u.path in PAGES:
             self.reply("text/html; charset=utf-8", gzip.decompress((ARXIV / "html" / PAGES[u.path]).read_bytes()))
         elif u.path.startswith("/arxiv/html/") and u.path.count("/") > 3:
@@ -142,6 +149,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         if "摘要树" in (req["messages"][0].get("content") or ""):
             self.summary(req)
+            return
+        if "本地词典里查不到它" in (req["messages"][0].get("content") or ""):
+            self.plain(req, json.dumps({"entity": True, "name": "通常不译", "category": "模型", "intro": "演示用的一句话简介：一个大语言模型。"}, ensure_ascii=False))
+            return
+        if "选中了一段文字" in (req["messages"][0].get("content") or ""):
+            self.plain(req, "（演示译文）我们表明，大 N 极限下这些共形场论包含超引力的一个扇区。")
             return
         if "论文翻译" in (req["messages"][0].get("content") or ""):
             self.translate(req)
@@ -208,6 +221,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = chunk({"content": json.dumps(reply, ensure_ascii=False)}) + chunk({}, "stop")
         usage = {"prompt_tokens": 900, "completion_tokens": 120}
         body += "data: " + json.dumps({"choices": [], "usage": usage}) + "\n\ndata: [DONE]\n\n"
+        self.wfile.write(body.encode())
+
+    def plain(self, req, text):
+        """One plain reply, a little slowly."""
+        time.sleep(0.5)
+        body = chunk({"content": text}) + chunk({}, "stop")
+        body += "data: " + json.dumps({"choices": [], "usage": {"prompt_tokens": 300, "completion_tokens": 60}}) + "\n\ndata: [DONE]\n\n"
         self.wfile.write(body.encode())
 
     def translate(self, req):

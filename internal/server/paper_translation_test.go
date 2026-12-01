@@ -145,7 +145,7 @@ func TestASharedTranslationIsEveryReadersAndItsRequesterIsTold(t *testing.T) {
 	if done["total"] != done["done"] || done["total"].(float64) == 0 || done["requester"] != true || done["personal"] != false {
 		t.Errorf("alice's: %v", done)
 	}
-	if bobs := waitTranslation(t, bob, id, "done"); bobs["requester"] != false || bobs["done"] != done["done"] {
+	if bobs := waitTranslation(t, bob, id, "done"); bobs["requester"] != false || bobs["done"] != done["done"] || bobs["requestedBy"] != "alice" {
 		t.Errorf("bob's: %v", bobs)
 	}
 	expectError(t, bob.do("POST", fmt.Sprintf("/api/papers/%d/translation", id), nil), http.StatusConflict, "translation_exists")

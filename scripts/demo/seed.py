@@ -136,6 +136,8 @@ model = admin.req("POST", "/api/admin/models", {"format": "openai", "baseUrl": o
     # the demo reaches no web: no search service runs offline
     "searchRoute": "off"})["id"]
 for kind in ["analysis", "followup", "report", "concept_index", "translation"]: admin.req("PUT", f"/api/admin/turns/{kind}", {"modelId": model, "thinking": False})
+# the dictionary of selection translation, from the stand-in's few entries
+admin.req("POST", "/api/admin/dictionary/download")
 
 # the paper library: alice adds two papers, bob adds ReAct too
 papers = [alice.req("POST", "/api/papers", {"input": i})["paper"]["id"] for i in ["hep-th/9711200", "https://arxiv.org/abs/2210.03629v3"]]

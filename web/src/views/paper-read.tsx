@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEven
 import { createPortal } from 'react-dom';
 import { ArrowLeft, Check, Languages, List, RotateCw } from 'lucide-react';
 import { toast } from 'sonner';
-import { Annotator } from '@/components/annotator';
+import { Annotator, type LookupArgs } from '@/components/annotator';
+import { LookupCard } from '@/components/lookup-card';
 import { Empty } from '@/components/common';
 import { Drawer } from '@/components/drawer';
 import { Skeleton } from '@/components/skeleton';
@@ -17,6 +18,7 @@ import { cn } from '@/lib/utils';
 import { spanOf, translatedDoc, translatedSentences } from '@/lib/translated-doc';
 import { alignment, headingTitles, linkedOf, originalSentences, type UnitView } from '@/lib/translation-align';
 import { lookName, TextMap, type Annotation, type Quote } from '@/lib/annotations';
+import type { Exploration } from '@/lib/explorations';
 import { estimateText, translating, type Translation, type TranslationView } from '@/lib/translation';
 
 interface PaperText { id: number; source: string; version?: number; html: string; outline: OutlineEntry[] }
@@ -106,7 +108,22 @@ export function PaperReadView({ id }: { id: number }) {
     return q && { ...q, translated: range.toString().trim() };
   };
   const [anns, setAnns] = useState<Annotation[]>([]);
-  useTranslatedMarks(body, orig, anns, align, laid?.html);
+  const [exps, setExps] = useState<Exploration[]>([]);
+  // 翻译 on a selection of the original (#258): the sentences it covers,
+  // and the one it starts in, formulas as TeX
+  const lookup = ({ quote, range, analyze, close }: LookupArgs) => {
+    const root = body.current;
+    const spans = root ? [...root.querySelectorAll<HTMLElement>('.ltx_s[data-s]:not(.tr)')].filter((el) => range.intersectsNode(el)) : [];
+    let sentence = '';
+    if (root && spans[0]) {
+      const r = document.createRange();
+      r.selectNodeContents(spans[0]);
+      sentence = new TextMap(root).quote(r)?.quote ?? '';
+    }
+    return <LookupCard paperId={id} text={quote.quote} sentence={sentence} sentenceIds={spans.map((el) => el.dataset.s!)}
+      wordSentenceIds={spans.slice(0, 1).map((el) => el.dataset.s!)} units={tr.units} onAnalyze={analyze} onClose={close} />;
+  };
+  useTranslatedMarks(body, orig, anns, exps, align, laid?.html);
 
   const markRead = async (v: boolean) => {
     try {
@@ -172,7 +189,7 @@ export function PaperReadView({ id }: { id: number }) {
           </article>
         ) : null}
         {text ? <Annotator key={`annotations-${text.id}-${view}`} paperId={id} root={textEl} rail={view === 'original' ? rail : null}
-          mapSelection={view === 'original' ? undefined : mapSelection} onAnnotations={setAnns} /> : null}
+          mapSelection={view === 'original' ? undefined : mapSelection} onAnnotations={(a, e) => { setAnns(a); setExps(e); }} lookup={lookup} /> : null}
         {laid ? <div className="paper-text paper-original" ref={setOrig} hidden aria-hidden dangerouslySetInnerHTML={origHTML} /> : null}
         {!err && !status ? <ReaderSkeleton /> : null}
       </div>
@@ -226,29 +243,31 @@ function TranslationProgress({ t }: { t: Translation }) {
   );
 }
 
-// useTranslatedMarks shows the reader's annotations on the translation
-// (#257): each translated sentence whose original an annotation touches,
-// in the annotation's look, fainter, with a mark when it has a note.
-function useTranslatedMarks(body: React.RefObject<HTMLDivElement | null>, orig: HTMLDivElement | null, anns: Annotation[], align: Map<string, { orig: string[]; trans: string[] }>, html: string | undefined) {
+// useTranslatedMarks shows the reader's annotations and explorations on
+// the translation (#257): each translated sentence whose original one
+// touches, an annotation's in its look, fainter, with a mark when it has a
+// note; an exploration's raised faintly, as its passage is in the original.
+function useTranslatedMarks(body: React.RefObject<HTMLDivElement | null>, orig: HTMLDivElement | null, anns: Annotation[], exps: Exploration[], align: Map<string, { orig: string[]; trans: string[] }>, html: string | undefined) {
   useEffect(() => {
     const root = body.current;
     if (!root || !orig || !html) return undefined;
     const map = new TextMap(orig);
     const marked: HTMLElement[] = [];
-    for (const a of anns) {
-      const ranges = map.place(a);
-      if (!ranges) continue;
+    const mark = (at: { quote: string; range: { start: number; end: number } | null }, classes: string[]) => {
+      const ranges = map.place(at);
+      if (!ranges) return;
       const ids = [...orig.querySelectorAll<HTMLElement>('.ltx_s[data-s]')].filter((s) => ranges.some((r) => r.intersectsNode(s))).map((s) => s.dataset.s!);
       for (const id of new Set(ids.flatMap((i) => linkedOf(align, i).trans))) {
         for (const el of root.querySelectorAll<HTMLElement>(`.ltx_s.tr[data-s="${CSS.escape(id)}"]`)) {
-          el.classList.add('ann-faint', `ann-faint-${lookName(a)}`);
-          if (a.note) el.classList.add('ann-faint-note');
+          el.classList.add(...classes);
           marked.push(el);
         }
       }
-    }
+    };
+    for (const a of anns) mark(a, ['ann-faint', `ann-faint-${lookName(a)}`, ...(a.note ? ['ann-faint-note'] : [])]);
+    for (const e of exps) mark(e, ['ann-faint', 'ann-faint-exploration']);
     return () => marked.forEach((el) => el.classList.remove(...[...el.classList].filter((c) => c.startsWith('ann-faint'))));
-  }, [body, orig, anns, align, html]);
+  }, [body, orig, anns, exps, align, html]);
 }
 
 // useTranslation follows the reader's translation of the paper, once the

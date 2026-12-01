@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/Bank5y/keine/internal/assistant"
@@ -183,15 +184,8 @@ func (s *Server) continuePaperTranslation(w http.ResponseWriter, r *http.Request
 	if !writeTranslationModelError(w, r, err) {
 		return
 	}
-	if !turn.Own {
-		a, err := s.credits.Account(ctx, viewer.ID)
-		if !writeCreditsError(w, r, err) {
-			return
-		}
-		if a.Remaining != nil && *a.Remaining <= 0 {
-			writeRunCreditsError(w, r, &credits.InsufficientError{Remaining: *a.Remaining}, "全文翻译")
-			return
-		}
+	if !turn.Own && !writeRunCreditsError(w, r, s.creditsLeft(ctx, viewer.ID), "全文翻译") {
+		return
 	}
 	if !writeTranslationError(w, r, s.papers.ContinueTranslation(ctx, viewer.ID, id)) {
 		return
@@ -216,12 +210,12 @@ func (s *Server) retryPaperTranslationUnit(w http.ResponseWriter, r *http.Reques
 	if !writeTranslationError(w, r, err) {
 		return
 	}
-	var estimate float64
-	for _, u := range units {
-		if u.ID == r.PathValue("unit") {
-			estimate = translationEstimate([]paper.TranslationUnit{u}, turn)
-		}
+	i := slices.IndexFunc(units, func(u paper.TranslationUnit) bool { return u.ID == r.PathValue("unit") })
+	if i < 0 {
+		writeTranslationError(w, r, paper.ErrNoTranslation)
+		return
 	}
+	estimate := translationEstimate(units[i:i+1], turn)
 	if !turn.Own && !writeRunCreditsError(w, r, s.credits.Afford(ctx, viewer.ID, estimate), "翻译") {
 		return
 	}
@@ -316,7 +310,7 @@ func (s *Server) runTranslation(ctx context.Context, j paper.TranslationJob) {
 		requester := payer != nil && j.RequestedBy != nil && *payer == *j.RequestedBy
 		turn, err := s.translationTurn(ctx, payer)
 		if err == nil && payer != nil && !turn.Own {
-			err = s.credits.Afford(ctx, *payer, translationEstimate(sources(batch), turn))
+			err = s.creditsLeft(ctx, *payer)
 		}
 		if err != nil {
 			if ctx.Err() != nil {
@@ -338,11 +332,29 @@ func (s *Server) runTranslation(ctx context.Context, j paper.TranslationJob) {
 			if why == "model" {
 				code = "translation_unavailable"
 			}
-			s.failUnits(keep, j, batch, code)
+			if !s.failUnits(keep, j, batch, code) {
+				return
+			}
 			continue
 		}
-		s.translateBatch(ctx, j, turn, batch)
+		if !s.translateBatch(ctx, j, turn, batch) {
+			return
+		}
 	}
+}
+
+// creditsLeft is an InsufficientError once the reader has used up today's
+// credits (ADR 0010: a translation under way may overdraw, as a run may;
+// it pauses once nothing is left, and 继续 asks the same).
+func (s *Server) creditsLeft(ctx context.Context, userID int64) error {
+	a, err := s.credits.Account(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if a.Remaining != nil && *a.Remaining <= 0 {
+		return &credits.InsufficientError{Remaining: *a.Remaining}
+	}
+	return nil
 }
 
 // samePayer is the pending units from the first that the same reader (or
@@ -367,15 +379,17 @@ func sources(units []paper.PendingUnit) []paper.TranslationUnit {
 // translateBatch sends a batch and keeps the units whose translation
 // checks out; each other unit is sent again alone, and when its sentences
 // still do not align, kept whole if its placeholders all came back (#244).
-func (s *Server) translateBatch(ctx context.Context, j paper.TranslationJob, turn assistant.Turn, batch []paper.PendingUnit) {
+// It tells whether the translation goes on: not once what it found could
+// not be kept (the translation is paused then, so it does not spin).
+func (s *Server) translateBatch(ctx context.Context, j paper.TranslationJob, turn assistant.Turn, batch []paper.PendingUnit) bool {
 	keep := context.WithoutCancel(ctx)
 	reply, err := s.askTranslation(ctx, j, turn, batch)
 	if err != nil {
 		if ctx.Err() == nil {
 			code, _ := runFailure(ctx, "paper translation", err)
-			s.failUnits(keep, j, batch, code)
+			return s.failUnits(keep, j, batch, code)
 		}
-		return
+		return false
 	}
 	items, _ := paper.ReadReply(reply)
 	good, bad := paper.CheckReply(sources(batch), items)
@@ -384,32 +398,40 @@ func (s *Server) translateBatch(ctx context.Context, j paper.TranslationJob, tur
 		byID[u.ID] = u
 	}
 	for _, u := range batch {
-		if t, ok := good[u.ID]; ok {
-			s.keepUnit(keep, j, u, t)
+		if t, ok := good[u.ID]; ok && !s.keepUnit(keep, j, u, t) {
+			return false
 		}
 	}
 	for _, b := range bad {
 		if ctx.Err() != nil {
-			return
+			return false
 		}
 		u := byID[b.ID]
 		reply, err := s.askTranslation(ctx, j, turn, []paper.PendingUnit{u})
 		if err != nil {
-			if ctx.Err() == nil {
-				code, _ := runFailure(ctx, "paper translation", err)
-				s.failUnits(keep, j, []paper.PendingUnit{u}, code)
+			if ctx.Err() != nil {
+				return false
+			}
+			code, _ := runFailure(ctx, "paper translation", err)
+			if !s.failUnits(keep, j, []paper.PendingUnit{u}, code) {
+				return false
 			}
 			continue
 		}
 		items, _ := paper.ReadReply(reply)
+		kept := true
 		if good, _ := paper.CheckReply([]paper.TranslationUnit{b}, items); len(good) == 1 {
-			s.keepUnit(keep, j, u, good[u.ID])
+			kept = s.keepUnit(keep, j, u, good[u.ID])
 		} else if whole, ok := paper.WholeOf(b, items); ok {
-			s.keepUnit(keep, j, u, whole)
+			kept = s.keepUnit(keep, j, u, whole)
 		} else {
-			s.failUnits(keep, j, []paper.PendingUnit{u}, "misaligned")
+			kept = s.failUnits(keep, j, []paper.PendingUnit{u}, "misaligned")
+		}
+		if !kept {
+			return false
 		}
 	}
+	return true
 }
 
 // askTranslation sends the units as one request, up to batchAttempts times
@@ -447,16 +469,30 @@ func (s *Server) askTranslation(ctx context.Context, j paper.TranslationJob, tur
 	}
 }
 
-func (s *Server) keepUnit(ctx context.Context, j paper.TranslationJob, u paper.PendingUnit, t paper.TranslatedUnit) {
+// keepUnit and failUnits keep what came of units; when that cannot be
+// kept, the translation is paused, to be continued, and they tell false.
+func (s *Server) keepUnit(ctx context.Context, j paper.TranslationJob, u paper.PendingUnit, t paper.TranslatedUnit) bool {
 	if err := s.papers.KeepUnit(ctx, j.ID, u, t); err != nil {
 		slog.Error("translation unit not kept", "translation", j.ID, "unit", u.ID, "err", err)
+		s.pauseBroken(ctx, j)
+		return false
 	}
+	return true
 }
 
-func (s *Server) failUnits(ctx context.Context, j paper.TranslationJob, units []paper.PendingUnit, why string) {
+func (s *Server) failUnits(ctx context.Context, j paper.TranslationJob, units []paper.PendingUnit, why string) bool {
 	for _, u := range units {
 		if err := s.papers.FailUnit(ctx, j.ID, u, why); err != nil {
 			slog.Error("translation unit failure not kept", "translation", j.ID, "unit", u.ID, "err", err)
+			s.pauseBroken(ctx, j)
+			return false
 		}
+	}
+	return true
+}
+
+func (s *Server) pauseBroken(ctx context.Context, j paper.TranslationJob) {
+	if err := s.papers.PauseTranslation(ctx, j.ID, "model"); err != nil {
+		slog.Error("translation not paused", "translation", j.ID, "err", err)
 	}
 }

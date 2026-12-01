@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { NotebookPen, Pencil, Sparkles, Telescope, Trash2, Underline } from 'lucide-react';
+import { Languages, NotebookPen, Pencil, Sparkles, Telescope, Trash2, Underline } from 'lucide-react';
 import { toast } from 'sonner';
 import { AnalysisPopover, type Anchor } from '@/components/analysis-popover';
 import { api, ApiError } from '@/lib/api';
@@ -78,10 +78,13 @@ type Editing =
 // #252, #253). On a paper's translation (#257), mapSelection turns a
 // selection in the translated text into the original's quote it stands
 // for (null when it is not in the translation), and onAnnotations hears
-// the annotations, to show them on the translation too.
-export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, barSlot, onPending, mapSelection, onAnnotations }: {
+// the annotations and explorations, to show them on the translation too. lookup, on a
+// paper (#258), offers 翻译 beside 分析 for a selection of the original
+// text and is the card it opens; the card's 分析 analyses the selection.
+export interface LookupArgs { quote: Quote; range: Range; analyze: () => void; close: () => void }
+export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, barSlot, onPending, mapSelection, onAnnotations, lookup }: {
   courseId?: number; lessonId?: number; paperId?: number; root: HTMLElement | null; rail: HTMLElement | null; barSlot?: HTMLElement | null; onPending?: (n: number) => void;
-  mapSelection?: (range: Range) => Quote | null; onAnnotations?: (anns: Annotation[]) => void;
+  mapSelection?: (range: Range) => Quote | null; onAnnotations?: (anns: Annotation[], exps: Exploration[]) => void; lookup?: (sel: LookupArgs) => ReactNode;
 }) {
   const place: Place = paperId ? { paperId } : { courseId, lessonId };
   const annotationsPath = placePath(place) + '/annotations';
@@ -108,6 +111,8 @@ export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, bar
   const [openExp, setOpenExp] = useState<number | null>(null);
   const cardBusy = useRef(false);
   const [pick, setPick] = useState<{ spot: Spot; quote: Quote; range: Range; overlaps: boolean } | null>(null);
+  // the selection 翻译 was asked of (#258)
+  const [looking, setLooking] = useState<{ spot: Spot; quote: Quote; range: Range } | null>(null);
   const [open, setOpen] = useState<{ spot: Spot; ids: number[] } | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
   // the annotation whose note card is picked, or whose text was clicked
@@ -179,7 +184,7 @@ export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, bar
     document.querySelector(`.exp-card[data-exploration="${activeExp}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }, [reveal]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => { onAnnotations?.(anns); }, [anns]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { onAnnotations?.(anns, exps); }, [anns, exps]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // paint
   useEffect(() => {
@@ -239,6 +244,7 @@ export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, bar
     if (!quote) { setPick(null); return; }
     setOpen(null);
     setEditing(null);
+    setLooking(null);
     sheetDispatch({ type: 'tapText' });
     setPick({ spot: spotOf(range.getBoundingClientRect()), quote, range: range.cloneRange(), overlaps: !!overlapping(map.rangeOf(range), expsRef.current) });
   }, !!map && !!root);
@@ -391,7 +397,16 @@ export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, bar
         <span className="ann-acts">
           <button type="button" className="ann-btn" onClick={() => { setEditing({ spot: pick.spot, quote: pick.quote, ranges: [pick.range], look: { style: 'highlight', color: 'yellow' }, draft: '' }); setPick(null); }}><NotebookPen />写笔记</button>
           <AnalyzeButton unavailable={unavailable || (pick.overlaps ? OVERLAP_TEXT : '')} onAnalyze={() => analyze(pick.quote, [pick.range])} />
+          {lookup && pick.quote.translated === undefined ? (
+            <button type="button" className="ann-btn" onClick={() => { setLooking({ spot: pick.spot, quote: pick.quote, range: pick.range }); setPick(null); }}><Languages />翻译</button>
+          ) : null}
         </span>
+      </Floating>
+    );
+  } else if (looking && lookup) {
+    floating = (
+      <Floating spot={looking.spot} ref={bar} label="翻译" stacked>
+        {lookup({ quote: looking.quote, range: looking.range, close: () => setLooking(null), analyze: () => { const l = looking; setLooking(null); analyze(l.quote, [l.range]); } })}
       </Floating>
     );
   } else if (open) {
