@@ -5,6 +5,7 @@ import { ExplorationDialogue } from '@/components/exploration-dialogue';
 import { LazyMarkdown } from '@/components/lazy-markdown';
 import { useContainScroll, useScrollLock } from '@/lib/contain-scroll';
 import type { ExplorationDetail } from '@/lib/explorations';
+import { SECTION_EVENT } from '@/lib/papers';
 import { cn, reducedMotion } from '@/lib/utils';
 
 const MS = 320;
@@ -67,6 +68,13 @@ export function ExplorationZoom({ detail, onClose, onDetail }: {
     };
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
+  });
+
+  // a link to a section of the paper under it closes it (#253)
+  useEffect(() => {
+    const go = () => close();
+    addEventListener(SECTION_EVENT, go);
+    return () => removeEventListener(SECTION_EVENT, go);
   });
 
   return createPortal(

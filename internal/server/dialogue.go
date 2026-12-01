@@ -7,12 +7,15 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 
+	"github.com/Bank5y/keine/internal/anchor"
 	"github.com/Bank5y/keine/internal/assistant"
 	"github.com/Bank5y/keine/internal/auth"
 	"github.com/Bank5y/keine/internal/course"
 	"github.com/Bank5y/keine/internal/credits"
 	"github.com/Bank5y/keine/internal/lessonctx"
+	"github.com/Bank5y/keine/internal/paper"
 )
 
 // errCreditsOut cancels a run that spent what its reader had left today.
@@ -147,7 +150,7 @@ func (s *Server) retryTurn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// a node's first turn tried again is the turn it forks with still
-	var links *courseLinks
+	var links *answerLinks
 	if target.Turn.ParentID == nil {
 		links = s.linksFor(user, d)
 	}
@@ -186,7 +189,7 @@ type keep func(ctx context.Context, reply string, meta turnMeta) (any, error)
 // and carries it too. A run that spends the reader's last credits is
 // cancelled and kept as interrupted. With links (the turn a node forks
 // with), the answer is linked to the course after it is written (ADR 0011).
-func (s *Server) converse(w http.ResponseWriter, r *http.Request, d course.ExplorationDetail, after int64, q assistant.Asked, links *courseLinks, save keep, check func() error) bool {
+func (s *Server) converse(w http.ResponseWriter, r *http.Request, d course.ExplorationDetail, after int64, q assistant.Asked, links *answerLinks, save keep, check func() error) bool {
 	ctx := r.Context()
 	user := currentUser(r)
 	if check != nil && !writeDialogueError(w, r, check()) {
@@ -218,20 +221,28 @@ func (s *Server) converse(w http.ResponseWriter, r *http.Request, d course.Explo
 		writeCreditsError(w, r, &credits.InsufficientError{Remaining: *account.Remaining})
 		return false
 	}
-	// the run reads the course, or the paper, it is on
+	// the run reads the course, or the paper, it is on, and links its
+	// answer there
 	var tools []assistant.Tool
-	var c course.Detail
+	var linker assistant.Linker
 	if d.PaperID != 0 {
-		shelf, err := s.paperShelf(ctx, user, d.PaperID)
+		_, _, reading, err := s.paperReading(ctx, user, d.PaperID)
 		if !writePaperError(w, r, err) {
 			return false
 		}
-		tools = assistant.PaperTools(shelf)
+		tools = assistant.PaperTools(reading.Shelf(s.citedAbstract))
+		if links != nil {
+			linker = links.onPaper(reading)
+		}
 	} else {
-		if c, err = s.courses.Get(ctx, user, d.CourseID); !writeAnnotationError(w, r, err) {
+		c, err := s.courses.Get(ctx, user, d.CourseID)
+		if !writeAnnotationError(w, r, err) {
 			return false
 		}
 		tools = assistant.CourseTools(lessonctx.NewLibrary(s.courses, user, c))
+		if links != nil {
+			linker = links.onCourse(ctx, c)
+		}
 	}
 	sse, leave, ok := s.streamRun(w, r, user.ID)
 	if !ok {
@@ -255,10 +266,6 @@ func (s *Server) converse(w http.ResponseWriter, r *http.Request, d course.Explo
 			}
 		},
 	}
-	var linker assistant.Linker
-	if links != nil {
-		linker = links.linker(ctx, c)
-	}
 	out, meta, err := assistant.Followup(runCtx, run, msgs, assistant.Sink{
 		Delta:    func(d assistant.Delta) error { return sse.send("delta", d) },
 		Activity: func(a assistant.Activity) error { return sse.send("activity", a) },
@@ -269,7 +276,7 @@ func (s *Server) converse(w http.ResponseWriter, r *http.Request, d course.Explo
 	tm := newTurnMeta(turn, assistant.FollowupPromptOf(d.PaperID != 0), meta)
 	tm.NodeNote = q.Note
 	if links != nil {
-		tm.CourseLinks = links.chosen(out.Links)
+		tm.CourseLinks, tm.PaperLinks = links.chosen(out.Links)
 	}
 	code := ""
 	switch {
@@ -310,26 +317,25 @@ func (s *Server) converse(w http.ResponseWriter, r *http.Request, d course.Explo
 	return true
 }
 
-// courseLinks links the answer of the turn a node forks with to the
-// course (ADR 0011), by the index of the version the reader reads.
-type courseLinks struct {
+// answerLinks links the answer of the turn a node forks with (ADR 0011):
+// on a lesson to the course's other lessons, by the index of the version
+// the reader reads; on a paper to its other sections (#253).
+type answerLinks struct {
 	s      *Server
 	viewer auth.User
 	d      course.ExplorationDetail
 	found  *lessonctx.Links
+	paper  *paper.SectionLinks
 }
 
-func (s *Server) linksFor(viewer auth.User, d course.ExplorationDetail) *courseLinks {
-	if d.PaperID != 0 {
-		return nil // an answer on a paper is not linked yet
-	}
-	return &courseLinks{s: s, viewer: viewer, d: d}
+func (s *Server) linksFor(viewer auth.User, d course.ExplorationDetail) *answerLinks {
+	return &answerLinks{s: s, viewer: viewer, d: d}
 }
 
-// linker recalls, for an answer, sections of the course's other lessons,
+// onCourse recalls, for an answer, sections of the course's other lessons,
 // by the concept index of the version the reader reads and its passages
 // (ADR 0015).
-func (l *courseLinks) linker(ctx context.Context, c course.Detail) assistant.Linker {
+func (l *answerLinks) onCourse(ctx context.Context, c course.Detail) assistant.Linker {
 	rc, err := l.s.recallOf(ctx, l.d.CourseID, c.FilesDir)
 	if err != nil {
 		slog.Error("course recall not read", "course", l.d.CourseID, "err", err)
@@ -339,12 +345,28 @@ func (l *courseLinks) linker(ctx context.Context, c course.Detail) assistant.Lin
 	return l.found.Find
 }
 
-// chosen is the course links the model picked of the sections offered.
-func (l *courseLinks) chosen(picked []assistant.CourseLink) []course.CourseLink {
-	if l.found == nil {
-		return nil
+// onPaper recalls, for an answer, the paper's sections outside the
+// selection's, by their passages.
+func (l *answerLinks) onPaper(reading paper.TextReading) assistant.Linker {
+	l.paper = reading.Links(reading.SectionOf(anchor.Quote{Exact: l.d.Quote}))
+	return l.paper.Find
+}
+
+// chosen is the links the model picked of the sections offered: of the
+// course, or of the paper.
+func (l *answerLinks) chosen(picked []assistant.CourseLink) ([]course.CourseLink, []course.PaperLink) {
+	switch {
+	case l.found != nil:
+		return l.found.Chosen(picked), nil
+	case l.paper != nil:
+		var out []course.PaperLink
+		for _, p := range picked {
+			s := l.paper.Offered[p.Candidate]
+			out = append(out, course.PaperLink{Label: s.Title, Note: p.Note, Section: course.EntrySection{ID: s.ID, Title: s.Title}})
+		}
+		return nil, out
 	}
-	return l.found.Chosen(picked)
+	return nil, nil
 }
 
 // followupMessages assembles a question's context (ADR 0011): the
@@ -401,8 +423,19 @@ func treeSources(d course.ExplorationDetail) []assistant.WebSource {
 	return out
 }
 
-// withLinks is a kept turn's reply as the reader saw it (ADR 0011).
-func withLinks(t course.Turn) string { return lessonctx.WithLinks(t.Reply, t.CourseLinks) }
+// withLinks is a kept turn's reply as the reader saw it (ADR 0011): the
+// answer, then the sections of the course, or of the paper, it linked.
+func withLinks(t course.Turn) string {
+	if len(t.PaperLinks) == 0 {
+		return lessonctx.WithLinks(t.Reply, t.CourseLinks)
+	}
+	var b strings.Builder
+	b.WriteString(t.Reply + "\n\n本文里的相关内容：")
+	for _, l := range t.PaperLinks {
+		b.WriteString("\n- 节「" + l.Section.Title + "」：" + l.Note)
+	}
+	return b.String()
+}
 
 // firstQuestion is the question an exploration's analysis stands for.
 func firstQuestion(d course.ExplorationDetail) string {

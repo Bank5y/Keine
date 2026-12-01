@@ -77,6 +77,9 @@ type Turn struct {
 	// CourseLinks are what the turn a node forks with linked of the course
 	// (ADR 0011), kept in its metadata
 	CourseLinks []CourseLink `json:"courseLinks"`
+	// PaperLinks are what the turn a node forks with linked of the
+	// paper's other sections, on a paper (#253), kept in its metadata
+	PaperLinks []PaperLink `json:"paperLinks"`
 	// NodeKind is the kind of the turn's node, so a chain of turns tells
 	// which turn forked which kind of node
 	NodeKind NodeKind `json:"-"`
@@ -161,6 +164,14 @@ type CourseLink struct {
 	Section *EntrySection `json:"section"`
 }
 
+// PaperLink is another section of the paper a turn's answer linked: its
+// label (the section's title), how it relates, and the section.
+type PaperLink struct {
+	Label   string       `json:"label"`
+	Note    string       `json:"note"`
+	Section EntrySection `json:"section"`
+}
+
 // UnmarshalJSON reads a link kept before links were to sections, whose
 // label was its concept.
 func (l *CourseLink) UnmarshalJSON(b []byte) error {
@@ -180,10 +191,11 @@ func (l *CourseLink) UnmarshalJSON(b []byte) error {
 }
 
 // readMeta reads a turn's stored metadata: what the reader sees of it, its
-// course links, and its node note.
+// course or paper links, and its node note.
 func (t *Turn) readMeta(raw []byte) error {
 	var links struct {
 		CourseLinks []CourseLink `json:"courseLinks"`
+		PaperLinks  []PaperLink  `json:"paperLinks"`
 		NodeNote    string       `json:"nodeNote"`
 	}
 	if err := json.Unmarshal(raw, &t.Meta); err != nil {
@@ -195,9 +207,12 @@ func (t *Turn) readMeta(raw []byte) error {
 	if t.Meta.Sources == nil {
 		t.Meta.Sources = []json.RawMessage{}
 	}
-	t.CourseLinks, t.NodeNote = links.CourseLinks, links.NodeNote
+	t.CourseLinks, t.PaperLinks, t.NodeNote = links.CourseLinks, links.PaperLinks, links.NodeNote
 	if t.CourseLinks == nil {
 		t.CourseLinks = []CourseLink{}
+	}
+	if t.PaperLinks == nil {
+		t.PaperLinks = []PaperLink{}
 	}
 	return nil
 }

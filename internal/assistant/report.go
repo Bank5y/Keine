@@ -16,6 +16,19 @@ var reportSystem string
 // the whole dialogue tree, not a passage.
 var ReportPrompt = newPrompt("report-1", reportSystem, DefaultStyle)
 
+// PaperReportPrompt is the prompt of a report on an exploration of a
+// paper (#253).
+var PaperReportPrompt = newPrompt("paper-report-1", strings.Replace(reportSystem, "读者在读一门课程时", "读者在读一篇论文时", 1), DefaultStyle)
+
+// ReportPromptOf is the report prompt of an exploration on a lesson, or on
+// a paper.
+func ReportPromptOf(paper bool) Prompt {
+	if paper {
+		return PaperReportPrompt
+	}
+	return ReportPrompt
+}
+
 // The parts of a report besides the title.
 const (
 	PartSummary Part = "summary"
@@ -106,6 +119,8 @@ type ReportContext struct {
 	// FirstReply is the analysis's reply as kept, in its tags
 	FirstReply string
 	Nodes      []ReportNode
+	// Paper: the exploration is on a paper
+	Paper bool
 }
 
 var nodeKindNames = map[string]string{"main": "主节点", "child": "子节点", "branch": "分支节点", "divergent": "发散节点"}
@@ -131,7 +146,7 @@ func (c ReportContext) Messages() []Message {
 	}
 	b.WriteString("\n请根据以上整棵探索对话写这份探索报告。")
 	return []Message{
-		{Role: RoleSystem, Content: ReportPrompt.System},
+		{Role: RoleSystem, Content: ReportPromptOf(c.Paper).System},
 		{Role: RoleUser, Content: background(c.Snapshot)},
 		{Role: RoleUser, Content: b.String()},
 	}

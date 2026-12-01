@@ -75,6 +75,8 @@ export interface Turn {
   createdAt: string;
   // what the turn a node forks with linked of the course (ADR 0011)
   courseLinks?: CourseLink[];
+  // on a paper, what it linked of the paper's other sections (#253)
+  paperLinks?: PaperLink[];
 }
 
 // CourseLink is a section of another lesson a turn's answer linked: its
@@ -85,6 +87,14 @@ export interface CourseLink {
   note: string;
   lesson: { id: number; key: string; title: string };
   section: { id: string; title: string } | null;
+}
+
+// PaperLink is another section of the paper a turn's answer linked: its
+// label (the section's title), how it relates, and the section.
+export interface PaperLink {
+  label: string;
+  note: string;
+  section: { id: string; title: string };
 }
 
 export interface DialogueNode {

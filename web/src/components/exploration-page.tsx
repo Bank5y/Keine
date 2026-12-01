@@ -4,7 +4,7 @@ import { toast } from 'sonner';
 import { documentParts } from '@/components/analysis-popover';
 import { CitedMarkdown } from '@/components/cited-markdown';
 import { Confirm } from '@/components/confirm';
-import { Asking, CourseLinks, CreditLine, deleteText, Dot, ForkHead, KindMenu, nameOf, OpeningHead, Refusal, Tag, TakeSelection, useFollow, useRuns, withTurn } from '@/components/exploration-dialogue';
+import { AnswerLinks, Asking, CreditLine, deleteText, Dot, ForkHead, KindMenu, nameOf, OpeningHead, Refusal, Tag, TakeSelection, useFollow, useRuns, withTurn } from '@/components/exploration-dialogue';
 import { QuotedWords, type TurnNo } from '@/components/quote-field';
 import { ReportView } from '@/components/exploration-report';
 import { LazyMarkdown } from '@/components/lazy-markdown';
@@ -326,20 +326,20 @@ function Dialogue({ d, tree, send, onDetail, onDeleted }: {
         {opening ? (
           <>
             <div className="dlg-forkhead"><OpeningHead d={d} opening={opening} /></div>
-            {mine ? <Asking question={mine.question} run={mine.run} kind={opening.kind} asked={<AskedBubble question={mine.question} turnNo={quoteTurn} />} /> : null}
+            {mine ? <Asking paper={!!d.paperId} question={mine.question} run={mine.run} kind={opening.kind} asked={<AskedBubble question={mine.question} turnNo={quoteTurn} />} /> : null}
           </>
         ) : (
           <>
             {node.kind === 'main' ? <blockquote className="exp-page-quote">{d.quote}</blockquote> : <ForkHead d={d} node={node} />}
             {hint ? <p className="dlg-carried">{hint}</p> : null}
             {node.turns.map((t, i) => (
-              mine?.retry === t.id ? <Asking key={t.id} question={mine.question} run={mine.run} kind={node.kind} asked={<AskedBubble question={mine.question} turnNo={quoteTurn} />} /> : (
+              mine?.retry === t.id ? <Asking paper={!!d.paperId} key={t.id} question={mine.question} run={mine.run} kind={node.kind} asked={<AskedBubble question={mine.question} turnNo={quoteTurn} />} /> : (
                 <TurnView key={t.id} d={d} turn={t} first={node.kind === 'main' && i === 0} last={i === node.turns.length - 1}
                   busy={!!pending} full={full} forking={forkAt === t.id} selected={carry.selection?.turn === t.id} turnNo={quoteTurn}
                   onRetry={retry} onOpen={open} onFork={() => { carryDo({ type: 'fork', turn: t.id }); setMenu(true); }} />
               )
             ))}
-            {mine && mine.retry == null ? <Asking question={mine.question} run={mine.run} kind={node.kind} asked={<AskedBubble question={mine.question} turnNo={quoteTurn} />} /> : null}
+            {mine && mine.retry == null ? <Asking paper={!!d.paperId} question={mine.question} run={mine.run} kind={node.kind} asked={<AskedBubble question={mine.question} turnNo={quoteTurn} />} /> : null}
             {stopped?.message ? <Refusal refused={stopped} /> : null}
           </>
         )}
@@ -499,7 +499,7 @@ function TurnView({ d, turn: t, first, last, busy, full, forking, selected, turn
           <CitedMarkdown text={t.reply} table={table} components={documentParts} />
         </div>
       ) : null}
-      {first ? null : <CourseLinks courseId={d.courseId} links={t.courseLinks} />}
+      {first ? null : <AnswerLinks d={d} turn={t} />}
       {stop ? (
         <div className={cn('dlg-stop', t.meta.interrupted === 'failed' && 'failed')} role="status">
           <div><b>{stop.title}</b><span>{stop.body}</span></div>

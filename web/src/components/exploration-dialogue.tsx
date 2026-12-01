@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject, type ReactNode, type RefObject } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type MutableRefObject, type ReactNode, type RefObject } from 'react';
 import { BookOpen, ChevronLeft, Copy, FileText, GitBranch, Menu, Plus, RotateCcw, Square, Telescope, TextQuote, Trash2, X, ArrowUp } from 'lucide-react';
 import { toast } from 'sonner';
 import { Credit, documentParts, Lookups, Notice, Ticker } from '@/components/analysis-popover';
@@ -11,10 +11,11 @@ import { SelectionBar } from '@/components/selection-bar';
 import { ApiError } from '@/lib/api';
 import { citationTable, type Cited } from '@/lib/citations';
 import {
-  askTurn, atEnd, carried, courseLinkItems, forksAt, FULL_TEXT, INTERRUPTED, KINDS, mapLayout, MAX_NODES, nextQuestion, noCarry, openNode, pathTo, prune, restack, retryTurn,
+  askTurn, atEnd, carried, courseLinkItems, paperLinkItems, forksAt, FULL_TEXT, INTERRUPTED, KINDS, mapLayout, MAX_NODES, nextQuestion, noCarry, openNode, pathTo, prune, restack, retryTurn,
   OPENING, openingName, REPORT, rekey, seenBy, settle, spine, stepCarry, stepRun, turnAt, turnNoIn, withoutNode, NEW_KINDS, type Carry, type CarryEvent, type Ended, type Layer, type NewKind, type Next, type Opening, type Run,
 } from '@/lib/dialogue';
 import { deleteNode, type DialogueNode, type ExplorationDetail, type NodeKind, type Question, type Turn } from '@/lib/explorations';
+import { goToSection } from '@/lib/papers';
 import { readQuestion } from '@/lib/quotes';
 import { Link } from '@/lib/router';
 import { useUser } from '@/lib/session';
@@ -299,7 +300,7 @@ function OpeningView({ d, opening, pending, follow }: { d: ExplorationDetail; op
       <div className="dlg-scroll" ref={scroller} onScroll={onScroll}>
         <div className="dlg-col">
           <div className="dlg-forkhead"><OpeningHead d={d} opening={opening} /></div>
-          {pending ? <Asking question={pending.question} run={pending.run} kind={opening.kind} turnNo={turnNoIn(d.nodes)} /> : null}
+          {pending ? <Asking paper={!!d.paperId} question={pending.question} run={pending.run} kind={opening.kind} turnNo={turnNoIn(d.nodes)} /> : null}
         </div>
       </div>
       <CreditLine />
@@ -381,13 +382,13 @@ function NodeView({ d, node, pending, refused, busy, atEndFirst, onOpen, onSend,
           {hint ? <p className="dlg-carried">{hint}</p> : null}
           {parent ? <ForkHead d={d} node={node} /> : null}
           {node.turns.map((t, i) => (
-            pending?.retry === t.id ? <Asking key={t.id} question={pending.question} run={pending.run} kind={node.kind} turnNo={turnNo} /> : (
+            pending?.retry === t.id ? <Asking paper={!!d.paperId} key={t.id} question={pending.question} run={pending.run} kind={node.kind} turnNo={turnNo} /> : (
               <TurnView key={t.id} d={d} node={node} turn={t} first={node.kind === 'main' && i === 0} last={i === node.turns.length - 1}
                 busy={busy} full={full} forking={forkAt === t.id} turnNo={turnNo} onOpen={onOpen} onRetry={onRetry}
                 onFork={() => { carryDo({ type: 'fork', turn: t.id }); setMenu(true); }} />
             )
           ))}
-          {pending && pending.retry == null ? <Asking question={pending.question} run={pending.run} kind={node.kind} turnNo={turnNo} /> : null}
+          {pending && pending.retry == null ? <Asking paper={!!d.paperId} question={pending.question} run={pending.run} kind={node.kind} turnNo={turnNo} /> : null}
           {refused?.message ? <Refusal refused={refused} /> : null}
         </div>
         <TakeSelection scroller={scroller} label="引用" icon={<TextQuote />} onTake={(t) => field.current?.insert({ text: t.text, turn: t.turn, start: t.start, end: t.end })} />
@@ -467,7 +468,7 @@ function TurnView({ d, node, turn: t, first, last, busy, full, forking, turnNo, 
               <CitedMarkdown text={t.reply} table={table} components={documentParts} />
             </div>
           ) : null}
-          <CourseLinks courseId={d.courseId} links={t.courseLinks} />
+          <AnswerLinks d={d} turn={t} />
           {stop ? (
             <div className={cn('dlg-stop', t.meta.interrupted === 'failed' && 'failed')} role="status">
               <div><b>{stop.title}</b><span>{stop.body}</span></div>
@@ -514,7 +515,8 @@ const NO_SOURCES = new Map<number, Cited>();
 // Asking is a turn being answered: the question, the lookups (a list
 // while nothing is written, one line after), and the reply as it streams.
 // asked, when given, shows the question in place of the usual bubble.
-export function Asking({ question, run, kind, asked, turnNo = () => null }: { question: Question; run: Run; kind: NodeKind; asked?: ReactNode; turnNo?: TurnNo }) {
+// On a paper (paper), the answer is linked to the paper's other sections.
+export function Asking({ question, run, kind, asked, paper, turnNo = () => null }: { question: Question; run: Run; kind: NodeKind; asked?: ReactNode; paper?: boolean; turnNo?: TurnNo }) {
   return (
     <div className="dlg-turn asking" aria-live="polite" aria-busy="true">
       {asked ?? <Asked question={question} kind={kind} turnNo={turnNo} />}
@@ -523,24 +525,33 @@ export function Asking({ question, run, kind, asked, turnNo = () => null }: { qu
       {!run.text && !run.thinking && !run.activities.length ? <p className="analysis-wait">正在回答…</p> : null}
       {/* its sources are known once it is kept: until then a citation shows nothing */}
       {run.text ? <div className={cn('dlg-reply analysis-explanation', !run.linking && 'caret')}><CitedMarkdown text={run.text} table={NO_SOURCES} /></div> : null}
-      {run.linking ? <p className="analysis-wait thinking dlg-linking"><span className="analysis-dot" aria-hidden />正在关联课程内容…</p> : null}
+      {run.linking ? <p className="analysis-wait thinking dlg-linking"><span className="analysis-dot" aria-hidden />{paper ? '正在关联本文其他节…' : '正在关联课程内容…'}</p> : null}
     </div>
   );
 }
 
-// CourseLinks is the end of a reply that links it to the course (ADR
-// 0011): a line for each lesson and section, with how it relates; nothing
-// when the turn linked none.
-export function CourseLinks({ courseId, links }: { courseId: number; links: Turn['courseLinks'] }) {
-  const items = courseLinkItems(courseId, links);
+// AnswerLinks is the end of a reply that links it (ADR 0011): to the
+// course, or on a paper to its other sections (#253); a line for each
+// place, with how it relates; nothing when the turn linked none.
+export function AnswerLinks({ d, turn: t }: { d: ExplorationDetail; turn: Turn }) {
+  const paper = !!d.paperId;
+  const items = paper ? paperLinkItems(d.paperId!, t.paperLinks) : courseLinkItems(d.courseId, t.courseLinks);
   if (!items.length) return null;
+  const title = paper ? '本文里的相关内容' : '课程里的相关内容';
+  // on the paper's own reader, a link goes to its section without leaving
+  const here = paper && location.pathname === `/papers/${d.paperId}/read`;
+  const go = (e: MouseEvent<HTMLAnchorElement>, href: string) => {
+    if (!here) return;
+    e.preventDefault();
+    goToSection(decodeURIComponent(href.slice(href.indexOf('#') + 1)));
+  };
   return (
-    <aside className="dlg-links" aria-label="课程里的相关内容">
-      <div className="dlg-links-title"><BookOpen aria-hidden />课程里的相关内容</div>
+    <aside className="dlg-links" aria-label={title}>
+      <div className="dlg-links-title"><BookOpen aria-hidden />{title}</div>
       <ul>
         {items.map((l) => (
           <li key={l.href}>
-            <Link href={l.href} className="dlg-links-place">{l.place}</Link>
+            <Link href={l.href} className="dlg-links-place" onClick={(e) => go(e, l.href)}>{l.place}</Link>
             {l.note ? <span>{l.note}</span> : null}
           </li>
         ))}

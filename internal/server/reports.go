@@ -85,7 +85,7 @@ func (s *Server) generateReport(w http.ResponseWriter, r *http.Request) {
 	}
 	kept, err := s.courses.AddReport(context.WithoutCancel(ctx), user, id, course.NewReport{
 		Title: rep.Title, Summary: rep.Summary, Body: rep.Body, Points: rep.Points,
-		References: refs, TurnIDs: taken, Meta: newTurnMeta(turn, assistant.ReportPrompt, meta),
+		References: refs, TurnIDs: taken, Meta: newTurnMeta(turn, assistant.ReportPromptOf(d.PaperID != 0), meta),
 	})
 	if err != nil {
 		slog.Error("report not kept", "user", user.ID, "err", err)
@@ -108,7 +108,7 @@ func (s *Server) reportMessages(ctx context.Context, viewer auth.User, d course.
 	if err := json.Unmarshal(raw, &snap); err != nil {
 		return nil, nil, nil, err
 	}
-	rc := assistant.ReportContext{Title: d.Title, FirstQuestion: firstQuestion(d)}
+	rc := assistant.ReportContext{Title: d.Title, FirstQuestion: firstQuestion(d), Paper: d.PaperID != 0}
 	for _, m := range snap.Messages {
 		rc.Snapshot = append(rc.Snapshot, assistant.Message{Role: m.Role, Content: m.Content})
 	}

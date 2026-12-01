@@ -9,7 +9,7 @@ import { Skeleton } from '@/components/skeleton';
 import { Button } from '@/components/ui/button';
 import { api, ApiError } from '@/lib/api';
 import { activeSection, entryLabel, flatOutline, previewKind, type OutlineEntry, type PreviewKind } from '@/lib/paper-reading';
-import { arxivURL, fetchingText, textSource, type PaperDetail, type TextStatus } from '@/lib/papers';
+import { arxivURL, fetchingText, SECTION_DELAY, SECTION_EVENT, textSource, type PaperDetail, type TextStatus } from '@/lib/papers';
 import { Link } from '@/lib/router';
 import { useLessonBar } from '@/lib/use-lesson-bar';
 import { useNarrow } from '@/lib/use-narrow';
@@ -91,6 +91,13 @@ export function PaperReadView({ id }: { id: number }) {
     const el = document.getElementById(sid);
     if (el) scrollTo({ top: el.getBoundingClientRect().top + scrollY - LINE + 24, behavior: 'smooth' });
   };
+  // an answer's link to a section of this paper, once the dialogue over it has closed
+  useEffect(() => {
+    let timer = 0;
+    const go = (e: Event) => { timer = window.setTimeout(() => jump((e as CustomEvent<string>).detail), SECTION_DELAY); };
+    addEventListener(SECTION_EVENT, go);
+    return () => { removeEventListener(SECTION_EVENT, go); clearTimeout(timer); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const html = useMemo(() => ({ __html: text?.html ?? '' }), [text]);
   const outlineNav = <OutlineNav entries={text?.outline ?? []} active={active} onPick={jump} />;
 

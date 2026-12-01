@@ -31,15 +31,6 @@ func (s *Server) paperReading(ctx context.Context, viewer auth.User, paperID int
 	return d, t, paper.NewReading(t.HTML, t.Outline), nil
 }
 
-// paperShelf is the paper as the paper tools read it for viewer.
-func (s *Server) paperShelf(ctx context.Context, viewer auth.User, paperID int64) (assistant.Shelf, error) {
-	_, _, reading, err := s.paperReading(ctx, viewer, paperID)
-	if err != nil {
-		return nil, err
-	}
-	return reading.Shelf(s.citedAbstract), nil
-}
-
 // citedAbstract is the abstract of a cited arXiv paper: from the library,
 // or else from arXiv; "" when it cannot be had.
 func (s *Server) citedAbstract(ctx context.Context, arxivID string) string {

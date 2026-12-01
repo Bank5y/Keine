@@ -4,15 +4,12 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"math"
-	"slices"
 	"strings"
-	"unicode"
 
 	"github.com/Bank5y/keine/internal/anchor"
+	"github.com/Bank5y/keine/internal/bm25"
 	"github.com/Bank5y/keine/internal/storage"
 	"github.com/jackc/pgx/v5"
-	"golang.org/x/text/unicode/norm"
 )
 
 // A passage is a window of passageWindow characters of a section's text;
@@ -20,12 +17,6 @@ import (
 const (
 	passageWindow = 700
 	passageStep   = 600
-)
-
-// BM25's parameters (#223).
-const (
-	bm25K1 = 1.5
-	bm25B  = 0.75
 )
 
 // HitPassage: the answer shares words with a passage of the section (BM25).
@@ -38,8 +29,6 @@ type SectionPassage struct {
 	Section  *EntrySection
 	Body     string
 	position int
-	terms    map[string]int
-	length   int
 	// vector is its embedding of the current generation, if any (#227)
 	vector []float32
 }
@@ -47,30 +36,16 @@ type SectionPassage struct {
 // Passages are a course version's passages, in course order, ready to be
 // ranked against a text.
 type Passages struct {
-	list   []SectionPassage
-	df     map[string]int
-	avgLen float64
+	list  []SectionPassage
+	index bm25.Index
 }
 
 func newPassages(list []SectionPassage) Passages {
-	p := Passages{list: list, df: map[string]int{}}
-	total := 0
-	for i := range p.list {
-		terms := map[string]int{}
-		words := passageTerms(p.list[i].Body)
-		for _, w := range words {
-			terms[w]++
-		}
-		for w := range terms {
-			p.df[w]++
-		}
-		p.list[i].terms, p.list[i].length = terms, len(words)
-		total += len(words)
+	bodies := make([]string, len(list))
+	for i, p := range list {
+		bodies[i] = p.Body
 	}
-	if len(p.list) > 0 {
-		p.avgLen = float64(total) / float64(len(p.list))
-	}
-	return p
+	return Passages{list: list, index: bm25.New(bodies)}
 }
 
 // Len is how many passages there are.
@@ -80,86 +55,14 @@ func (p Passages) Len() int { return len(p.list) }
 // text with BM25 (each of the text's terms counted once), best first;
 // passages that share no term with it are left out.
 func (p Passages) rank(text, exceptLesson string) []PathHit {
-	query := map[string]bool{}
-	for _, w := range passageTerms(text) {
-		query[w] = true
-	}
-	n := float64(len(p.list))
-	type scored struct {
-		at    int
-		score float64
-	}
-	var found []scored
-	for i, ps := range p.list {
-		if ps.Lesson.Key == exceptLesson {
-			continue
+	hits := []PathHit{}
+	for _, h := range p.index.Rank(text) {
+		ps := p.list[h.Doc]
+		if ps.Lesson.Key != exceptLesson {
+			hits = append(hits, PathHit{Lesson: ps.Lesson, Section: ps.Section, Score: h.Score})
 		}
-		score := 0.0
-		for w := range query {
-			tf := float64(ps.terms[w])
-			if tf == 0 {
-				continue
-			}
-			df := float64(p.df[w])
-			idf := math.Log(1 + (n-df+0.5)/(df+0.5))
-			score += idf * tf * (bm25K1 + 1) / (tf + bm25K1*(1-bm25B+bm25B*float64(ps.length)/p.avgLen))
-		}
-		if score > 0 {
-			found = append(found, scored{i, score})
-		}
-	}
-	slices.SortStableFunc(found, func(a, b scored) int {
-		switch {
-		case a.score > b.score:
-			return -1
-		case a.score < b.score:
-			return 1
-		}
-		return 0
-	})
-	hits := make([]PathHit, 0, len(found))
-	for _, f := range found {
-		ps := p.list[f.at]
-		hits = append(hits, PathHit{Lesson: ps.Lesson, Section: ps.Section, Score: f.score})
 	}
 	return hits
-}
-
-// passageTerms are the words BM25 counts in s, normalized (NFKC, lower
-// case): runs of Chinese, Japanese or Korean characters as overlapping
-// pairs of characters (a lone character as itself), other letters and
-// digits as words.
-func passageTerms(s string) []string {
-	var out []string
-	var run []rune
-	cjk := false
-	flush := func() {
-		switch {
-		case len(run) == 0:
-		case !cjk:
-			out = append(out, string(run))
-		case len(run) == 1:
-			out = append(out, string(run))
-		default:
-			for i := 0; i+1 < len(run); i++ {
-				out = append(out, string(run[i:i+2]))
-			}
-		}
-		run = run[:0]
-	}
-	for _, r := range strings.ToLower(norm.NFKC.String(s)) {
-		isCJK := unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul)
-		word := isCJK || unicode.IsLetter(r) || unicode.IsDigit(r)
-		if !word || isCJK != cjk {
-			flush()
-		}
-		if word {
-			cjk = isCJK
-			run = append(run, r)
-		}
-	}
-	flush()
-	return out
 }
 
 // cutPassage is a passage of a lesson's text as cut, before it is stored.

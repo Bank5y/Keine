@@ -102,3 +102,51 @@ func TestAnalysisOfAPaperNeedsItsText(t *testing.T) {
 	_, r := postEvents(t, bob, fmt.Sprintf("/api/papers/%d/analysis", id), map[string]any{"quote": "large N"})
 	expectError(t, r, http.StatusNotFound, "no_paper_text")
 }
+
+func TestAForkAnswerOnAPaperIsLinkedToItsOtherSections(t *testing.T) {
+	t.Parallel()
+	const answer = "ReAct 在 ALFWorld 和 WebShop 这两个交互式决策任务上，比只做动作的 Act 基线成功率高得多。"
+	m := newScriptedModel(texts(goodAnswer), texts(answer), linkCall(link("s1", "这一节给出了两个决策任务上的结果。")), texts("接着讲。"))
+	a := aiApp(t, m)
+	bob := a.user("bob")
+	id := int(addPaper(t, bob, "2210.03629")["id"].(float64))
+	waitText(t, bob, float64(id), "ready")
+	events, _ := postEvents(t, bob, fmt.Sprintf("/api/papers/%d/analysis", id), paperQuote(t, bob, id))
+	pinned := bob.do("POST", fmt.Sprintf("/api/papers/%d/explorations", id), map[string]any{"analysisId": lastEvent(t, events).data["analysisId"]})
+	expectStatus(t, pinned, http.StatusCreated)
+	exp := int(pinned.json()["id"].(float64))
+
+	n := openNode(t, bob, exp, firstTurn(t, bob, exp), "child", "往深处讲讲")
+
+	linking := m.calls()[2]
+	asked := lastQuestion(t, contents(linking))
+	if !strings.Contains(asked, "此次作答提到了这篇论文其他节里的内容") || !strings.Contains(asked, "位置：本文 › 节「4 Decision Making Tasks」") {
+		t.Fatalf("the candidates' message: %.600s", asked)
+	}
+	if strings.Contains(asked, "2 ReAct: Synergizing Reasoning + Acting") || strings.Contains(asked, "讲「") {
+		t.Fatalf("the selection's own section, or a lesson, offered: %.600s", asked)
+	}
+	if names := toolNames(linking); len(names) != 1 || names[0] != "link_course" {
+		t.Fatalf("linking offers %v", names)
+	}
+	want := []map[string]any{{"label": "4 Decision Making Tasks", "note": "这一节给出了两个决策任务上的结果。",
+		"section": map[string]any{"id": "S4", "title": "4 Decision Making Tasks"}}}
+	for where, turn := range map[string]map[string]any{
+		"done":   turnsOf(n)[0],
+		"detail": turnsOf(nodeOf(t, detail(t, bob, exp), idOf(n)))[0],
+	} {
+		if got := fmt.Sprint(turn["paperLinks"]); got != fmt.Sprint(want) {
+			t.Fatalf("%s: links\nwant %v\ngot  %v", where, want, got)
+		}
+		if len(turn["courseLinks"].([]any)) != 0 {
+			t.Fatalf("%s: course links on a paper: %v", where, turn["courseLinks"])
+		}
+	}
+
+	// the next turn in the node reads the answer with what it linked
+	ask(t, bob, exp, idOf(turnsOf(n)[0]), "再讲讲")
+	msgs := contents(m.calls()[3])
+	if got := msgs[len(msgs)-2]; !strings.Contains(got, "本文里的相关内容：\n- 节「4 Decision Making Tasks」：这一节给出了两个决策任务上的结果。") {
+		t.Fatalf("history: %q", got)
+	}
+}
