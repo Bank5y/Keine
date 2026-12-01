@@ -150,7 +150,7 @@ export function PaperReadView({ id }: { id: number }) {
     return () => { removeEventListener(SECTION_EVENT, go); clearTimeout(timer); };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const html = useMemo(() => ({ __html: laid?.html ?? text?.html ?? '' }), [text, laid]);
-  const outlineNav = <OnPageToc title="节目录" items={outlineItems(text?.outline ?? [], titles)} active={active} onPick={jump} />;
+  const outlineNav = <OnPageToc title={p?.title ?? '论文'} items={outlineItems(text?.outline ?? [], titles)} active={active} onPick={jump} onTop={() => setDrawer(false)} />;
   // a failed unit's 重试, in the text
   const onText = (e: ReactMouseEvent) => {
     const b = (e.target as Element).closest<HTMLElement>('[data-retry]');
@@ -165,7 +165,7 @@ export function PaperReadView({ id }: { id: number }) {
         <header className={cn('lesson-bar', !barShown && 'away')} inert={!barShown}>
           <Link className="lesson-bar-btn" href={`/papers/${id}`} aria-label="返回论文"><ArrowLeft /></Link>
           <span className="lesson-bar-title">{p?.title ?? ''}</span>
-          <button type="button" className="lesson-bar-btn" aria-label="节目录" onClick={() => setDrawer(true)} disabled={!text}><List /></button>
+          <button type="button" className="lesson-bar-btn" aria-label="目录" onClick={() => setDrawer(true)} disabled={!text}><List /></button>
         </header>,
         document.body,
       ) : null}
@@ -174,7 +174,7 @@ export function PaperReadView({ id }: { id: number }) {
           {narrow ? null : <Link className="back" href={`/papers/${id}`}><ArrowLeft />论文</Link>}
           <ViewSwitch view={view} onChoose={choose} t={tr.view} onStart={tr.start} />
           <span className="paper-bar-gap" />
-          {!narrow && text ? <Button variant="ghost" size="sm" className="paper-outline-btn" onClick={() => setDrawer(true)}><List />节目录</Button> : null}
+          {!narrow && text ? <Button variant="ghost" size="sm" className="paper-outline-btn" onClick={() => setDrawer(true)}><List />目录</Button> : null}
           {p ? <ReadButton read={read} onToggle={() => markRead(!read)} /> : null}
         </div>
         {err ? <Empty glyph="阙" title={err} /> : null}
@@ -196,8 +196,8 @@ export function PaperReadView({ id }: { id: number }) {
         {!err && !status ? <ReaderSkeleton /> : null}
       </div>
       <aside className="docs-notes" ref={setRail} aria-label="笔记" />
-      <OnPageSide label="节目录">{text ? outlineNav : null}</OnPageSide>
-      <Drawer open={drawer} onOpenChange={setDrawer} side="right" title="节目录">{outlineNav}</Drawer>
+      <OnPageSide label="目录">{text ? outlineNav : null}</OnPageSide>
+      <Drawer open={drawer} onOpenChange={setDrawer} side="right" title="目录">{outlineNav}</Drawer>
       {preview.shown ? <PreviewBox {...preview.shown} onEnter={preview.keep} onLeave={preview.hide} /> : null}
       {peek.shown ? <PreviewBox kind="ref" {...peek.shown} onEnter={() => {}} onLeave={peek.hide} /> : null}
     </div>

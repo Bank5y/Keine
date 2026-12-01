@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
+import { floatBelow, growsBelow } from '@/lib/float-side';
 import { selectionTiming, type SelectionStep } from '@/lib/finished-selection';
 import { useKeyboardInset } from '@/lib/use-keyboard-inset';
 import { useMedia } from '@/lib/use-media';
@@ -67,22 +68,33 @@ export function useFinishedSelection(bar: RefObject<HTMLElement | null>, read: (
 // space above it, where a floating bar would go, and covers it.
 const DOCK_MEDIA = '(pointer: coarse)';
 
-// Floating sits above the spot, or below it when there is no room above; on
-// a touch screen it docks to the bottom of the screen instead, above the
-// keyboard while one is up and above the page's bottom bar, if any.
-export function Floating({ spot, ref, label, stacked, children }: { spot: Spot; ref: RefObject<HTMLDivElement | null>; label: string; stacked?: boolean; children: ReactNode }) {
+// Floating sits above the spot, or below it when there is no room above; one
+// that grows once open (grows: a 划词翻译's card) takes its side once, as the
+// spot is when it opens (growsBelow), and keeps it. On a touch screen it
+// docks to the bottom of the screen instead, above the keyboard while one is
+// up and above the page's bottom bar, if any.
+export function Floating({ spot, ref, label, stacked, grows, children }: {
+  spot: Spot; ref: RefObject<HTMLDivElement | null>; label: string; stacked?: boolean; grows?: boolean; children: ReactNode;
+}) {
   const docked = useMedia(DOCK_MEDIA);
   const keyboard = useKeyboardInset(docked);
   const [below, setBelow] = useState(false);
   const [shift, setShift] = useState(0);
+  // the side a growing card took, for the spot it took it at
+  const side = useRef<{ spot: Spot; below: boolean } | null>(null);
   useEffect(() => {
     const el = ref.current;
     if (!el || docked) return;
     const h = el.offsetHeight, w = el.offsetWidth;
-    setBelow(spot.top - scrollY - h - 10 < 64);
+    const room = { top: spot.top - scrollY, bottom: spot.bottom - scrollY, height: h, view: innerHeight };
+    if (!grows) setBelow(floatBelow(room));
+    else {
+      if (side.current?.spot !== spot) side.current = { spot, below: growsBelow(room) };
+      setBelow(side.current.below);
+    }
     const left = spot.x - scrollX - w / 2;
     setShift(left < 8 ? 8 - left : (left + w > innerWidth - 8 ? innerWidth - 8 - (left + w) : 0));
-  }, [spot, ref, children, docked]);
+  }, [spot, ref, children, docked, grows]);
   const style: CSSProperties = docked
     ? (keyboard ? { '--keyboard': `${keyboard}px` } as CSSProperties : {})
     : { left: spot.x + shift, top: below ? spot.bottom + 8 : spot.top - 8, transform: below ? 'translateX(-50%)' : 'translate(-50%, -100%)' };

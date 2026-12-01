@@ -6,18 +6,21 @@ import { cn } from '@/lib/utils';
 export interface TocItem { id: string; label: string; sub?: boolean }
 
 // OnPageToc is the text's own headings, the one in view marked: a lesson's
-// (本讲目录) and a paper's sections (节目录). heading is what tops it: the
-// toc's name, or a lesson's title in the phone's sheet.
-export function OnPageToc({ title, heading, items, active, onPick }: {
+// and a paper's sections (节目录). It is topped by the text's title (the lesson's or
+// the paper's), which takes the page back up to it; onTop is told then.
+export function OnPageToc({ title, items, active, onPick, onTop }: {
   title: string;
-  heading?: ReactNode;
   items: TocItem[];
   active: string;
   onPick: (id: string) => void;
+  onTop?: () => void;
 }) {
   return (
     <nav className="on-page" aria-label={title}>
-      {heading ?? <div className="on-page-title">{title}</div>}
+      <a href="#" className="on-page-title"
+        onClick={(e) => { e.preventDefault(); history.replaceState(null, '', location.pathname + location.search); scrollTo({ top: 0, behavior: 'smooth' }); onTop?.(); }}>
+        {title}
+      </a>
       {items.map((h) => (
         <a key={h.id} href={'#' + h.id} className={cn('op-item', h.sub && 'sub', h.id === active && 'active')}
           onClick={(e) => { e.preventDefault(); history.replaceState(null, '', '#' + h.id); onPick(h.id); }}>

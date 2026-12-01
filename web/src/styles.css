@@ -1330,7 +1330,7 @@ a.nb-quote:hover .nq-text { color: var(--ink-accent); }
 .drawer-head .tab-ink { bottom: -1.5px; }
 .drawer-close { display: inline-flex; padding: 4px; margin-right: -4px; border: 0; background: none; color: var(--text-2); }
 .drawer-close svg { width: 20px; height: 20px; }
-.on-page-lesson { font-family: var(--serif); font-size: 15px; margin-bottom: 18px; }
+.lesson-sheet .on-page-title { font-size: 15px; margin-bottom: 18px; }
 .lesson-sheet .op-item { padding-top: 7px; padding-bottom: 7px; font-size: 14px; }
 .lesson-sheet .op-item.active { background: var(--brand-soft); font-weight: 600; }
 /* a column's notes take a rail between the text and the on-page toc once
@@ -1357,7 +1357,8 @@ a.nb-quote:hover .nq-text { color: var(--ink-accent); }
 .side-l:hover { color: var(--ink-accent); }
 .side-l.current { color: var(--text); background: var(--surface-2); font-weight: 600; }
 
-.on-page-title { font-size: 12px; font-weight: 500; letter-spacing: .06em; color: var(--text-3); margin-bottom: 10px; }
+.on-page-title { display: block; font-family: var(--serif); font-size: 14px; font-weight: 600; line-height: 1.4; color: var(--text); margin-bottom: 10px; }
+.on-page-title:hover { color: var(--ink-accent); }
 .op-item { display: block; padding: 3px 0 3px 12px; border-left: 1px solid transparent; font-size: 13px; color: var(--text-2); line-height: 1.5; }
 .op-item.sub { padding-left: 24px; font-size: 12px; }
 .op-item:hover { color: var(--ink-accent); }

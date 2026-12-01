@@ -405,7 +405,7 @@ export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, bar
     );
   } else if (looking && lookup) {
     floating = (
-      <Floating spot={looking.spot} ref={bar} label="翻译" stacked>
+      <Floating spot={looking.spot} ref={bar} label="翻译" stacked grows>
         {lookup({ quote: looking.quote, range: looking.range, close: () => setLooking(null), analyze: () => { const l = looking; setLooking(null); analyze(l.quote, [l.range]); } })}
       </Floating>
     );

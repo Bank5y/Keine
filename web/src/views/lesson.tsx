@@ -145,7 +145,7 @@ export function LessonView({ courseId, lessonId }: { courseId: number; lessonId:
   ) : <Skeleton className="h-40" />;
   const pickHeading = (id: string) => { setDrawer(''); jump(id, 'smooth'); };
   const tocItems = headings.map((h) => ({ id: h.id, label: h.text, sub: h.level === 3 }));
-  const onThisPage = <OnPageToc title="本讲目录" items={tocItems} active={active} onPick={pickHeading} />;
+  const onThisPage = <OnPageToc title={shown?.title ?? '本讲'} items={tocItems} active={active} onPick={pickHeading} onTop={() => setDrawer('')} />;
 
   return (
     <div className={cn('page enter docs', noted && 'with-notes')} onClick={onClick}>
@@ -194,14 +194,14 @@ export function LessonView({ courseId, lessonId }: { courseId: number; lessonId:
       </div>
 
       {noted ? <aside className="docs-notes" ref={setRail} aria-label="笔记" /> : null}
-      <OnPageSide label="本讲目录">{headings.length ? onThisPage : null}</OnPageSide>
+      <OnPageSide label="目录">{headings.length ? onThisPage : null}</OnPageSide>
 
       <Drawer open={drawer === 'toc'} onOpenChange={(v) => setDrawer(v ? 'toc' : '')} side="left" title="课程目录">{toc}</Drawer>
-      <Drawer open={drawer === 'headings'} onOpenChange={(v) => setDrawer(v ? 'headings' : '')} side="right" title="本讲目录">{onThisPage}</Drawer>
+      <Drawer open={drawer === 'headings'} onOpenChange={(v) => setDrawer(v ? 'headings' : '')} side="right" title="目录">{onThisPage}</Drawer>
       <Drawer open={drawer === 'sheet'} onOpenChange={(v) => setDrawer(v ? 'sheet' : '')} side="right" title="本讲与目录" className="lesson-sheet"
         head={<Tabs className="toc-tabs" tabClassName="toc-tab" value={sheetTab} onChange={setSheetTab} items={[['headings', '本讲'], ['toc', '目录']]} />}>
         {sheetTab === 'headings'
-          ? (headings.length ? <OnPageToc title="本讲目录" heading={shown?.title ? <div className="on-page-lesson">{shown.title}</div> : undefined} items={tocItems} active={active} onPick={pickHeading} /> : <p className="text-ink-3">这一讲没有小标题。</p>)
+          ? (headings.length ? onThisPage : <p className="text-ink-3">这一讲没有小标题。</p>)
           : toc}
       </Drawer>
       {lightbox ? <Lightbox picture={lightbox} onClose={() => setLightbox(null)} /> : null}
