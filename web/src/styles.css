@@ -1273,7 +1273,8 @@ a.nb-quote:hover .nq-text { color: var(--ink-accent); }
 
 /* ---------- documentation layout: course toc | text | on this page ---------- */
 .main:has(> .contents > .docs) { max-width: 1400px; }
-.docs { display: grid; grid-template-columns: 250px minmax(0, 1fr) 210px; gap: 56px; align-items: start; }
+/* --toc-w: the on-page toc's column, the same for a lesson's and a paper's */
+.docs { --toc-w: 210px; display: grid; grid-template-columns: 250px minmax(0, 1fr) var(--toc-w); gap: 56px; align-items: start; }
 .docs-main { min-width: 0; max-width: 720px; width: 100%; justify-self: center; }
 .docs-side { position: sticky; top: var(--sticky-top); max-height: calc(100vh - var(--sticky-top) - var(--sticky-foot)); overflow-y: auto; overscroll-behavior: contain; }
 /* the course toc scrolls below the back link, with the locate button over its foot */
@@ -1336,7 +1337,7 @@ a.nb-quote:hover .nq-text { color: var(--ink-accent); }
    there is room for it (NOTE_RAIL_MEDIA in annotator.tsx) */
 @media (min-width: 1440px) {
   .main:has(> .contents > .docs.with-notes) { max-width: 1720px; }
-  .docs.with-notes { grid-template-columns: 230px minmax(0, 1fr) 220px 190px; gap: 32px; }
+  .docs.with-notes { --toc-w: 190px; grid-template-columns: 230px minmax(0, 1fr) 220px var(--toc-w); gap: 32px; }
   .docs.with-notes .docs-notes { display: block; position: relative; align-self: stretch; }
 }
 
@@ -2410,7 +2411,7 @@ a.rn:hover .t { color: var(--ink-accent); }
 .pc-read svg { width: 15px; height: 15px; }
 
 /* ---------- the paper reader (#251): text | section outline, no course sidebar ---------- */
-.docs.paper-docs { grid-template-columns: minmax(0, 1fr) 240px; }
+.docs.paper-docs { grid-template-columns: minmax(0, 1fr) var(--toc-w); }
 .paper-docs .docs-main { max-width: 760px; }
 @media (max-width: 1180px) { .docs.paper-docs { grid-template-columns: minmax(0, 1fr); } }
 @media (min-width: 1181px) { .paper-outline-btn { display: none; } }
@@ -2509,7 +2510,7 @@ a.rn:hover .t { color: var(--ink-accent); }
 .paper-preview .paper-text .ltx_bibblock { display: inline; }
 .paper-preview .ltx_title { margin: 0; font-size: 15px; }
 @media (min-width: 1440px) {
-  .docs.paper-docs.with-notes { grid-template-columns: minmax(0, 1fr) 220px 220px; gap: 32px; }
+  .docs.paper-docs.with-notes { grid-template-columns: minmax(0, 1fr) 220px var(--toc-w); gap: 32px; }
 }
 .nc.nc-group .t { font-weight: 600; color: var(--text-3); font-size: 12px; letter-spacing: .06em; }
 .nb-kind { display: inline-block; margin-right: 6px; padding: 0 6px; border-radius: 3px; font-size: 11px; color: var(--ink-accent); box-shadow: inset 0 0 0 1px var(--ink-accent); }

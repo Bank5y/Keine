@@ -19,6 +19,7 @@ import { useReadingProgress } from '@/lib/use-reading-progress';
 import { Link, navigate } from '@/lib/router';
 import { useHeadings, type Heading } from '@/lib/use-headings';
 import { useScrollFade } from '@/lib/use-scroll-fade';
+import { OnPageSide, OnPageToc } from '@/components/on-page-toc';
 import { useLessonBar } from '@/lib/use-lesson-bar';
 import { useNarrow } from '@/lib/use-narrow';
 import { cn } from '@/lib/utils';
@@ -65,7 +66,6 @@ export function LessonView({ courseId, lessonId }: { courseId: number; lessonId:
   const doc = useRef<HTMLElement>(null);
   // the rendered Markdown of the shown lesson, once the renderer has loaded
   const [prose, setProse] = useState<HTMLElement | null>(null);
-  const right = useRef<HTMLElement>(null);
   // the rail the notes sit in on wide screens, beside the text of a column
   const [rail, setRail] = useState<HTMLElement | null>(null);
   // where a narrow screen's top bar holds the count of the lesson's explorations
@@ -92,7 +92,6 @@ export function LessonView({ courseId, lessonId }: { courseId: number; lessonId:
   }, [current, headings, jump]);
   const { prev, next } = useMemo(() => neighbours(course, lessonId), [course, lessonId]);
   const { state, setDone, autoDone, savePosition } = useReadingProgress(courseId, current, doc, reload);
-  useScrollFade(right);
 
   useEffect(() => {
     let alive = true;
@@ -145,7 +144,8 @@ export function LessonView({ courseId, lessonId }: { courseId: number; lessonId:
     </>
   ) : <Skeleton className="h-40" />;
   const pickHeading = (id: string) => { setDrawer(''); jump(id, 'smooth'); };
-  const onThisPage = <HeadingToc headings={headings} active={active} onPick={pickHeading} />;
+  const tocItems = headings.map((h) => ({ id: h.id, label: h.text, sub: h.level === 3 }));
+  const onThisPage = <OnPageToc title="本讲目录" items={tocItems} active={active} onPick={pickHeading} />;
 
   return (
     <div className={cn('page enter docs', noted && 'with-notes')} onClick={onClick}>
@@ -194,14 +194,14 @@ export function LessonView({ courseId, lessonId }: { courseId: number; lessonId:
       </div>
 
       {noted ? <aside className="docs-notes" ref={setRail} aria-label="笔记" /> : null}
-      <aside className="docs-side docs-right side-fade" ref={right} aria-label="本讲目录">{headings.length ? onThisPage : null}</aside>
+      <OnPageSide label="本讲目录">{headings.length ? onThisPage : null}</OnPageSide>
 
       <Drawer open={drawer === 'toc'} onOpenChange={(v) => setDrawer(v ? 'toc' : '')} side="left" title="课程目录">{toc}</Drawer>
       <Drawer open={drawer === 'headings'} onOpenChange={(v) => setDrawer(v ? 'headings' : '')} side="right" title="本讲目录">{onThisPage}</Drawer>
       <Drawer open={drawer === 'sheet'} onOpenChange={(v) => setDrawer(v ? 'sheet' : '')} side="right" title="本讲与目录" className="lesson-sheet"
         head={<Tabs className="toc-tabs" tabClassName="toc-tab" value={sheetTab} onChange={setSheetTab} items={[['headings', '本讲'], ['toc', '目录']]} />}>
         {sheetTab === 'headings'
-          ? (headings.length ? <HeadingToc headings={headings} active={active} onPick={pickHeading} title={shown?.title} /> : <p className="text-ink-3">这一讲没有小标题。</p>)
+          ? (headings.length ? <OnPageToc title="本讲目录" heading={shown?.title ? <div className="on-page-lesson">{shown.title}</div> : undefined} items={tocItems} active={active} onPick={pickHeading} /> : <p className="text-ink-3">这一讲没有小标题。</p>)
           : toc}
       </Drawer>
       {lightbox ? <Lightbox picture={lightbox} onClose={() => setLightbox(null)} /> : null}
@@ -356,20 +356,6 @@ function CourseToc({ c, current, docked }: { c: CourseDetail; current: number; d
 }
 
 const noBox = { current: null };
-
-function HeadingToc({ headings, active, onPick, title }: { headings: Heading[]; active: string; onPick: (id: string) => void; title?: string }) {
-  return (
-    <div className="on-page">
-      {title ? <div className="on-page-lesson">{title}</div> : <div className="on-page-title">本讲目录</div>}
-      {headings.map((h) => (
-        <a key={h.id} href={'#' + h.id} className={cn('op-item', h.level === 3 && 'sub', h.id === active && 'active')}
-          onClick={(e) => { e.preventDefault(); history.replaceState(null, '', '#' + h.id); onPick(h.id); }}>
-          {h.text}
-        </a>
-      ))}
-    </div>
-  );
-}
 
 function NavCard({ courseId, item, dir }: { courseId: number; item: LessonItem | null; dir: 'prev' | 'next' }) {
   if (!item) return <span className={`rn ${dir} none`}><span className="lbl">{dir === 'prev' ? '已是第一讲' : '已是最后一讲'}</span></span>;
