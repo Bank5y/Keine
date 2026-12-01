@@ -46,6 +46,19 @@ FOLLOWUP = """在文中的最小实现里，planner 的输出本身就带着工�
 这样选择权集中在规划阶段，执行阶段没有分支，整个过程可以完整重放。代价是 planner 必须在开始前就知道全部工具；下一讲的「动态规划」会让 executor 在失败后把结果交回 planner 重新规划。"""
 
 
+# a paper's analysis writes its formulas in TeX, as the prompt asks
+PAPER_ANALYSIS = r"""<exp_title>大 $N$ 极限（$N \to \infty$）</exp_title>
+<exp_concept>规范群 $SU(N)$ 的秩趋于无穷、而 't Hooft 耦合 $\lambda = g_{YM}^2 N$ 保持不变的极限。</exp_concept>
+<exp_explanation>
+在这个极限下，只有平面图贡献主导项，非平面图按 $1/N^2$ 压低：
+
+$$
+Z = \sum_{g=0}^{\infty} N^{2-2g} f_g(\lambda)
+$$
+
+其中 $g$ 是图的亏格，$a_i * b_i$ 这样的乘积里的星号不会被当成强调。弦耦合满足 $g_s \sim \lambda / N$，所以 $N \to \infty$ 对应自由弦。
+</exp_explanation>"""
+
 # a follow-up on a paper (#253) names the paper's tasks, so its answer is
 # linked to the sections that report them
 PAPER_FOLLOWUP = """ReAct 把推理和动作交替写进同一条轨迹：模型先想下一步，再调用工具，读到观察结果后接着想。
@@ -153,7 +166,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if "论文词典" in (req["messages"][0].get("content") or ""):
             self.explain(req)
             return
-        if "选中了一段文字" in (req["messages"][0].get("content") or ""):
+        # a selection's translation (#258); a paper's analysis also speaks of 选中了一段文字
+        if "请把它译成简体中文" in (req["messages"][0].get("content") or ""):
             self.plain(req, "（演示译文）我们表明，大 N 极限下这些共形场论包含超引力的一个扇区。")
             return
         if "论文翻译" in (req["messages"][0].get("content") or ""):
@@ -182,7 +196,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 time.sleep(0.5)
             # only the analysis's system prompt asks for the tagged format
             followup = "<exp_title>" not in (req["messages"][0].get("content") or "")
-            text = (PAPER_FOLLOWUP if "read_section" in tools else FOLLOWUP) if followup else ANALYSIS
+            paper = "read_section" in tools
+            text = (PAPER_FOLLOWUP if paper else FOLLOWUP) if followup else (PAPER_ANALYSIS if paper else ANALYSIS)
             for i in range(0, len(text), 4):
                 self.wfile.write(chunk({"content": text[i:i + 4]}).encode())
                 self.wfile.flush()

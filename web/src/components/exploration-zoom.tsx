@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { documentParts } from '@/components/analysis-popover';
 import { ExplorationDialogue } from '@/components/exploration-dialogue';
+import { MathText } from '@/components/math-text';
 import { LazyMarkdown } from '@/components/lazy-markdown';
 import { useContainScroll, useScrollLock } from '@/lib/contain-scroll';
 import type { ExplorationDetail } from '@/lib/explorations';
@@ -95,14 +96,14 @@ export function ExplorationDocument({ d }: { d: ExplorationDetail }) {
   return (
     <div className="exp-doc">
       <blockquote className="exp-doc-quote">
-        <span>{d.quote}</span>
+        <span><MathText text={d.quote} /></span>
         {d.paperTitle || d.lessonTitle ? <small>出自 {d.paperTitle || d.lessonTitle}</small> : null}
       </blockquote>
-      <h2 className="exp-doc-title">{d.title}</h2>
-      <p className="exp-doc-concept">{d.concept}</p>
+      <h2 className="exp-doc-title"><MathText text={d.title} /></h2>
+      <p className="exp-doc-concept"><MathText text={d.concept} /></p>
       <hr />
       <div className="analysis-label">概念解释</div>
-      <div className="analysis-explanation exp-doc-explanation"><LazyMarkdown text={d.explanation} components={documentParts} /></div>
+      <div className="analysis-explanation exp-doc-explanation"><LazyMarkdown math text={d.explanation} components={documentParts} /></div>
     </div>
   );
 }

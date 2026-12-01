@@ -7,6 +7,7 @@ import { Confirm } from '@/components/confirm';
 import { AnswerLinks, Asking, CreditLine, deleteText, Dot, ForkHead, KindMenu, nameOf, OpeningHead, Refusal, Tag, TakeSelection, useFollow, useRuns, withTurn } from '@/components/exploration-dialogue';
 import { QuotedWords, type TurnNo } from '@/components/quote-field';
 import { ReportView } from '@/components/exploration-report';
+import { MathText } from '@/components/math-text';
 import { LazyMarkdown } from '@/components/lazy-markdown';
 import { ApiError } from '@/lib/api';
 import { citationTable } from '@/lib/citations';
@@ -330,7 +331,7 @@ function Dialogue({ d, tree, send, onDetail, onDeleted }: {
           </>
         ) : (
           <>
-            {node.kind === 'main' ? <blockquote className="exp-page-quote">{d.quote}</blockquote> : <ForkHead d={d} node={node} />}
+            {node.kind === 'main' ? <blockquote className="exp-page-quote"><MathText text={d.quote} /></blockquote> : <ForkHead d={d} node={node} />}
             {hint ? <p className="dlg-carried">{hint}</p> : null}
             {node.turns.map((t, i) => (
               mine?.retry === t.id ? <Asking paper={!!d.paperId} key={t.id} question={mine.question} run={mine.run} kind={node.kind} asked={<AskedBubble question={mine.question} turnNo={quoteTurn} />} /> : (
@@ -489,10 +490,10 @@ function TurnView({ d, turn: t, first, last, busy, full, forking, selected, turn
       {forking ? <div className="exp-page-here"><GitBranch aria-hidden />从此处岔出{selected ? ' · 已带上一段' : ''}</div> : null}
       {first ? (
         <div className="dlg-reply dlg-analysis">
-          <h3 className="analysis-title">{d.title}</h3>
-          <p className="analysis-concept">{d.concept}</p>
+          <h3 className="analysis-title"><MathText text={d.title} /></h3>
+          <p className="analysis-concept"><MathText text={d.concept} /></p>
           <div className="analysis-label">概念解释</div>
-          <div className="analysis-explanation"><LazyMarkdown text={d.explanation} components={documentParts} /></div>
+          <div className="analysis-explanation"><LazyMarkdown math text={d.explanation} components={documentParts} /></div>
         </div>
       ) : t.reply ? (
         <div className="dlg-reply prose-wrap">
