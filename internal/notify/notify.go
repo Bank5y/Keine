@@ -55,6 +55,10 @@ const (
 	// DraftExpiring tells a user their course draft has gone untouched so
 	// long that it is deleted in a few days unless they work on it.
 	DraftExpiring Kind = "draft_expiring"
+	// TranslationDone tells a reader the full translation of a paper they
+	// started is through, and how many of its units could not be
+	// translated.
+	TranslationDone Kind = "translation_done"
 )
 
 // sticky kinds stay in the inbox after they are read, until dismissed.
@@ -111,6 +115,13 @@ type CoursePayload struct {
 type RejectedPayload struct {
 	CoursePayload
 	Reason string `json:"reason"`
+}
+
+// TranslationPayload is a paper whose full translation is through.
+type TranslationPayload struct {
+	PaperID    int64  `json:"paperId"`
+	PaperTitle string `json:"paperTitle"`
+	Failed     int    `json:"failed"`
 }
 
 // Execer is a pool or a transaction, so a notification is written together

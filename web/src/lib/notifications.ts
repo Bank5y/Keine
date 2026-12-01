@@ -60,6 +60,11 @@ const kinds: Record<string, (p: any) => Rendered> = {
     detail: '编辑稿 30 天没有任何操作就会连同上传的文件一起删除，继续编辑会重新计时。',
     href: `/courses/${p.courseId}/edit`,
   }),
+  translation_done: (p) => ({
+    title: `「${p.paperTitle}」的全文翻译完成了`,
+    detail: p.failed > 0 ? `有 ${p.failed} 段没能翻译，可以在论文卡片页重试。` : '全文译文已就绪。',
+    href: `/papers/${p.paperId}`,
+  }),
   annotations_pending: (p) => ({
     title: `「${p.courseTitle}」更新后，你有标注待迁移`,
     detail: `涉及 ${p.lessons} 讲、${p.annotations} 条标注。`,

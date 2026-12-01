@@ -1,0 +1,33 @@
+import { describe, expect, it } from 'vitest';
+import { estimateText, failureText, progress, statusText, translating, type Translation } from '@/lib/translation';
+
+const t = (over: Partial<Translation>): Translation => ({
+  state: 'running', personal: false, requester: true, total: 10, done: 4, failed: 1, whole: 0, sections: [], failedUnits: [], ...over,
+});
+
+describe('translation status', () => {
+  it('keeps asking while it is queued or running', () => {
+    expect(translating(t({ state: 'queued' }))).toBe(true);
+    expect(translating(t({ state: 'running' }))).toBe(true);
+    expect(translating(t({ state: 'paused' }))).toBe(false);
+    expect(translating(t({ state: 'done' }))).toBe(false);
+  });
+  it('counts failed units as through', () => {
+    expect(progress(t({}))).toBe(0.5);
+    expect(progress(t({ total: 0, done: 0, failed: 0 }))).toBe(0);
+  });
+  it('says where it stands', () => {
+    expect(statusText(t({}))).toBe('正在翻译 · 4 / 10 段');
+    expect(statusText(t({ state: 'paused', paused: 'credits' }))).toBe('翻译已暂停：发起人今天的积分用完了 · 4 / 10 段');
+    expect(statusText(t({ state: 'done', done: 9, failed: 1, whole: 2 }))).toBe('全文译文已就绪 · 共 10 段 · 2 段整段对齐 · 1 段未能翻译');
+    expect(statusText(t({ state: 'done', done: 10, failed: 0 }))).toBe('全文译文已就绪 · 共 10 段');
+  });
+  it('tells the cost, or that the reader’s own model is free', () => {
+    expect(estimateText({ credits: 1.234, own: false })).toMatch(/^预计 1\.2\d? 积分$/);
+    expect(estimateText({ credits: 0, own: true })).toBe('用你的自带模型翻译，不扣积分');
+  });
+  it('says why a unit failed', () => {
+    expect(failureText('misaligned')).toBe('译文和原文的句子对不上');
+    expect(failureText('provider_error')).toBe('模型出错');
+  });
+});

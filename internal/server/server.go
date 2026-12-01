@@ -75,6 +75,9 @@ type Options struct {
 	// OwnModelNetworks are the CIDRs a reader's own model may be at besides
 	// the public internet, over http too (a model on the local network).
 	OwnModelNetworks []string
+	// TranslationBackoff is how long a full translation waits before it
+	// sends a failed batch again, times the attempt (default 2 seconds).
+	TranslationBackoff time.Duration
 	// ModelsDir is where local embedding models are downloaded to (#227).
 	ModelsDir string
 	// Arxiv tells what arXiv says of a paper (default: arXiv itself, at
@@ -120,6 +123,9 @@ type Server struct {
 	cutting chan struct{}
 	// fetching asks the paper fetcher to fetch the texts in its queue
 	fetching chan struct{}
+	// translating asks the translators to run the translations in their
+	// queue
+	translating chan struct{}
 }
 
 // New connects to the database, migrates it and makes sure the deployment's
@@ -193,6 +199,11 @@ func New(ctx context.Context, opts Options) (*Server, error) {
 		return nil, err
 	}
 	s.fetchPapersInBackground()
+	if err := s.papers.ResumeTranslations(ctx); err != nil {
+		pool.Close()
+		return nil, err
+	}
+	s.translatePapersInBackground()
 	s.routes()
 	s.sweepPeriodically()
 	return s, nil
@@ -431,6 +442,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/papers/{id}/explorations", s.signedIn(s.listPaperExplorations))
 	s.mux.HandleFunc("POST /api/papers/{id}/explorations", s.signedIn(s.pinPaperExploration))
 	s.mux.HandleFunc("GET /api/papers/{id}/texts/{text}/files/{name}", s.signedIn(s.paperFile))
+	s.mux.HandleFunc("GET /api/papers/{id}/translation", s.signedIn(s.showPaperTranslation))
+	s.mux.HandleFunc("POST /api/papers/{id}/translation", s.signedIn(s.startPaperTranslation))
+	s.mux.HandleFunc("POST /api/papers/{id}/translation/continue", s.signedIn(s.continuePaperTranslation))
+	s.mux.HandleFunc("POST /api/papers/{id}/translation/units/{unit}/retry", s.signedIn(s.retryPaperTranslationUnit))
+	s.mux.HandleFunc("POST /api/papers/{id}/translation/redo", s.adminOnly(s.redoPaperTranslation))
 	s.mux.HandleFunc("GET /api/my/papers", s.signedIn(s.myPapers))
 	s.mux.HandleFunc("POST /api/courses/{id}/subscribe", s.signedIn(s.courseAction(s.subscribe)))
 	s.mux.HandleFunc("DELETE /api/courses/{id}/subscribe", s.signedIn(s.courseAction(s.unsubscribe)))

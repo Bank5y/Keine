@@ -29,6 +29,7 @@ const TURNS: [TurnKind, string, string][] = [
   ['followup', TURN_NAMES.followup, '在探索对话里接着问'],
   ['report', TURN_NAMES.report, '在探索对话里生成探索报告'],
   ['concept_index', TURN_NAMES.concept_index, '为课程版本建立概念索引'],
+  ['translation', TURN_NAMES.translation, '论文全文翻译（不配置时不提供翻译，不影响探索助手）'],
 ];
 const RATE_FIELDS: [keyof Rates, string][] = [['input', '输入'], ['cacheRead', '缓存命中'], ['cacheWrite', '缓存写入'], ['output', '输出'], ['search', '搜索']];
 

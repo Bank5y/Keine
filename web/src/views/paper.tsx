@@ -1,12 +1,15 @@
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
-import { ArrowLeft, BookOpen, Check, Download, ExternalLink, RotateCw } from 'lucide-react';
+import { ArrowLeft, BookOpen, Check, Download, ExternalLink, Languages, Play, RotateCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Empty } from '@/components/common';
 import { Skeleton } from '@/components/skeleton';
 import { api, ApiError } from '@/lib/api';
 import { arxivURL, day, fetchingText, SHARING_NOTE, textSource, type PaperDetail, type TextStatus } from '@/lib/papers';
 import { Link, navigate } from '@/lib/router';
+import { useUser } from '@/lib/session';
+import { estimateText, failureText, progress, statusText, translating, type TranslationView } from '@/lib/translation';
+import { Confirm } from '@/components/confirm';
 
 // PaperView is a paper's card: what arXiv says of it (as its abstract page
 // does), its licence and what Keine may share of it.
@@ -52,6 +55,7 @@ export function PaperView({ id }: { id: number }) {
           {p.reading.read ? <span className="pc-read"><Check />已读</span> : null}
         </div>
       ) : null}
+      {text?.state === 'ready' ? <TranslationPanel id={p.id} /> : null}
       <section className="pc-abstract">
         <h2>摘要</h2>
         <p>{p.abstract}</p>
@@ -111,4 +115,85 @@ function TextLine({ p, text, onAsk }: { p: PaperDetail; text: TextStatus; onAsk:
       break;
   }
   return <div className={'pc-text ' + text.state}>{line}</div>;
+}
+
+// TranslationPanel is the reader's full translation of the paper (#255):
+// 翻译全文 with what it is expected to cost, then its progress by section,
+// and once it is through, the units that could not be translated, each to
+// retry. A paused translation is continued by its requester; an admin may
+// translate it again at the site's cost.
+function TranslationPanel({ id }: { id: number }) {
+  const user = useUser();
+  const [v, setV] = useState<TranslationView | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [redo, setRedo] = useState(false);
+  const url = `/api/papers/${id}/translation`;
+  useEffect(() => { api<TranslationView>('GET', url).then(setV).catch(() => {}); }, [url]);
+  useEffect(() => {
+    if (!v || !translating(v.translation)) return;
+    const t = setTimeout(() => { api<TranslationView>('GET', url).then(setV).catch(() => {}); }, 3000);
+    return () => clearTimeout(t);
+  }, [url, v]);
+  const act = async (path: string) => {
+    setBusy(true);
+    try {
+      const r = await api<TranslationView>('POST', url + path);
+      setV((was) => ({ translation: r.translation, estimate: was?.estimate ?? null }));
+    } catch (ex) {
+      toast.error(ex instanceof ApiError ? ex.message : '操作失败');
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (!v) return null;
+  const t = v.translation;
+  if (t.state === 'none') {
+    return (
+      <div className="pc-text pc-translation">
+        {v.estimate ? (
+          <>
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => act('')}><Languages />翻译全文</Button>
+            <span>{estimateText(v.estimate)}{t.personal ? ' · 译文只保存给你自己' : ' · 译文全站共享'}</span>
+          </>
+        ) : <span>站点还没有配置翻译模型，暂时不能翻译全文。</span>}
+      </div>
+    );
+  }
+  const admin = user?.role === 'admin';
+  return (
+    <div className="pc-translation-box">
+      <div className={'pc-text pc-translation ' + t.state}>
+        <span className={translating(t) ? 'pc-pending' : t.state === 'paused' ? 'pc-failed' : undefined}>{statusText(t)}</span>
+        {t.state === 'paused' && t.requester ? <Button size="sm" variant="ghost" disabled={busy} onClick={() => act('/continue')}><Play />继续</Button> : null}
+        {t.state === 'paused' && !t.requester ? <span>等发起人继续</span> : null}
+        {admin && t.state === 'done' ? (
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => setRedo(true)}><RotateCw />重新翻译</Button>
+        ) : null}
+        <Confirm open={redo} title="重新翻译全文" confirm="重新翻译" onClose={() => setRedo(false)} onConfirm={async () => { await act('/redo'); setRedo(false); }}>
+          现有译文会被清空并从头翻译，费用记在站点上。
+        </Confirm>
+      </div>
+      {t.state !== 'done' ? (
+        <ol className="pc-sections">
+          {t.sections.filter((s) => s.total > 0).map((s) => (
+            <li key={s.id}>
+              <span>{s.title}</span>
+              <progress max={1} value={progress(s)} />
+              <span className="num">{s.done}/{s.total}</span>
+            </li>
+          ))}
+        </ol>
+      ) : null}
+      {t.failedUnits.length > 0 && !translating(t) ? (
+        <ul className="pc-failed-units">
+          {t.failedUnits.map((u) => (
+            <li key={u.id}>
+              <span className="pc-failed" title={u.id}>{t.sections.find((s) => s.id === u.section)?.title ?? '标题'}中的一段：{failureText(u.error)}</span>
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => act(`/units/${encodeURIComponent(u.id)}/retry`)}><RotateCw />重试</Button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
 }

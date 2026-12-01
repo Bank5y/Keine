@@ -143,6 +143,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if "摘要树" in (req["messages"][0].get("content") or ""):
             self.summary(req)
             return
+        if "论文翻译" in (req["messages"][0].get("content") or ""):
+            self.translate(req)
+            return
         if "<rep_title>" in (req["messages"][0].get("content") or ""):
             time.sleep(0.4)
             for i in range(0, len(REPORT), 4):
@@ -204,6 +207,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         reply = {"summary": f"{title}：这一讲的要点。", "concepts": found}
         body = chunk({"content": json.dumps(reply, ensure_ascii=False)}) + chunk({}, "stop")
         usage = {"prompt_tokens": 900, "completion_tokens": 120}
+        body += "data: " + json.dumps({"choices": [], "usage": usage}) + "\n\ndata: [DONE]\n\n"
+        self.wfile.write(body.encode())
+
+    def translate(self, req):
+        """A batch of a paper's full translation: each sentence as 〔译〕 and its text, placeholders kept,
+        a little slowly so the card shows the progress."""
+        asked = req["messages"][-1]["content"].split("## 要翻译的句子\n", 1)[-1]
+        items = [{"id": s["id"], "text": "〔译〕" + s["text"]} for s in json.loads(asked)]
+        time.sleep(0.3)
+        body = chunk({"content": json.dumps(items, ensure_ascii=False)}) + chunk({}, "stop")
+        usage = {"prompt_tokens": 1500, "completion_tokens": 1800}
         body += "data: " + json.dumps({"choices": [], "usage": usage}) + "\n\ndata: [DONE]\n\n"
         self.wfile.write(body.encode())
 
