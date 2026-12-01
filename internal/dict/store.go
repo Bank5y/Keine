@@ -17,6 +17,9 @@ import (
 // ErrBusy: the dictionary is being downloaded already.
 var ErrBusy = errors.New("the dictionary is being downloaded")
 
+// ErrNotECDICT: what was given as the dictionary is not ECDICT's CSV.
+var ErrNotECDICT = errors.New("not ECDICT's CSV")
+
 // Store keeps the dictionary.
 type Store struct {
 	db *pgxpool.Pool
@@ -117,7 +120,7 @@ func (s *Store) Fail(ctx context.Context, why string) error {
 
 // ResumeDownloads marks failed the download a stopped server left behind.
 func (s *Store) ResumeDownloads(ctx context.Context) error {
-	_, err := s.db.Exec(ctx, "UPDATE dict_state SET state = 'failed', error = '下载被服务重启打断了' WHERE id = 1 AND state = 'downloading'")
+	_, err := s.db.Exec(ctx, "UPDATE dict_state SET state = 'failed', error = '下载或导入被服务重启打断了' WHERE id = 1 AND state = 'downloading'")
 	return err
 }
 
@@ -173,14 +176,14 @@ func (s *Store) Import(ctx context.Context, entries, lemmas io.Reader) error {
 }
 
 // readHeader reads ECDICT's CSV header: each column the dictionary
-// keeps, to its index. The error tells, in Chinese, what is amiss.
+// keeps, to its index; ErrNotECDICT when it lacks one.
 func readHeader(entries io.Reader) (*csv.Reader, map[string]int, error) {
 	r := csv.NewReader(entries)
 	r.LazyQuotes = true
 	r.FieldsPerRecord = -1
 	head, err := r.Read()
 	if err != nil {
-		return nil, nil, fmt.Errorf("读不出词典的表头：%w", err)
+		return nil, nil, fmt.Errorf("%w: header: %v", ErrNotECDICT, err)
 	}
 	col := map[string]int{}
 	for i, h := range head {
@@ -188,13 +191,14 @@ func readHeader(entries io.Reader) (*csv.Reader, map[string]int, error) {
 	}
 	for _, need := range []string{"word", "phonetic", "translation", "exchange", "tag"} {
 		if _, ok := col[need]; !ok {
-			return nil, nil, fmt.Errorf("词典缺少 %s 列，不是 ECDICT 的 ecdict.csv", need)
+			return nil, nil, fmt.Errorf("%w: no %s column", ErrNotECDICT, need)
 		}
 	}
 	return r, col, nil
 }
 
-// CheckEntries tells whether entries reads as ECDICT's CSV, by its header.
+// CheckEntries tells whether entries reads as ECDICT's CSV, by its
+// header: ErrNotECDICT when not.
 func CheckEntries(entries io.Reader) error {
 	_, _, err := readHeader(entries)
 	return err

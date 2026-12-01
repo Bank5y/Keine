@@ -55,9 +55,9 @@ func (s *Server) uploadDictionary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	files := map[string]*os.File{}
-	keep := false
+	owned := false // the import, once begun, closes the files
 	defer func() {
-		if !keep {
+		if !owned {
 			for _, f := range files {
 				f.Close()
 			}
@@ -68,35 +68,43 @@ func (s *Server) uploadDictionary(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, io.EOF) {
 			break
 		}
-		if err != nil {
-			writeDictionaryUploadError(w, err)
+		if !writeDictionaryUploadError(w, r, err) {
 			return
 		}
 		name := part.FormName()
 		if (name != "entries" && name != "lemmas") || files[name] != nil {
 			continue
 		}
-		f, err := tempFile(part)
+		f, err := os.CreateTemp("", "keine-ecdict-*")
 		if err != nil {
-			writeDictionaryUploadError(w, err)
+			writeInternal(w, r, err)
 			return
 		}
+		os.Remove(f.Name())
 		files[name] = f
+		if _, err := io.Copy(f, part); !writeDictionaryUploadError(w, r, err) {
+			return
+		}
 	}
 	entries := files["entries"]
 	if entries == nil {
 		writeError(w, http.StatusBadRequest, "bad_dictionary", "缺少词典文件 ecdict.csv")
 		return
 	}
-	if err := dict.CheckEntries(entries); err != nil {
-		writeError(w, http.StatusBadRequest, "bad_dictionary", err.Error())
+	for _, f := range files {
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			writeInternal(w, r, err)
+			return
+		}
+	}
+	if !writeDictionaryUploadError(w, r, dict.CheckEntries(entries)) {
 		return
 	}
 	if _, err := entries.Seek(0, io.SeekStart); err != nil {
 		writeInternal(w, r, err)
 		return
 	}
-	keep = s.fillDictionary(w, r, "导入词典时出错", func(ctx context.Context) error {
+	owned = s.fillDictionary(w, r, "导入词典时出错", func(ctx context.Context) error {
 		for _, f := range files {
 			defer f.Close()
 		}
@@ -108,13 +116,22 @@ func (s *Server) uploadDictionary(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func writeDictionaryUploadError(w http.ResponseWriter, err error) {
+// writeDictionaryUploadError answers the errors of receiving an
+// uploaded dictionary; true when there was none.
+func writeDictionaryUploadError(w http.ResponseWriter, r *http.Request, err error) bool {
 	var tooBig *http.MaxBytesError
-	if errors.As(err, &tooBig) {
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, dict.ErrNotECDICT):
+		writeError(w, http.StatusBadRequest, "bad_dictionary", "这不是 ECDICT 的 ecdict.csv：表头缺少 word、phonetic、translation、exchange、tag 等列")
+	case errors.As(err, &tooBig):
 		writeError(w, http.StatusRequestEntityTooLarge, "dictionary_too_large", "词典文件超过了大小上限")
-		return
+	default:
+		slog.Warn("dictionary upload interrupted", "err", err)
+		writeError(w, http.StatusBadRequest, "upload_failed", "上传中断，请重试")
 	}
-	writeError(w, http.StatusBadRequest, "upload_failed", "上传中断: "+err.Error())
+	return false
 }
 
 // fillDictionary marks the dictionary busy and fills it by fill, in the
@@ -137,7 +154,7 @@ func (s *Server) fillDictionary(w http.ResponseWriter, r *http.Request, why stri
 			slog.Warn("dictionary not filled", "err", err)
 			why := why
 			if ctx.Err() != nil {
-				why = "下载被服务重启打断了"
+				why = "被服务重启打断了"
 			}
 			_ = s.dict.Fail(context.WithoutCancel(ctx), why)
 		}
@@ -186,6 +203,9 @@ func (s *Server) fetchDictionary(ctx context.Context) error {
 		if err != nil {
 			return nil, err
 		}
+		// uncompressed, so the response tells its length for the progress
+		// (Go drops it when it unzips a gzipped body)
+		req.Header.Set("Accept-Encoding", "identity")
 		resp, err := (&http.Client{Timeout: 30 * time.Minute}).Do(req)
 		if err != nil {
 			return nil, err
