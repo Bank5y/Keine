@@ -2512,7 +2512,19 @@ a.rn:hover .t { color: var(--ink-accent); }
 .paper-text .ltx_title_theorem { font-size: inherit; margin: 0 0 4px; }
 .paper-text .ltx_proof { margin: 16px 0; }
 .paper-text .ltx_listing { margin: 16px 0; padding: 12px 14px; overflow-x: auto; border-radius: var(--radius); background: var(--surface); font-family: var(--mono); font-size: 13px; line-height: 1.6; text-align: left; }
-.paper-text .ltx_listingline { white-space: pre; }
+/* a line holds LaTeXML's own newlines and indent before its text: kept, they
+   would set blank lines over each line. A code line's spaces are in its
+   ltx_lst_space spans, an algorithm's indent in em spaces, which stay */
+.paper-text .ltx_listingline { white-space: nowrap; }
+.paper-text .ltx_lst_space { white-space: pre; }
+.paper-text .ltx_tag_listingline { display: inline-block; min-width: 2ch; margin-right: 12px; text-align: right; }
+.paper-text .ltx_listing_data { display: none; }
+/* an algorithm (algorithmic, not code) in the text's face between rules, as
+   the paper sets it */
+.paper-text .ltx_listing:not(.ltx_lstlisting) { padding: 8px 2px; border-radius: 0; background: none; font-family: inherit; font-size: 15px; }
+.paper-text .ltx_listing.ltx_framed_topbottom { border-top: 1px solid var(--text-2); border-bottom: 1px solid var(--text-2); }
+.paper-text .ltx_float_algorithm { text-align: left; }
+.paper-text .ltx_float_algorithm > .ltx_caption { max-width: none; margin: 0 0 6px; }
 .paper-text .ltx_itemize, .paper-text .ltx_enumerate { margin: 0 0 16px; padding-left: 24px; }
 /* an item's tag (•, 1., (a)) hangs in the list's indent, beside the item's
    first line: inline, it would sit alone on a line over the block paragraph */
