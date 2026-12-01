@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { atEnd, rekey, openingName, carried, courseLinkItems, withoutNode, forksAt, mapLayout, MAX_NODES, nextQuestion, noCarry, pathTo, prune, restack, seenBy, settle, spine, stepCarry, stepRun, type Carry, type Layer } from './dialogue';
+import { atEnd, rekey, openingName, carried, courseLinkItems, paperLinkItems, withoutNode, forksAt, mapLayout, MAX_NODES, nextQuestion, noCarry, pathTo, prune, restack, seenBy, settle, spine, stepCarry, stepRun, type Carry, type Layer } from './dialogue';
 import { MAX_QUOTES, toQuestion } from './quotes';
 import type { DialogueNode, NodeKind } from './explorations';
 
@@ -106,6 +106,17 @@ describe('stepRun', () => {
     s = stepRun(s, { type: 'activity', id: 'link_course-1', kind: 'link_course', status: 'done' });
     expect(s.linking).toBe(false);
     expect(s.text).toBe('答复');
+  });
+});
+
+describe('paperLinkItems', () => {
+  it('links each to its section in the paper reader', () => {
+    expect(paperLinkItems(4, [{ label: '4 Decision Making Tasks', note: '两个决策任务上的结果。', section: { id: 'S4', title: '4 Decision Making Tasks' } }])).toEqual([
+      { href: '/papers/4/read#S4', place: '4 Decision Making Tasks', note: '两个决策任务上的结果。' },
+    ]);
+  });
+  it('is nothing for a turn without links', () => {
+    expect(paperLinkItems(4, undefined)).toEqual([]);
   });
 });
 

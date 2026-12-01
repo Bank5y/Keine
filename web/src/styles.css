@@ -2426,7 +2426,9 @@ a.rn:hover .t { color: var(--ink-accent); }
 .paper-waiting p { color: var(--info); margin: 24px 0 8px; }
 .paper-source { margin: 32px 0 0; font-size: 12px; color: var(--text-3); }
 .paper-source a { color: var(--ink-accent); }
+.paper-doc { position: relative; }
 .paper-doc.fresh { animation: fade .25s ease-out both; }
+.paper-doc > .paper-text { position: relative; z-index: 1; }
 
 /* the LaTeXML text, as Keine shows it */
 .paper-text { font-family: var(--read); font-size: 17px; line-height: 1.8; color: var(--text); overflow-wrap: break-word; }

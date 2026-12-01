@@ -3,7 +3,7 @@
 // a stack of drawers; the node map draws the whole tree.
 
 import { postStream, type StreamEvent } from '@/lib/analysis';
-import type { CourseLink, DialogueNode, NodeKind, Question, Turn } from '@/lib/explorations';
+import type { CourseLink, DialogueNode, PaperLink, NodeKind, Question, Turn } from '@/lib/explorations';
 import { track, type ToolActivity } from '@/lib/progress';
 import { MAX_QUOTES } from '@/lib/quotes';
 
@@ -253,6 +253,16 @@ export function courseLinkItems(courseId: number, links: CourseLink[] | undefine
   return (links ?? []).map((l) => ({
     href: `/courses/${courseId}/lessons/${l.lesson.id}${l.section ? `#${encodeURIComponent(l.section.id)}` : ''}`,
     place: l.section ? `${l.lesson.title} › ${l.section.title}` : l.lesson.title,
+    note: l.note,
+  }));
+}
+
+// paperLinkItems are a turn's links to the paper's other sections, each
+// linked to its section in the paper reader.
+export function paperLinkItems(paperId: number, links: PaperLink[] | undefined): CourseLinkItem[] {
+  return (links ?? []).map((l) => ({
+    href: `/papers/${paperId}/read#${encodeURIComponent(l.section.id)}`,
+    place: l.section.title,
     note: l.note,
   }));
 }

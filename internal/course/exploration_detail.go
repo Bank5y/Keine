@@ -18,10 +18,18 @@ var ErrExplorationNotFound = errors.New("exploration not found")
 // ExplorationDetail is one of the viewer's explorations whole: where it
 // was made, its document, and its dialogue as a tree of nodes (ADR 0009).
 type ExplorationDetail struct {
-	ID       int64            `json:"id"`
-	CourseID int64            `json:"courseId"`
-	Quote    string           `json:"quote"`
-	State    ExplorationState `json:"state"`
+	ID       int64 `json:"id"`
+	CourseID int64 `json:"courseId"`
+	// PaperID and PaperTitle are the paper it was made on, when it was
+	// made on one (#253); CourseID is then 0
+	PaperID    int64  `json:"paperId,omitempty"`
+	PaperTitle string `json:"paperTitle,omitempty"`
+	Quote      string `json:"quote"`
+	// Prefix and Suffix are the text around the quote, which tell where
+	// it is when the quote stands more than once
+	Prefix string           `json:"-"`
+	Suffix string           `json:"-"`
+	State  ExplorationState `json:"state"`
 	// LessonTitle is the title of the lesson it was made on, "" once that
 	// lesson is gone
 	LessonTitle string `json:"lessonTitle"`
@@ -73,6 +81,9 @@ type Turn struct {
 	// CourseLinks are what the turn a node forks with linked of the course
 	// (ADR 0011), kept in its metadata
 	CourseLinks []CourseLink `json:"courseLinks"`
+	// PaperLinks are what the turn a node forks with linked of the
+	// paper's other sections, on a paper (#253), kept in its metadata
+	PaperLinks []PaperLink `json:"paperLinks"`
 	// NodeKind is the kind of the turn's node, so a chain of turns tells
 	// which turn forked which kind of node
 	NodeKind NodeKind `json:"-"`
@@ -157,6 +168,14 @@ type CourseLink struct {
 	Section *EntrySection `json:"section"`
 }
 
+// PaperLink is another section of the paper a turn's answer linked: its
+// label (the section's title), how it relates, and the section.
+type PaperLink struct {
+	Label   string       `json:"label"`
+	Note    string       `json:"note"`
+	Section EntrySection `json:"section"`
+}
+
 // UnmarshalJSON reads a link kept before links were to sections, whose
 // label was its concept.
 func (l *CourseLink) UnmarshalJSON(b []byte) error {
@@ -176,10 +195,11 @@ func (l *CourseLink) UnmarshalJSON(b []byte) error {
 }
 
 // readMeta reads a turn's stored metadata: what the reader sees of it, its
-// course links, and its node note.
+// course or paper links, and its node note.
 func (t *Turn) readMeta(raw []byte) error {
 	var links struct {
 		CourseLinks []CourseLink `json:"courseLinks"`
+		PaperLinks  []PaperLink  `json:"paperLinks"`
 		NodeNote    string       `json:"nodeNote"`
 	}
 	if err := json.Unmarshal(raw, &t.Meta); err != nil {
@@ -191,9 +211,12 @@ func (t *Turn) readMeta(raw []byte) error {
 	if t.Meta.Sources == nil {
 		t.Meta.Sources = []json.RawMessage{}
 	}
-	t.CourseLinks, t.NodeNote = links.CourseLinks, links.NodeNote
+	t.CourseLinks, t.PaperLinks, t.NodeNote = links.CourseLinks, links.PaperLinks, links.NodeNote
 	if t.CourseLinks == nil {
 		t.CourseLinks = []CourseLink{}
+	}
+	if t.PaperLinks == nil {
+		t.PaperLinks = []PaperLink{}
 	}
 	return nil
 }
@@ -201,10 +224,12 @@ func (t *Turn) readMeta(raw []byte) error {
 // ExplorationDetail is one of the viewer's explorations, whatever its state.
 func (s *Service) ExplorationDetail(ctx context.Context, viewer auth.User, id int64) (ExplorationDetail, error) {
 	d := ExplorationDetail{Nodes: []Node{}}
-	err := s.db.QueryRow(ctx, `SELECT e.id, e.course_id, e.quote, e.state, coalesce(l.title, ''), e.lesson_key, e.title, e.concept, e.explanation, e.created_at
+	err := s.db.QueryRow(ctx, `SELECT e.id, coalesce(e.course_id, 0), coalesce(e.paper_id, 0), coalesce(p.title, ''), e.quote, e.prefix, e.suffix, e.state,
+			coalesce(l.title, ''), e.lesson_key, e.title, e.concept, e.explanation, e.created_at
 		FROM explorations e LEFT JOIN lessons l ON l.course_id = e.course_id AND l.key = e.lesson_key
+			LEFT JOIN papers p ON p.id = e.paper_id
 		WHERE e.id = $1 AND e.user_id = $2`, id, viewer.ID).
-		Scan(&d.ID, &d.CourseID, &d.Quote, &d.State, &d.LessonTitle, &d.LessonKey, &d.Title, &d.Concept, &d.Explanation, &d.CreatedAt)
+		Scan(&d.ID, &d.CourseID, &d.PaperID, &d.PaperTitle, &d.Quote, &d.Prefix, &d.Suffix, &d.State, &d.LessonTitle, &d.LessonKey, &d.Title, &d.Concept, &d.Explanation, &d.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return d, ErrExplorationNotFound
 	}

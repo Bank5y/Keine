@@ -5,6 +5,7 @@ import { ExplorationDialogue } from '@/components/exploration-dialogue';
 import { LazyMarkdown } from '@/components/lazy-markdown';
 import { useContainScroll, useScrollLock } from '@/lib/contain-scroll';
 import type { ExplorationDetail } from '@/lib/explorations';
+import { SECTION_EVENT } from '@/lib/papers';
 import { cn, reducedMotion } from '@/lib/utils';
 
 const MS = 320;
@@ -69,6 +70,13 @@ export function ExplorationZoom({ detail, onClose, onDetail }: {
     return () => window.removeEventListener('keydown', key);
   });
 
+  // a link to a section of the paper under it closes it (#253)
+  useEffect(() => {
+    const go = () => close();
+    addEventListener(SECTION_EVENT, go);
+    return () => removeEventListener(SECTION_EVENT, go);
+  });
+
   return createPortal(
     <div ref={root} className={cn('exp-zoom', closing && 'closing')} role="dialog" aria-modal="true" aria-label={`探索：${d.title}`}>
       <div className="exp-zoom-backdrop" onClick={close} />
@@ -88,7 +96,7 @@ export function ExplorationDocument({ d }: { d: ExplorationDetail }) {
     <div className="exp-doc">
       <blockquote className="exp-doc-quote">
         <span>{d.quote}</span>
-        {d.lessonTitle ? <small>出自 {d.lessonTitle}</small> : null}
+        {d.paperTitle || d.lessonTitle ? <small>出自 {d.paperTitle || d.lessonTitle}</small> : null}
       </blockquote>
       <h2 className="exp-doc-title">{d.title}</h2>
       <p className="exp-doc-concept">{d.concept}</p>

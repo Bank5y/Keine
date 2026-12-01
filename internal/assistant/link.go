@@ -14,7 +14,8 @@ const ToolLinkCourse = "link_course"
 
 // LinkCandidate is a section of another lesson an answer may link to, as
 // the linking step shows it to the model: its label, where it is in the
-// course and its text.
+// course and its text. On a paper, it is another section of the paper
+// (#253), and Lesson is "".
 type LinkCandidate struct {
 	Label  string
 	Lesson string
@@ -50,6 +51,10 @@ const linkIntro = "此次作答提到了这些课程内容。判断哪些和当�
 	"用 link_course 只列出真正相关的小节，每条附一句话，说明这条课程内容能怎样帮读者理解当前回答，不要写两者的异同；" +
 	"判断为不相关的不要列出，都不相关时传空列表。"
 
+const paperLinkIntro = "此次作答提到了这篇论文其他节里的内容。判断哪些和当前回答真正相关：只是字面上相同、实际讲的不是一回事的，不算相关。" +
+	"用 link_course 只列出真正相关的节，每条附一句话，说明这一节能怎样帮读者理解当前回答，不要写两者的异同；" +
+	"判断为不相关的不要列出，都不相关时传空列表。"
+
 var linkSpec = ToolSpec{
 	Name:        ToolLinkCourse,
 	Description: "列出和当前回答真正相关的课程内容：每一项是候选小节的标识和一句话说明；都不相关时 links 为空列表。",
@@ -58,6 +63,17 @@ var linkSpec = ToolSpec{
 		`"required":["section","note"],"additionalProperties":false}}},"required":["links"],"additionalProperties":false}`),
 }
 
+var paperLinkSpec = ToolSpec{
+	Name:        ToolLinkCourse,
+	Description: "列出这篇论文里和当前回答真正相关的其他节：每一项是候选节的标识和一句话说明；都不相关时 links 为空列表。",
+	Parameters: json.RawMessage(`{"type":"object","properties":{"links":{"type":"array","items":{"type":"object",` +
+		`"properties":{"section":{"type":"string","description":"候选节的标识，如 s1"},"note":{"type":"string","description":"一句话说明这一节能怎样帮读者理解当前回答"}},` +
+		`"required":["section","note"],"additionalProperties":false}}},"required":["links"],"additionalProperties":false}`),
+}
+
+// onPaper tells candidates of a paper's sections from a course's.
+func onPaper(cs []LinkCandidate) bool { return len(cs) > 0 && cs[0].Lesson == "" }
+
 // CandidateRef is how the linking step names the candidate section at
 // place i.
 func CandidateRef(i int) string { return fmt.Sprintf("s%d", i+1) }
@@ -65,10 +81,17 @@ func CandidateRef(i int) string { return fmt.Sprintf("s%d", i+1) }
 // linkMessage shows the candidates to the model.
 func linkMessage(cs []LinkCandidate) string {
 	var b strings.Builder
-	b.WriteString(linkIntro)
+	intro := linkIntro
+	if onPaper(cs) {
+		intro = paperLinkIntro
+	}
+	b.WriteString(intro)
 	for i, c := range cs {
 		where := "讲「" + c.Lesson + "」"
-		if c.Section != "" {
+		switch {
+		case c.Lesson == "":
+			where = "本文 › 节「" + c.Section + "」"
+		case c.Section != "":
 			where += " › 小节「" + c.Section + "」"
 		}
 		text := strings.TrimSpace(c.Text)
@@ -135,7 +158,11 @@ func (r *analysisRun) link(ctx context.Context, msgs []Message, answer called, f
 		Message{Role: RoleUser, Content: linkMessage(cs)})
 	// the step must call link_course; a thinking model may not be forced
 	// to call a tool, so it is only asked to
-	req := Request{Model: r.run.Turn.Model, Messages: msgs, Tools: []ToolSpec{linkSpec}, ToolChoice: "required", MaxTokens: maxTokens, Thinking: r.run.Turn.Thinking}
+	spec := linkSpec
+	if onPaper(cs) {
+		spec = paperLinkSpec
+	}
+	req := Request{Model: r.run.Turn.Model, Messages: msgs, Tools: []ToolSpec{spec}, ToolChoice: "required", MaxTokens: maxTokens, Thinking: r.run.Turn.Thinking}
 	if r.run.Turn.Thinking {
 		req.ToolChoice, req.MaxTokens = "auto", maxTokensThinking
 	}

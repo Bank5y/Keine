@@ -96,3 +96,11 @@ export function libraryQuery(f: Pick<PaperFilter, 'q' | 'category' | 'sort'>): s
 
 // day is a date as the card writes it: 2022-10-06.
 export const day = (iso: string) => iso.slice(0, 10);
+
+// A link to a section of the paper being read (an answer's 本文里的相关内容,
+// #253) does not leave the page: what lies over the reader closes, and the
+// reader goes to the section once it has.
+export const SECTION_EVENT = 'keine:paper-section';
+export const goToSection = (id: string) => dispatchEvent(new CustomEvent<string>(SECTION_EVENT, { detail: id }));
+// how long what lies over the reader takes to close
+export const SECTION_DELAY = 350;

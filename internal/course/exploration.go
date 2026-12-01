@@ -61,14 +61,24 @@ func (s *Service) Explorations(ctx context.Context, viewer auth.User, courseID, 
 	if err != nil {
 		return nil, err
 	}
-	return placedExplorations(ctx, s.db, viewer.ID, courseID, l.Key, text)
+	return placedExplorations(ctx, s.db, viewer.ID, spot{courseID: courseID, lessonKey: l.Key}, text)
 }
 
-func placedExplorations(ctx context.Context, q querier, userID, courseID int64, lessonKey string, text anchor.Text) ([]Exploration, error) {
+// spot is where explorations sit: a lesson of a course (courseID and
+// lessonKey), or a paper (paperID).
+type spot struct {
+	courseID  int64
+	lessonKey string
+	paperID   int64
+}
+
+func placedExplorations(ctx context.Context, q querier, userID int64, at spot, text anchor.Text) ([]Exploration, error) {
 	rows, err := q.Query(ctx, `SELECT id, quote, prefix, suffix, state, title, concept, created_at,
 			(SELECT count(*) FROM exploration_nodes n WHERE n.exploration_id = e.id AND n.kind <> 'main')
 		FROM explorations e
-		WHERE user_id = $1 AND course_id = $2 AND lesson_key = $3 AND state = 'attached' ORDER BY created_at, id`, userID, courseID, lessonKey)
+		WHERE user_id = $1 AND state = 'attached'
+		  AND (($4 = 0 AND course_id = $2 AND lesson_key = $3) OR ($4 <> 0 AND paper_id = $4))
+		ORDER BY created_at, id`, userID, at.courseID, at.lessonKey, at.paperID)
 	if err != nil {
 		return nil, err
 	}
@@ -89,8 +99,8 @@ func placedExplorations(ctx context.Context, q querier, userID, courseID int64, 
 
 // overlapping returns ErrOverlap when r overlaps one of the user's
 // explorations shown in the lesson text.
-func overlapping(ctx context.Context, q querier, userID, courseID int64, lessonKey string, text anchor.Text, r anchor.Range) error {
-	list, err := placedExplorations(ctx, q, userID, courseID, lessonKey, text)
+func overlapping(ctx context.Context, q querier, userID int64, at spot, text anchor.Text, r anchor.Range) error {
+	list, err := placedExplorations(ctx, q, userID, at, text)
 	if err != nil {
 		return err
 	}
@@ -105,7 +115,7 @@ func overlapping(ctx context.Context, q querier, userID, courseID int64, lessonK
 // CheckOverlap returns ErrOverlap when a passage overlaps one of the
 // viewer's explorations on its lesson.
 func (s *Service) CheckOverlap(ctx context.Context, viewer auth.User, p Passage) error {
-	return overlapping(ctx, s.db, viewer.ID, p.Course.ID, p.Lesson.Key, anchor.MarkdownText(p.Lesson.Markdown), p.Range)
+	return overlapping(ctx, s.db, viewer.ID, spot{courseID: p.Course.ID, lessonKey: p.Lesson.Key}, anchor.MarkdownText(p.Lesson.Markdown), p.Range)
 }
 
 // limits on an exploration document's head, in characters (#123)
@@ -160,7 +170,7 @@ func (s *Service) Pin(ctx context.Context, viewer auth.User, courseID, lessonID 
 		if _, err := tx.Exec(ctx, "SELECT 1 FROM users WHERE id = $1 FOR UPDATE", viewer.ID); err != nil {
 			return err
 		}
-		if err := overlapping(ctx, tx, viewer.ID, courseID, l.Key, text, r); err != nil {
+		if err := overlapping(ctx, tx, viewer.ID, spot{courseID: courseID, lessonKey: l.Key}, text, r); err != nil {
 			return err
 		}
 		if err := tx.QueryRow(ctx, `INSERT INTO explorations (user_id, course_id, lesson_key, quote, prefix, suffix, title, concept, explanation, snapshot)

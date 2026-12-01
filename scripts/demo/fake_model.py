@@ -46,6 +46,12 @@ FOLLOWUP = """在文中的最小实现里，planner 的输出本身就带着工�
 这样选择权集中在规划阶段，执行阶段没有分支，整个过程可以完整重放。代价是 planner 必须在开始前就知道全部工具；下一讲的「动态规划」会让 executor 在失败后把结果交回 planner 重新规划。"""
 
 
+# a follow-up on a paper (#253) names the paper's tasks, so its answer is
+# linked to the sections that report them
+PAPER_FOLLOWUP = """ReAct 把推理和动作交替写进同一条轨迹：模型先想下一步，再调用工具，读到观察结果后接着想。
+
+在 HotpotQA 和 FEVER 上，它靠 Wikipedia API 查证据，幻觉比只用 CoT 少；在 ALFWorld 和 WebShop 这样的交互式决策任务上，它比只做动作的 Act 基线成功率高得多。"""
+
 # an exploration report (#160) answers in four tagged parts, with no tools
 REPORT = """<rep_title>Agent 的规划与执行</rep_title>
 <rep_summary>Agent 以大模型为核心，围绕一个目标自己决定下一步。它把目标拆成步骤，由 planner 规划、executor 执行。选择权集中在规划阶段，执行过程可以完整重放。</rep_summary>
@@ -145,6 +151,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 time.sleep(0.03)
             self.wfile.write((chunk({}, "stop") + "data: [DONE]\n\n").encode())
             return
+        if tools == ["link_course"]:
+            self.link(req)
+            return
         if tools != ["connection_check"] and not any(m.get("role") == "tool" for m in req.get("messages", [])):
             self.look_up(req)
             return
@@ -157,7 +166,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 time.sleep(0.5)
             # only the analysis's system prompt asks for the tagged format
             followup = "<exp_title>" not in (req["messages"][0].get("content") or "")
-            text = FOLLOWUP if followup else ANALYSIS
+            text = (PAPER_FOLLOWUP if "read_section" in tools else FOLLOWUP) if followup else ANALYSIS
             for i in range(0, len(text), 4):
                 self.wfile.write(chunk({"content": text[i:i + 4]}).encode())
                 self.wfile.flush()
@@ -223,14 +232,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body += "data: " + json.dumps({"choices": [], "usage": {"prompt_tokens": 400, "completion_tokens": 60}}) + "\n\ndata: [DONE]\n\n"
         self.wfile.write(body.encode())
 
+    def link(self, req):
+        """The linking step (ADR 0011): links the first two candidates offered."""
+        offered = re.findall(r"^\[(s\d+)\]", req["messages"][-1].get("content") or "", re.M)[:2]
+        links = [{"section": s, "note": "这里讲的内容能帮读者把回答里的说法和原处对上。"} for s in offered]
+        time.sleep(0.6)
+        call = {"index": 0, "id": "call_link", "type": "function", "function": {"name": "link_course", "arguments": json.dumps({"links": links}, ensure_ascii=False)}}
+        self.wfile.write((chunk({"tool_calls": [call]}) + chunk({}, "tool_calls") + "data: [DONE]\n\n").encode())
+        self.wfile.flush()
+
     def look_up(self, req):
-        """Calls two course tools at once: a search, and a read of another lesson."""
-        context = "".join(m.get("content") or "" for m in req["messages"] if m["role"] == "user")
-        here = re.search(r"本讲 \[([^\]]+)\]", context)
-        others = [k for k in re.findall(r"^  - .* \[([^\]]+)\]$", context, re.M) if not here or k != here.group(1)]
-        calls = [("search_course", {"query": "Agent"})]
-        if others:
-            calls.append(("read_lesson", {"lesson": others[0]}))
+        """Calls two tools at once: on a course a search and a read of another
+        lesson, on a paper a search and a read of a section."""
+        tools = [t["function"]["name"] for t in req.get("tools") or []]
+        if "read_section" in tools:
+            calls = [("search_paper", {"query": "ALFWorld"}), ("read_section", {"section": "S3.SS1"})]
+        else:
+            context = "".join(m.get("content") or "" for m in req["messages"] if m["role"] == "user")
+            here = re.search(r"本讲 \[([^\]]+)\]", context)
+            others = [k for k in re.findall(r"^  - .* \[([^\]]+)\]$", context, re.M) if not here or k != here.group(1)]
+            calls = [("search_course", {"query": "Agent"})]
+            if others:
+                calls.append(("read_lesson", {"lesson": others[0]}))
         time.sleep(0.6)
         for i, (name, args) in enumerate(calls):
             call = {"index": i, "id": f"call_{i}", "type": "function", "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)}}

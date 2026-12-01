@@ -5,6 +5,7 @@ import { ExplorationPage } from '@/components/exploration-page';
 import { useContainScroll, useScrollLock } from '@/lib/contain-scroll';
 import { closedSheet, DETENT_TOP, DRAG_COMMIT, nextSheet, type SheetEvent, type SheetState } from '@/lib/exploration-sheet';
 import type { Exploration, ExplorationDetail } from '@/lib/explorations';
+import { SECTION_EVENT } from '@/lib/papers';
 import { cn } from '@/lib/utils';
 
 // a press that moves this far is a drag, not a tap
@@ -62,6 +63,12 @@ export function ExplorationSheet({ sheet, exploration, half, send, onDismiss, on
   const [held, setHeld] = useState(body);
   if (body && body !== held) setHeld(body);
   const [dy, setDy] = useState<number | null>(null);
+  // a link to a section of the paper under it closes it (#253)
+  useEffect(() => {
+    const go = () => send({ type: 'close' });
+    addEventListener(SECTION_EVENT, go);
+    return () => removeEventListener(SECTION_EVENT, go);
+  }, [send]);
   const press = useRef<{ id: number; y: number; dragging: boolean } | null>(null);
   const box = useRef<HTMLDivElement>(null);
   const full = detent === 'full';

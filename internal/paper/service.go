@@ -250,3 +250,13 @@ func (s *Service) Get(ctx context.Context, userID, id int64) (Detail, error) {
 	err = json.Unmarshal(versions, &d.Versions)
 	return d, err
 }
+
+// Abstract is the abstract of a paper of the library by its arXiv
+// identifier, if the library has it.
+func (s *Service) Abstract(ctx context.Context, arxivID string) (string, bool) {
+	var a string
+	if err := s.db.QueryRow(ctx, "SELECT abstract FROM papers WHERE arxiv_id = $1", arxivID).Scan(&a); err != nil {
+		return "", false
+	}
+	return a, true
+}
