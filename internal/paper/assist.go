@@ -151,22 +151,18 @@ func (r TextReading) Passage(d Detail, q anchor.Quote) (p assistant.PaperPassage
 		cats = append(cats, c.Code)
 	}
 	p.Categories = strings.Join(cats, " ")
-	var top *assistant.PaperSection
-	for i := range r.Sections {
-		s := &r.Sections[i]
-		if s.Sub {
-			if top != nil && p.SectionID == top.ID && strings.Contains(s.Text, strings.TrimSpace(q.Exact)) {
-				p.Path = append(p.Path, s.Title)
+	if i, at, ok := r.place(q); ok {
+		s := r.Sections[i]
+		p.SectionID, p.Path = s.ID, []string{s.Title}
+		p.Section, marked = markRange(s.Text, at)
+		for _, sub := range r.Sections[i+1:] {
+			if !sub.Sub {
+				break
 			}
-			continue
-		}
-		top = s
-		if p.SectionID != "" {
-			continue
-		}
-		if at, ok := anchor.NewText(s.Text).Locate(q); ok {
-			p.SectionID, p.Path = s.ID, []string{s.Title}
-			p.Section, marked = markRange(s.Text, at)
+			if strings.Contains(sub.Text, strings.TrimSpace(q.Exact)) {
+				p.Path = append(p.Path, sub.Title)
+				break
+			}
 		}
 	}
 	if p.SectionID == "" && len(r.Sections) > 0 {
@@ -187,6 +183,34 @@ func (r TextReading) Passage(d Detail, q anchor.Quote) (p assistant.PaperPassage
 		}
 	}
 	return p, marked
+}
+
+// place finds a quote in the paper's text, its sections read in order as
+// one text so its surroundings tell apart the places that hold it, and
+// returns the section it is in (its place in Sections) and where in that
+// section's text.
+func (r TextReading) place(q anchor.Quote) (int, anchor.Range, bool) {
+	var whole strings.Builder
+	var tops []int
+	for i, s := range r.Sections {
+		if !s.Sub {
+			tops = append(tops, i)
+			whole.WriteString(s.Text + "\n\n")
+		}
+	}
+	at, ok := anchor.NewText(whole.String()).Locate(q)
+	if !ok {
+		return 0, anchor.Range{}, false
+	}
+	from := 0
+	for _, i := range tops {
+		n := anchor.NewText(r.Sections[i].Text).Len()
+		if at.Start < from+n {
+			return i, anchor.Range{Start: at.Start - from, End: min(at.End, from+n) - from}, true
+		}
+		from += n
+	}
+	return 0, anchor.Range{}, false
 }
 
 // markRange wraps the visible characters [r.Start, r.End) of text (as

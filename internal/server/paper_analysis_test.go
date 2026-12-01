@@ -150,3 +150,72 @@ func TestAForkAnswerOnAPaperIsLinkedToItsOtherSections(t *testing.T) {
 		t.Fatalf("history: %q", got)
 	}
 }
+
+// toolResults are the replies to the tool calls a request carries, by call id.
+func toolResults(req assistant.Request) map[string]string {
+	out := map[string]string{}
+	for _, m := range req.Messages {
+		if m.Role == assistant.RoleTool {
+			out[m.ToolCallID] = m.Content
+		}
+	}
+	return out
+}
+
+func TestThePaperToolsReadReferencesAndReachOnlyThePaper(t *testing.T) {
+	t.Parallel()
+	m := newScriptedModel(
+		toolStep([]assistant.ToolCall{
+			// [6] cites 2204.02311, in the library; [2] cites 2204.01691, only on arXiv
+			{ID: "lib", Name: "read_reference", Arguments: `{"number":6}`},
+			{ID: "api", Name: "read_reference", Arguments: `{"number":2}`},
+			{ID: "past", Name: "read_reference", Arguments: `{"number":999}`},
+			// the tools take no paper: a call naming one is refused, and
+			// another paper's words are not found
+			{ID: "other", Name: "read_section", Arguments: `{"section":"S1","paper":"hep-th/9711200"}`},
+			{ID: "search", Name: "search_paper", Arguments: `{"query":"anti-de Sitter"}`},
+		}),
+		texts(goodAnswer),
+	)
+	calls := &countedCalls{}
+	src := fakeArxiv{calls: calls, extra: map[string]paper.Meta{
+		"2204.02311": {Title: "PaLM", Abstract: "PaLM abstract from the library.", Versions: []paper.Version{{N: 1}}},
+		"2204.01691": {Title: "SayCan", Abstract: "SayCan abstract from arXiv.", Versions: []paper.Version{{N: 1}}},
+	}}
+	a := aiAppWith(t, m, false, withArxiv(src))
+	bob := a.user("bob")
+	addPaper(t, bob, "2204.02311")
+	addPaper(t, bob, "hep-th/9711200")
+	id := int(addPaper(t, bob, "2210.03629")["id"].(float64))
+	waitText(t, bob, float64(id), "ready")
+	calls.mu.Lock()
+	before := calls.n
+	calls.mu.Unlock()
+
+	events, r := postEvents(t, bob, fmt.Sprintf("/api/papers/%d/analysis", id), paperQuote(t, bob, id))
+	expectStatus(t, r, http.StatusOK)
+	if done := lastEvent(t, events); done.name != "done" {
+		t.Fatalf("analysis ended with %+v", done)
+	}
+	got := toolResults(m.calls()[1])
+	if lib := got["lib"]; !strings.HasPrefix(lib, "[6] ") || !strings.Contains(lib, "arXiv:2204.02311 的摘要：PaLM abstract from the library.") {
+		t.Errorf("read_reference of a paper in the library: %.300q", lib)
+	}
+	if api := got["api"]; !strings.HasPrefix(api, "[2] ") || !strings.Contains(api, "SayCan abstract from arXiv.") {
+		t.Errorf("read_reference of a paper only on arXiv: %.300q", api)
+	}
+	calls.mu.Lock()
+	if n := calls.n - before; n != 1 {
+		t.Errorf("arXiv asked %d times, want once (the library's abstract is not asked for)", n)
+	}
+	calls.mu.Unlock()
+	if !strings.Contains(got["past"], "没有第 999 条") {
+		t.Errorf("read_reference past the list: %.200q", got["past"])
+	}
+	if other := got["other"]; !strings.Contains(other, "参数不是合法的") || strings.Contains(other, "Sitter") {
+		t.Errorf("read_section with another paper named: %.200q", other)
+	}
+	if !strings.Contains(got["search"], "没有找到") {
+		t.Errorf("search_paper of another paper's words: %.200q", got["search"])
+	}
+}

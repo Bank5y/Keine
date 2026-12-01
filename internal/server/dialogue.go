@@ -348,7 +348,7 @@ func (l *answerLinks) onCourse(ctx context.Context, c course.Detail) assistant.L
 // onPaper recalls, for an answer, the paper's sections outside the
 // selection's, by their passages.
 func (l *answerLinks) onPaper(reading paper.TextReading) assistant.Linker {
-	l.paper = reading.Links(reading.SectionOf(anchor.Quote{Exact: l.d.Quote}))
+	l.paper = reading.Links(reading.SectionOf(anchor.Quote{Exact: l.d.Quote, Prefix: l.d.Prefix, Suffix: l.d.Suffix}))
 	return l.paper.Find
 }
 

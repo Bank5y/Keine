@@ -45,6 +45,9 @@ func NewText(s string) Text {
 	return t
 }
 
+// Len is how many visible characters the text has.
+func (t Text) Len() int { return len(t.chars) }
+
 // isSpace is whitespace as both the server and the reader skip it.
 func isSpace(r rune) bool { return unicode.IsSpace(r) || r == 0xFEFF }
 

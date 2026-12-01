@@ -114,3 +114,29 @@ func TestLinkingAnAnswerToThePapersOtherSections(t *testing.T) {
 		t.Errorf("an answer sharing no word offered %d", len(cs))
 	}
 }
+
+func TestAQuoteStandingInTwoSectionsIsPlacedByItsSurroundings(t *testing.T) {
+	d := clean(t, "react-v3")
+	r := NewReading(d.HTML, d.Outline)
+	var s4 string
+	for _, s := range r.Sections {
+		if s.ID == "S4" {
+			s4 = s.Text
+		}
+	}
+	at := strings.Index(s4, "ALFWorld")
+	if at < 30 {
+		t.Fatal("S4 does not name ALFWorld")
+	}
+	q := anchor.Quote{Exact: "ALFWorld", Prefix: s4[at-30 : at], Suffix: s4[at+8 : at+38]}
+	if got := r.SectionOf(q); got != "S4" {
+		t.Fatalf("placed in %s, want S4", got)
+	}
+	p, marked := r.Passage(Detail{}, q)
+	if !marked || !strings.Contains(p.Section, assistant.SelectedOpen+"ALFWorld"+assistant.SelectedClose) || p.SectionID != "S4" {
+		t.Errorf("passage: %s marked %v", p.SectionID, marked)
+	}
+	if got := r.SectionOf(anchor.Quote{Exact: "ALFWorld"}); got != r.Sections[0].ID {
+		t.Errorf("with no surroundings, the first place: %s", got)
+	}
+}
