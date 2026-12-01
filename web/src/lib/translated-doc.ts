@@ -8,19 +8,15 @@ import type { UnitView } from '@/lib/translation-align';
 // and cross-references kept as they are; a paragraph kept whole is one
 // span; a paragraph not translated yet stays in the original, one that
 // failed offers 重试.
-// compare: each paragraph is a row, the original on the left and its
-// translation on the right (a skeleton while it is on its way, 重试 when
-// it failed); figures, tables and display formulas span both once, a
-// caption's translation under it.
-//
-// originals are each sentence's original markup by its data-s, and a whole
-// paragraph's by its id, for the translated view's peek.
+// compare: each paragraph is a row, the original over its translation
+//(a skeleton while it is on its way, 重试 when it failed); figures,
+// tables and display formulas show once, a caption's translation under it.
 //
 // What is translated is marked data-chrome, which the annotator's text
 // map skips (#257): the text it reads is the original's that shows, so
 // annotations and selections on the original work as in the original
 // view, and a selection in the translation is mapped (originalQuote).
-export interface Laid { html: string; originals: Map<string, string> }
+export interface Laid { html: string }
 
 const sentenceSuffix = /\.s\d+$/;
 
@@ -28,18 +24,13 @@ export function translatedDoc(html: string, units: UnitView[], mode: 'translated
   const doc = new DOMParser().parseFromString(`<div>${html}</div>`, 'text/html');
   const root = doc.body.firstElementChild as HTMLElement;
   const byId = new Map(units.map((u) => [u.id, u]));
-  const originals = new Map<string, string>();
 
   // the paragraphs and captions: the parents of marked sentences
   const paragraphs = new Map<string, HTMLElement>();
   for (const s of root.querySelectorAll<HTMLElement>('span.ltx_s[data-s]')) {
     const id = s.dataset.s!;
-    originals.set(id, s.innerHTML);
     const unit = id.replace(sentenceSuffix, '');
     if (!paragraphs.has(unit) && s.parentElement) paragraphs.set(unit, s.parentElement);
-  }
-  for (const [unit, p] of paragraphs) {
-    originals.set(unit, [...p.querySelectorAll<HTMLElement>(':scope > span.ltx_s')].map((s) => s.innerHTML).join(''));
   }
 
   for (const [id, p] of paragraphs) {
@@ -99,7 +90,7 @@ export function translatedDoc(html: string, units: UnitView[], mode: 'translated
       h.append(t);
     }
   }
-  return { html: root.innerHTML, originals };
+  return { html: root.innerHTML };
 }
 
 // translateParagraph puts the unit's translation in the paragraph p, and

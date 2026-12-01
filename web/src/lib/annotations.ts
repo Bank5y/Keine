@@ -20,6 +20,8 @@ export interface Annotation {
   prefix: string;
   suffix: string;
   note: string | null;
+  // made on a paper's translation: its translated words there; '' otherwise
+  translated?: string;
   // attached: shown in the lesson text. pending: its text changed in a
   // course update and it awaits migration. changed / deleted: an excerpt
   // whose text changed / whose lesson was deleted.
@@ -46,7 +48,8 @@ export interface NoteCourse { id: number; title: string; count: number }
 export interface Notebook { annotations: NoteEntry[]; courses: NoteCourse[]; papers: NoteCourse[] }
 
 // the address that opens a paper at one of its annotations
-export const paperAnnotationURL = (paperId: number, id: number) => `/papers/${paperId}/read${ANNOTATION_HASH}${id}`;
+// (one made on the translation opens the translated view, where it shows)
+export const paperAnnotationURL = (paperId: number, id: number, translated?: string) => `/papers/${paperId}/read${translated ? '?view=translated' : ''}${ANNOTATION_HASH}${id}`;
 
 // NoteSource is what the notes page narrows to: every course and paper,
 // one course, one paper, or all the courses or all the papers.

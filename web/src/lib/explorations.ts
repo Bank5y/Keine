@@ -16,6 +16,8 @@ export interface Exploration {
   title: string;
   // the document's one sentence, which the card shows
   concept: string;
+  // made on a paper's translation: its translated words there; '' otherwise
+  translated?: string;
   // where the quote sits in the lesson text as it is now, counted in
   // non-whitespace characters like an annotation's
   range: TextRange | null;

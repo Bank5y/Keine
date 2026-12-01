@@ -53,6 +53,14 @@ export function useTextMap(root: HTMLElement | null) {
   return useMemo(() => (root ? new TextMap(root) : null), [root, version]); // eslint-disable-line react-hooks/exhaustive-deps
 }
 
+// Placeable is what a mark is found by: its original quote, where the
+// server found it, and on a paper's translation the translated words.
+export interface Placeable { quote: string; range: { start: number; end: number } | null; translated?: string }
+
+// Mapped is a selection as a mark keeps it: its quote, and where it is in
+// the original text, as the server counts ranges.
+export interface Mapped { quote: Quote | null; at: { start: number; end: number } | null }
+
 // the first line box an annotation's text sits on
 export const firstLine = (ranges: Range[]) => ranges.flatMap((r) => Array.from(r.getClientRects())).find((c) => c.width > 0 && c.height > 0) ?? null;
 
@@ -77,31 +85,37 @@ type Editing =
 // It works on a lesson (courseId and lessonId) or on a paper (paperId,
 // #252, #253). On a paper's translation (#257), mapSelection turns a
 // selection in the translated text into the original's quote it stands
-// for (null when it is not in the translation), and onAnnotations hears
-// the annotations and explorations, to show them on the translation too. lookup, on a
+// for and where it is (null when it is not in the translation), and placeQuote finds a
+// mark in the translation by that quote. The original and the translation
+// keep their marks apart: on the translation (translation) only
+// those made on it show, else only those made on the original. lookup, on a
 // paper (#258), offers 翻译 beside 分析 for a selection of the original
 // text and is the card it opens; the card's 分析 analyses the selection.
 export interface LookupArgs { quote: Quote; range: Range; analyze: () => void; close: () => void }
-export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, barSlot, onPending, mapSelection, onAnnotations, lookup }: {
+export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, barSlot, onPending, translation = false, mapSelection, placeQuote, lookup }: {
   courseId?: number; lessonId?: number; paperId?: number; root: HTMLElement | null; rail: HTMLElement | null; barSlot?: HTMLElement | null; onPending?: (n: number) => void;
-  mapSelection?: (range: Range) => Quote | null; onAnnotations?: (anns: Annotation[], exps: Exploration[]) => void; lookup?: (sel: LookupArgs) => ReactNode;
+  translation?: boolean; mapSelection?: (range: Range) => Mapped | null; placeQuote?: (q: Placeable) => Range[] | null; lookup?: (sel: LookupArgs) => ReactNode;
 }) {
   const place: Place = paperId ? { paperId } : { courseId, lessonId };
+  // the marks of the text that shows: the translation's or the original's
+  const ownText = (m: { translated?: string }) => !!m.translated === translation;
   const annotationsPath = placePath(place) + '/annotations';
   const [anns, setAnns] = useState<Annotation[]>([]);
   const map = useTextMap(root);
+  // a mark on the translation is found through the original (placeQuote), none until it can be
+  const where = (m: Placeable) => (translation ? placeQuote?.(m) ?? null : map?.place(m) ?? null);
   const placed = useMemo(() => {
     const out = new Map<number, Range[]>();
-    if (map) for (const a of anns) { const r = map.place(a); if (r) out.set(a.id, r); }
+    if (map) for (const a of anns) { const r = where(a); if (r) out.set(a.id, r); }
     return out;
-  }, [map, anns]);
+  }, [map, anns, placeQuote]); // eslint-disable-line react-hooks/exhaustive-deps
   // the reader's explorations on the lesson
   const [exps, setExps] = useState<Exploration[]>([]);
   const placedExps = useMemo(() => {
     const out = new Map<number, Range[]>();
-    if (map) for (const e of exps) { const r = map.place(e); if (r) out.set(e.id, r); }
+    if (map) for (const e of exps) { const r = where(e); if (r) out.set(e.id, r); }
     return out;
-  }, [map, exps]);
+  }, [map, exps, placeQuote]); // eslint-disable-line react-hooks/exhaustive-deps
   // the exploration whose card is picked; reveal: bring its card into view
   const [activeExp, setActiveExp] = useState<number | null>(null);
   const [reveal, setReveal] = useState(0);
@@ -153,7 +167,7 @@ export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, bar
     api<{ annotations: Annotation[] }>('GET', annotationsPath)
       .then((r) => {
         if (!alive) return;
-        setAnns(r.annotations.filter((a) => a.state === 'attached'));
+        setAnns(r.annotations.filter((a) => a.state === 'attached' && ownText(a)));
         onPending?.(r.annotations.filter((a) => a.state === 'pending').length);
       }).catch(() => {});
     return () => { alive = false; };
@@ -161,7 +175,7 @@ export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, bar
 
   useEffect(() => {
     let alive = true;
-    listExplorations(place).then((list) => { if (alive) setExps(list); }).catch(() => {});
+    listExplorations(place).then((list) => { if (alive) setExps(list.filter(ownText)); }).catch(() => {});
     return () => { alive = false; };
   }, [annotationsPath]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -183,8 +197,6 @@ export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, bar
     if (!reveal || activeExp == null) return;
     document.querySelector(`.exp-card[data-exploration="${activeExp}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }, [reveal]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  useEffect(() => { onAnnotations?.(anns, exps); }, [anns, exps]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // paint
   useEffect(() => {
@@ -240,13 +252,18 @@ export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, bar
     if (!s || s.isCollapsed || !s.rangeCount) { setPick(null); return; }
     const range = s.getRangeAt(0);
     const inside = root.contains(range.commonAncestorContainer);
-    const quote = inside ? mapSelection?.(range) ?? map.quote(range) : null;
-    if (!quote) { setPick(null); return; }
+    // on the translation, only what maps to the original: a selection
+    // of the original in the bilingual view is the original's, not marked there
+    const mapped = inside ? (translation ? mapSelection?.(range) ?? null : { quote: map.quote(range), at: map.rangeOf(range) }) : null;
+    const quote = mapped?.quote;
+    if (!mapped || !quote) { setPick(null); return; }
     setOpen(null);
     setEditing(null);
     setLooking(null);
     sheetDispatch({ type: 'tapText' });
-    setPick({ spot: spotOf(range.getBoundingClientRect()), quote, range: range.cloneRange(), overlaps: !!overlapping(map.rangeOf(range), expsRef.current) });
+    // as the server tells it: by where the selection is in the original
+    const overlaps = !!overlapping(mapped.at, expsRef.current);
+    setPick({ spot: spotOf(range.getBoundingClientRect()), quote, range: range.cloneRange(), overlaps });
   }, !!map && !!root);
 
   // a click on annotated text opens what lies under it, and picks its card
@@ -423,7 +440,7 @@ export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, bar
               <span className="ann-sep" />
               <span className="ann-acts">
                 {a.note ? null : <button type="button" className="ann-btn" onClick={() => startNote(a)}><NotebookPen />写笔记</button>}
-                <AnalyzeButton unavailable={unavailable || (overlapping(a.range, exps) ? OVERLAP_TEXT : '')} onAnalyze={() => analyze({ quote: a.quote, prefix: a.prefix, suffix: a.suffix }, placed.get(a.id) ?? [])} />
+                <AnalyzeButton unavailable={unavailable || (overlapping(a.range, exps) ? OVERLAP_TEXT : '')} onAnalyze={() => analyze({ quote: a.quote, prefix: a.prefix, suffix: a.suffix, ...(a.translated ? { translated: a.translated } : {}) }, placed.get(a.id) ?? [])} />
                 <button type="button" className="ann-btn danger" onClick={() => remove(a.id)}><Trash2 />删除</button>
               </span>
             </div>

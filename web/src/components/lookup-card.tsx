@@ -52,6 +52,7 @@ export function LookupCard({ paperId, text, sentence, sentenceIds, wordSentenceI
         {note ? <p className="lk-fallback" role="status">{note}</p> : null}
         {look.found ? <EntryBody r={look} /> : <p className="lk-wait">{notFoundNote(look, text, mode)}</p>}
         <SentenceMeaning paperId={paperId} text={sentence} ids={wordSentenceIds} units={units} ai={mode === 'ai'} />
+        {look.found && look.contextual ? <div className="lk-contextual"><span className="lk-contextual-label">上下文释义</span><p>{look.contextual}</p></div> : null}
       </>
     );
   }
@@ -76,7 +77,8 @@ function notFoundNote(r: Result, text: string, mode: LookupMode): string {
 }
 
 // EntryBody is a word's, phrase's or proper noun's card body: each field
-// the result has.
+// the result has but its meaning in the sentence, which the card shows
+// last, boxed off.
 function EntryBody({ r }: { r: Result }) {
   const { main, web } = splitSenses(r.senses);
   return (
@@ -93,7 +95,6 @@ function EntryBody({ r }: { r: Result }) {
           {r.entity.intro ? <p className="lk-intro">{r.entity.intro}</p> : null}
         </>
       ) : null}
-      {r.contextual ? <p className="lk-contextual">{r.contextual}</p> : null}
       {main.length ? <ul className="lk-senses">{main.map((s, i) => <SenseLine key={i} s={s} />)}</ul> : null}
       {web.length ? (
         <details className="lk-web">

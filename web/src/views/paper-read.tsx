@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowLeft, Check, Languages, List, RotateCw } from 'lucide-react';
+import { ArrowLeft, Check, Languages, List, Maximize2, Minimize2, Replace, Rows2, RotateCw } from 'lucide-react';
 import { OnPageSide, OnPageToc, type TocItem } from '@/components/on-page-toc';
 import { toast } from 'sonner';
-import { Annotator, type LookupArgs } from '@/components/annotator';
+import { Annotator, type LookupArgs, type Mapped, type Placeable } from '@/components/annotator';
 import { LookupCard } from '@/components/lookup-card';
 import { Empty } from '@/components/common';
 import { Drawer } from '@/components/drawer';
@@ -17,9 +17,8 @@ import { useLessonBar } from '@/lib/use-lesson-bar';
 import { useNarrow } from '@/lib/use-narrow';
 import { cn } from '@/lib/utils';
 import { spanOf, translatedDoc, translatedSentences } from '@/lib/translated-doc';
-import { alignment, headingTitles, linkedOf, originalSentences, type UnitView } from '@/lib/translation-align';
-import { lookName, TextMap, type Annotation, type Quote } from '@/lib/annotations';
-import type { Exploration } from '@/lib/explorations';
+import { alignment, findAcross, headingTitles, linkedOf, originalSentences, type UnitView } from '@/lib/translation-align';
+import { TextMap } from '@/lib/annotations';
 import { estimateText, translating, type Translation, type TranslationView } from '@/lib/translation';
 import { useLookupMode } from '@/lib/session';
 
@@ -30,11 +29,14 @@ interface PaperText { id: number; source: string; version?: number; html: string
 const LINE = 150;
 
 type View = 'original' | 'translated' | 'compare';
-const VIEW_KEY = 'keine:paper-view';
+const WIDE_KEY = 'keine:paper-wide';
 
-// PaperReadView reads a paper: its text with the section outline at the
-// right, no course sidebar (#242), in one of three views (#256): the
-// original, the translated text, or both side by side.
+// PaperReadView reads a paper as a lesson is read: the way back at
+// the left, the text, the section outline at the right. A glass dock at
+// the bottom right picks the view (#256): the original, as it opens, the
+// translation in its place, or both, each paragraph over its translation;
+// and widens the text, the outline tucked into a tab at the right edge
+// that slides it out when pointed at.
 export function PaperReadView({ id }: { id: number }) {
   const narrow = useNarrow();
   const barShown = useLessonBar(narrow);
@@ -50,10 +52,14 @@ export function PaperReadView({ id }: { id: number }) {
   const [rail, setRail] = useState<HTMLElement | null>(null);
   const asked = useRef(false);
   const tr = useTranslation(id, status?.state === 'ready');
-  const [chosen, setChosen] = useState<View>(() => (localStorage.getItem(VIEW_KEY) as View | null) ?? 'original');
+  // the original, unless a link asks for the translation (an annotation made on it, from the notes page)
+  const [chosen, setChosen] = useState<View>(() => (new URLSearchParams(location.search).get('view') === 'translated' ? 'translated' : 'original'));
+  const [wide, setWide] = useState(() => localStorage.getItem(WIDE_KEY) === '1');
+  const widen = (v: boolean) => { setWide(v); localStorage.setItem(WIDE_KEY, v ? '1' : ''); };
   // the translated views need a translation that has started
   const view: View = tr.units ? chosen : 'original';
-  const choose = (v: View) => { setChosen(v); localStorage.setItem(VIEW_KEY, v); };
+  // a pick is not kept: the paper opens as the original next time
+  const choose = (v: View) => setChosen(v);
 
   const load = () => api<{ paper: PaperDetail; text: TextStatus }>('GET', `/api/papers/${id}`).then((r) => {
     setP(r.paper);
@@ -95,22 +101,37 @@ export function PaperReadView({ id }: { id: number }) {
   const align = useMemo(() => alignment(tr.units ?? []), [tr.units]);
   const titles = useMemo(() => (view === 'translated' && tr.units ? headingTitles(tr.units) : undefined), [view, tr.units]);
   const linked = useLinked(body, align, view === 'compare');
-  const peek = usePeek(body, laid?.originals, view === 'translated');
   // the original text, out of sight, which a selection in the translation
   // is mapped onto (#257)
   const [orig, setOrig] = useState<HTMLDivElement | null>(null);
   // (without its ids, which the text that shows keeps)
   const origHTML = useMemo(() => ({ __html: laid ? (text?.html ?? '').replace(/\sid="[^"]*"/g, '') : '' }), [laid, text]);
-  const mapSelection = (range: Range): Quote | null => {
+  const mapSelection = (range: Range): Mapped | null => {
     if (!body.current || !orig) return null;
     const ids = translatedSentences(range, body.current);
     if (!ids.length) return null;
     const r = spanOf(orig, originalSentences(ids, align));
-    const q = r ? new TextMap(orig).quote(r) : null;
-    return q && { ...q, translated: range.toString().trim() };
+    const map = new TextMap(orig);
+    const q = r ? map.quote(r) : null;
+    return q && { quote: { ...q, translated: range.toString().trim() }, at: map.rangeOf(r!) };
   };
-  const [anns, setAnns] = useState<Annotation[]>([]);
-  const [exps, setExps] = useState<Exploration[]>([]);
+  // a mark made on the translation, found there: the translated
+  // sentences of the original ones its quote is in, narrowed to its
+  // translated words when they are still there
+  const placeQuote = useMemo(() => {
+    if (!laid || !orig) return undefined;
+    const map = new TextMap(orig);
+    return (q: Placeable): Range[] | null => {
+      const root = body.current;
+      const ranges = map.place(q);
+      if (!root || !ranges) return null;
+      const ids = [...orig.querySelectorAll<HTMLElement>('.ltx_s[data-s]')].filter((s) => ranges.some((r) => r.intersectsNode(s))).map((s) => s.dataset.s!);
+      const els = [...new Set(ids.flatMap((i) => linkedOf(align, i).trans))]
+        .flatMap((id) => [...root.querySelectorAll<HTMLElement>(`.ltx_s.tr[data-s="${CSS.escape(id)}"]`)]);
+      if (!els.length) return null;
+      return (q.translated && narrowed(els, q.translated)) || els.map((el) => { const r = document.createRange(); r.selectNodeContents(el); return r; });
+    };
+  }, [laid, orig, align]);
   // 翻译 on a selection of the original (#258): the sentences it covers,
   // and the one it starts in, formulas as TeX
   const lookup = ({ quote, range, analyze, close }: LookupArgs) => {
@@ -125,7 +146,6 @@ export function PaperReadView({ id }: { id: number }) {
     return <LookupCard paperId={id} text={quote.quote} sentence={sentence} sentenceIds={spans.map((el) => el.dataset.s!)}
       wordSentenceIds={spans.slice(0, 1).map((el) => el.dataset.s!)} units={tr.units} onAnalyze={analyze} onClose={close} />;
   };
-  useTranslatedMarks(body, orig, anns, exps, align, laid?.html);
 
   const markRead = async (v: boolean) => {
     try {
@@ -151,6 +171,7 @@ export function PaperReadView({ id }: { id: number }) {
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const html = useMemo(() => ({ __html: laid?.html ?? text?.html ?? '' }), [text, laid]);
   const outlineNav = <OnPageToc title={p?.title ?? '论文'} items={outlineItems(text?.outline ?? [], titles)} active={active} onPick={jump} onTop={() => setDrawer(false)} />;
+  const activeLabel = outlineItems(text?.outline ?? [], titles).find((i) => i.id === active)?.label ?? '目录';
   // a failed unit's 重试, in the text
   const onText = (e: ReactMouseEvent) => {
     const b = (e.target as Element).closest<HTMLElement>('[data-retry]');
@@ -160,7 +181,7 @@ export function PaperReadView({ id }: { id: number }) {
   };
 
   return (
-    <div className={cn('page enter docs paper-docs', view === 'original' && 'with-notes', view === 'compare' && 'compare')}>
+    <div className={cn('page enter docs paper-docs with-notes', view === 'compare' && 'compare', wide && !narrow && 'wide')}>
       {narrow ? createPortal(
         <header className={cn('lesson-bar', !barShown && 'away')} inert={!barShown}>
           <Link className="lesson-bar-btn" href={`/papers/${id}`} aria-label="返回论文"><ArrowLeft /></Link>
@@ -169,19 +190,15 @@ export function PaperReadView({ id }: { id: number }) {
         </header>,
         document.body,
       ) : null}
+      <aside className="docs-side docs-left paper-left" aria-label="返回">
+        <Link className="back" href={`/papers/${id}`}><ArrowLeft />返回论文</Link>
+      </aside>
       <div className="docs-main">
-        <div className="paper-bar">
-          {narrow ? null : <Link className="back" href={`/papers/${id}`}><ArrowLeft />论文</Link>}
-          <ViewSwitch view={view} onChoose={choose} t={tr.view} onStart={tr.start} />
-          <span className="paper-bar-gap" />
-          {!narrow && text ? <Button variant="ghost" size="sm" className="paper-outline-btn" onClick={() => setDrawer(true)}><List />目录</Button> : null}
-          {p ? <ReadButton read={read} onToggle={() => markRead(!read)} /> : null}
-        </div>
         {err ? <Empty glyph="阙" title={err} /> : null}
         {!err && status && !text ? <Waiting p={p} status={status} onRetry={retry} /> : null}
         {text ? (
           <article className={cn('paper-doc fresh', view !== 'original' && `view-${view}`)} onClick={onText}
-            onMouseOver={(e) => { preview.onOver(e); linked.onOver(e); peek.onOver(e); }} onMouseOut={(e) => { preview.onOut(e); linked.onOut(e); peek.onOut(e); }}>
+            onMouseOver={(e) => { preview.onOver(e); linked.onOver(e); }} onMouseOut={(e) => { preview.onOut(e); linked.onOut(e); }}>
             <div className="paper-text" ref={(el) => { body.current = el; setTextEl(el); }} dangerouslySetInnerHTML={html} />
             <div className="paper-source">{textSource({ state: 'ready', source: text.source as 'arxiv' | 'ar5iv', version: text.version, personal: false })} · <a href={arxivURL(p?.arxivId ?? '', 'abs')} target="_blank" rel="noreferrer">在 arXiv 查看</a></div>
             <div className="done-bar">
@@ -190,44 +207,80 @@ export function PaperReadView({ id }: { id: number }) {
             </div>
           </article>
         ) : null}
-        {text ? <Annotator key={`annotations-${text.id}-${view}`} paperId={id} root={textEl} rail={view === 'original' ? rail : null}
-          mapSelection={view === 'original' ? undefined : mapSelection} onAnnotations={(a, e) => { setAnns(a); setExps(e); }} lookup={lookup} /> : null}
+        {text ? <Annotator key={`annotations-${text.id}-${view}`} paperId={id} root={textEl} rail={rail} translation={view !== 'original'}
+          mapSelection={view === 'original' ? undefined : mapSelection} placeQuote={view === 'original' ? undefined : placeQuote} lookup={lookup} /> : null}
         {laid ? <div className="paper-text paper-original" ref={setOrig} hidden aria-hidden dangerouslySetInnerHTML={origHTML} /> : null}
         {!err && !status ? <ReaderSkeleton /> : null}
       </div>
       <aside className="docs-notes" ref={setRail} aria-label="笔记" />
       <OnPageSide label="目录">{text ? outlineNav : null}</OnPageSide>
+      {/* over the page, out of its entrance animation's transform, which would hold them */}
+      {text && wide && !narrow ? createPortal(
+        <aside className="toc-tab" aria-label="目录">
+          <span className="toc-tab-face"><List /><span>{activeLabel}</span></span>
+          <div className="toc-tab-panel">{outlineNav}</div>
+        </aside>,
+        document.body,
+      ) : null}
       <Drawer open={drawer} onOpenChange={setDrawer} side="right" title="目录">{outlineNav}</Drawer>
+      {text ? createPortal(<Dock view={view} onChoose={choose} t={tr.view} onStart={tr.start} wide={wide} onWide={narrow ? null : () => widen(!wide)} onToc={narrow ? null : () => setDrawer(true)} />, document.body) : null}
       {preview.shown ? <PreviewBox {...preview.shown} onEnter={preview.keep} onLeave={preview.hide} /> : null}
-      {peek.shown ? <PreviewBox kind="ref" {...peek.shown} onEnter={() => {}} onLeave={peek.hide} /> : null}
     </div>
   );
 }
 
-// ViewSwitch picks how the text shows: the original, or once the full
-// translation has started the translation or both side by side. Before,
-// 翻译全文 with what it is expected to cost; while it runs, its progress.
-function ViewSwitch({ view, onChoose, t, onStart }: { view: View; onChoose: (v: View) => void; t: TranslationView | null; onStart: () => void }) {
+// Dock is the glass dock at the bottom right. 翻译 opens, above
+// it, the translation in the original's place and both, one over the
+// other (picked again, back to the original); before the full translation
+// has started, 翻译全文 with what it is expected to cost; while it runs,
+// its progress. Below, 宽屏 widens the text, and where the outline has no
+// column, 目录 opens it.
+function Dock({ view, onChoose, t, onStart, wide, onWide, onToc }: {
+  view: View; onChoose: (v: View) => void; t: TranslationView | null; onStart: () => void;
+  wide: boolean; onWide: (() => void) | null; onToc: (() => void) | null;
+}) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
   const none = !t || t.translation.state === 'none';
   // the full translation is the AI path's (#276)
   const ai = useLookupMode() === 'ai';
-  const item = (v: View, label: string) => (
-    <button type="button" role="radio" aria-checked={view === v} className={view === v ? 'active' : undefined}
-      disabled={v !== 'original' && none} title={v !== 'original' && none ? '全文翻译后可用' : undefined} onClick={() => onChoose(v)}>{label}</button>
+  useEffect(() => {
+    if (!open) return undefined;
+    const away = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    document.addEventListener('pointerdown', away);
+    addEventListener('keydown', esc);
+    return () => { document.removeEventListener('pointerdown', away); removeEventListener('keydown', esc); };
+  }, [open]);
+  const pick = (v: View) => { onChoose(view === v ? 'original' : v); setOpen(false); };
+  const item = (v: View, label: string, icon: React.ReactNode) => (
+    <button type="button" className={cn('dock-btn', view === v && 'on')} role="radio" aria-checked={view === v} aria-label={label} title={label} onClick={() => pick(v)} tabIndex={open ? 0 : -1}>{icon}</button>
   );
   return (
-    <>
-      <div className="view-switch" role="radiogroup" aria-label="视图">
-        {item('original', '原文')}{item('translated', '转换')}{item('compare', '对照')}
+    <div className="paper-dock" ref={box}>
+      <div className={cn('dock-more', open && 'open')} role="radiogroup" aria-label="视图" inert={!open}>
+        {none ? (
+          <div className="dock-start">
+            {t?.estimate ? <Button variant="ghost" size="sm" disabled={!ai} onClick={() => { onStart(); }}><Languages />翻译全文</Button> : null}
+            <span className="dock-note">{!t?.estimate ? '全文翻译暂不可用' : ai ? estimateText(t.estimate) : '要在「我的」里开启 AI 释义'}</span>
+          </div>
+        ) : (
+          <>
+            <TranslationProgress t={t.translation} />
+            {item('compare', '双语对照', <Rows2 />)}
+            {item('translated', '译文替换原文', <Replace />)}
+          </>
+        )}
       </div>
-      {none && t?.estimate ? (
-        <span className="paper-translate">
-          <Button variant="ghost" size="sm" disabled={!ai} onClick={onStart}><Languages />翻译全文</Button>
-          <span className="paper-translate-cost">{ai ? estimateText(t.estimate) : '要在「我的」里开启 AI 释义'}</span>
-        </span>
-      ) : null}
-      {t && !none ? <TranslationProgress t={t.translation} /> : null}
-    </>
+      <div className="dock-bar">
+        <button type="button" className={cn('dock-btn', (view !== 'original' || open) && 'on')} aria-expanded={open} aria-label="翻译" title="翻译" onClick={() => setOpen((o) => !o)}>
+          <Languages />
+          {t && translating(t.translation) ? <span className="dock-dot" /> : null}
+        </button>
+        {onWide ? <button type="button" className={cn('dock-btn dock-wide', wide && 'on')} aria-pressed={wide} aria-label={wide ? '退出宽屏' : '宽屏'} title={wide ? '退出宽屏' : '宽屏'} onClick={onWide}>{wide ? <Minimize2 /> : <Maximize2 />}</button> : null}
+        {onToc ? <button type="button" className="dock-btn dock-toc" aria-label="目录" title="目录" onClick={onToc}><List /></button> : null}
+      </div>
+    </div>
   );
 }
 
@@ -245,33 +298,6 @@ function TranslationProgress({ t }: { t: Translation }) {
       {what}
     </span>
   );
-}
-
-// useTranslatedMarks shows the reader's annotations and explorations on
-// the translation (#257): each translated sentence whose original one
-// touches, an annotation's in its look, fainter, with a mark when it has a
-// note; an exploration's raised faintly, as its passage is in the original.
-function useTranslatedMarks(body: React.RefObject<HTMLDivElement | null>, orig: HTMLDivElement | null, anns: Annotation[], exps: Exploration[], align: Map<string, { orig: string[]; trans: string[] }>, html: string | undefined) {
-  useEffect(() => {
-    const root = body.current;
-    if (!root || !orig || !html) return undefined;
-    const map = new TextMap(orig);
-    const marked: HTMLElement[] = [];
-    const mark = (at: { quote: string; range: { start: number; end: number } | null }, classes: string[]) => {
-      const ranges = map.place(at);
-      if (!ranges) return;
-      const ids = [...orig.querySelectorAll<HTMLElement>('.ltx_s[data-s]')].filter((s) => ranges.some((r) => r.intersectsNode(s))).map((s) => s.dataset.s!);
-      for (const id of new Set(ids.flatMap((i) => linkedOf(align, i).trans))) {
-        for (const el of root.querySelectorAll<HTMLElement>(`.ltx_s.tr[data-s="${CSS.escape(id)}"]`)) {
-          el.classList.add(...classes);
-          marked.push(el);
-        }
-      }
-    };
-    for (const a of anns) mark(a, ['ann-faint', `ann-faint-${lookName(a)}`, ...(a.note ? ['ann-faint-note'] : [])]);
-    for (const e of exps) mark(e, ['ann-faint', 'ann-faint-exploration']);
-    return () => marked.forEach((el) => el.classList.remove(...[...el.classList].filter((c) => c.startsWith('ann-faint'))));
-  }, [body, orig, anns, exps, align, html]);
 }
 
 // useTranslation follows the reader's translation of the paper, once the
@@ -331,39 +357,20 @@ function useLinked(body: React.RefObject<HTMLDivElement | null>, align: Map<stri
   };
 }
 
-// usePeek shows, in the translated view, a sentence's original once the
-// reader has held the pointer on it for half a second.
-function usePeek(body: React.RefObject<HTMLDivElement | null>, originals: Map<string, string> | undefined, on: boolean) {
-  const [shown, setShown] = useState<{ html: string; x: number; y: number; below: boolean } | null>(null);
-  const timer = useRef(0);
-  const hide = () => { clearTimeout(timer.current); setShown(null); };
-  useEffect(() => hide, [on]);
-  return {
-    shown: on ? shown : null,
-    hide,
-    onOver: (e: ReactMouseEvent) => {
-      const s = (e.target as Element).closest<HTMLElement>('.ltx_s.tr[data-s]');
-      if (!on || !s || !body.current?.contains(s) || !originals || !matchMedia('(hover: hover)').matches) return;
-      if ((e.target as Element).closest('a.ltx_ref, .ltx_note_mark')) return;
-      clearTimeout(timer.current);
-      timer.current = window.setTimeout(() => {
-        const html = originals.get(s.dataset.s!);
-        if (!html) return;
-        const r = s.getBoundingClientRect();
-        const below = r.top < innerHeight / 2;
-        setShown({ html, x: Math.min(Math.max(e.clientX, 180), innerWidth - 180), y: below ? r.bottom + 8 : r.top - 8, below });
-      }, 500);
-    },
-    onOut: (e: ReactMouseEvent) => {
-      if ((e.target as Element).closest('.ltx_s.tr[data-s]')) { clearTimeout(timer.current); setShown(null); }
-    },
-  };
-}
-
-function ReadButton({ read, onToggle }: { read: boolean; onToggle: () => void }) {
-  return read
-    ? <Button variant="ghost" size="sm" className="read-mark done" onClick={onToggle} title="标为未读"><Check />已读</Button>
-    : <Button variant="outline" size="sm" className="read-mark" onClick={onToggle}><Check />标为已读</Button>;
+// narrowed is the ranges of the translated words in the sentences els,
+// read in order; null when they are not there.
+function narrowed(els: HTMLElement[], words: string): Range[] | null {
+  const nodes: Text[] = [];
+  for (const el of els) {
+    const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let n = w.nextNode(); n; n = w.nextNode()) nodes.push(n as Text);
+  }
+  const at = findAcross(nodes.map((n) => n.data), words);
+  if (!at) return null;
+  const r = document.createRange();
+  r.setStart(nodes[at.start[0]], at.start[1]);
+  r.setEnd(nodes[at.end[0]], at.end[1]);
+  return [r];
 }
 
 // outlineItems is a paper's outline as its toc's items: each section,

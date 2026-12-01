@@ -49,6 +49,9 @@ type Annotation struct {
 	Suffix string          `json:"suffix"`
 	Note   *string         `json:"note"`
 	State  AnnotationState `json:"state"`
+	// Translated is, on a paper, the translated words it was made on in
+	// the translation; '' on the original and on a lesson.
+	Translated string `json:"translated"`
 	// PreviousTextID is, while pending, the previous text the annotation was
 	// last shown in (see PreviousTexts); nil when it has none.
 	PreviousTextID *int64 `json:"previousTextId"`
@@ -68,6 +71,8 @@ type NewAnnotation struct {
 	Suffix string `json:"suffix"`
 	// Note is optional; a blank one is no note.
 	Note string `json:"note"`
+	// Translated: made on a paper's translation, its words there
+	Translated string `json:"translated"`
 }
 
 // AnnotationStyle restyles an annotation.
@@ -104,12 +109,12 @@ func (s *Service) annotatable(ctx context.Context, viewer auth.User, courseID, l
 	return l, anchor.MarkdownText(l.Markdown), nil
 }
 
-const annotationColumns = "id, style, color, quote, prefix, suffix, note, state, previous_text_id, created_at, updated_at"
+const annotationColumns = "id, style, color, quote, prefix, suffix, note, state, translated, previous_text_id, created_at, updated_at"
 
 // scanAnnotation scans annotationColumns into a, after any leading columns
 // into lead.
 func scanAnnotation(row pgx.Row, a *Annotation, lead ...any) error {
-	return row.Scan(append(lead, &a.ID, &a.Style, &a.Color, &a.Quote, &a.Prefix, &a.Suffix, &a.Note, &a.State,
+	return row.Scan(append(lead, &a.ID, &a.Style, &a.Color, &a.Quote, &a.Prefix, &a.Suffix, &a.Note, &a.State, &a.Translated,
 		&a.PreviousTextID, &a.CreatedAt, &a.UpdatedAt)...)
 }
 
@@ -119,6 +124,10 @@ func validQuote(quote, prefix, suffix string) bool {
 	return anchor.NewText(quote).String() != "" && utf8.RuneCountInString(quote) <= maxQuote &&
 		utf8.RuneCountInString(prefix) <= maxContext && utf8.RuneCountInString(suffix) <= maxContext
 }
+
+// ValidTranslated tells whether a mark's translated words may be stored:
+// within a quote's limit.
+func ValidTranslated(s string) bool { return utf8.RuneCountInString(s) <= maxQuote }
 
 // locate finds an attached annotation in the lesson text.
 func locate(text anchor.Text, a *Annotation) {

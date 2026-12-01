@@ -68,3 +68,26 @@ export function originalSentences(selected: string[], a: Map<string, Linked>): s
   }
   return out;
 }
+
+// findAcross finds words, whitespace aside, in texts read one after the
+// other (the text nodes of a mark's translated sentences, ): where they
+// start and end, each as [which text, offset in it]; null when they are
+// not there.
+export function findAcross(texts: string[], words: string): { start: [number, number]; end: [number, number] } | null {
+  const want = words.replace(/\s+/g, '');
+  if (!want) return null;
+  // the texts' non-space characters, each with where it is
+  const at: [number, number][] = [];
+  let hay = '';
+  texts.forEach((t, i) => {
+    for (let j = 0; j < t.length; j++) {
+      if (/\s/.test(t[j])) continue;
+      hay += t[j];
+      at.push([i, j]);
+    }
+  });
+  const i = hay.indexOf(want);
+  if (i < 0) return null;
+  const last = at[i + want.length - 1];
+  return { start: at[i], end: [last[0], last[1] + 1] };
+}

@@ -50,13 +50,17 @@ func (s *Service) AnnotatePaper(ctx context.Context, viewer auth.User, paperID i
 		}
 		note = &in.Note
 	}
+	translated := strings.TrimSpace(in.Translated)
+	if !ValidTranslated(translated) {
+		return Annotation{}, ErrBadInput
+	}
 	a := Annotation{Quote: in.Quote, Prefix: in.Prefix, Suffix: in.Suffix, State: AnnotationAttached}
 	if locate(text, &a); a.Range == nil {
 		return Annotation{}, ErrQuoteNotFound
 	}
 	err = scanAnnotation(s.db.QueryRow(ctx, `
-		INSERT INTO annotations (user_id, paper_id, style, color, quote, prefix, suffix, note)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING `+annotationColumns,
-		viewer.ID, paperID, in.Style, color, in.Quote, in.Prefix, in.Suffix, note), &a)
+		INSERT INTO annotations (user_id, paper_id, style, color, quote, prefix, suffix, note, translated)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING `+annotationColumns,
+		viewer.ID, paperID, in.Style, color, in.Quote, in.Prefix, in.Suffix, note, translated), &a)
 	return a, err
 }

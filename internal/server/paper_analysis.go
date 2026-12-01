@@ -67,11 +67,16 @@ func (s *Server) analyzePaper(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := anchor.Quote{Exact: in.Quote, Prefix: in.Prefix, Suffix: in.Suffix}
-	if !writeExplorationError(w, r, s.courses.CheckPaperOverlap(ctx, viewer, id, anchor.NewText(paper.TextOf(t.HTML)), q)) {
+	translated := strings.TrimSpace(in.Translated)
+	if !course.ValidTranslated(translated) {
+		writeExplorationError(w, r, course.ErrBadInput)
+		return
+	}
+	if !writeExplorationError(w, r, s.courses.CheckPaperOverlap(ctx, viewer, id, anchor.NewText(paper.TextOf(t.HTML)), q, translated)) {
 		return
 	}
 	passage, marked := reading.Passage(d, q)
-	passage.Translated = strings.TrimSpace(in.Translated)
+	passage.Translated = translated
 	if !marked {
 		slog.Info("selection not marked in a section of the paper", "paper", id, "section", passage.SectionID)
 	}
@@ -112,7 +117,7 @@ func (s *Server) analyzePaper(w http.ResponseWriter, r *http.Request) {
 		snapshot.Messages = append(snapshot.Messages, snapshotMessage{Role: m.Role, Content: m.Content})
 	}
 	analysisID := s.staged.keep(viewer.ID, stagedAnalysis{
-		paperID: id, quote: q, analysis: a, snapshot: snapshot, until: s.opts.Now().Add(analysisTTL),
+		paperID: id, quote: q, translated: translated, analysis: a, snapshot: snapshot, until: s.opts.Now().Add(analysisTTL),
 		meta: newTurnMeta(turn, prompt, meta),
 	})
 	_ = sse.send("done", analysisDone{AnalysisID: analysisID, Analysis: a, Degraded: meta.Degraded, Sources: meta.Sources})
@@ -150,7 +155,7 @@ func (s *Server) pinPaperExploration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	e, err := s.courses.PinPaper(r.Context(), user, id, text, course.Pin{
-		Quote: a.quote, Title: a.analysis.Title, Concept: a.analysis.Concept, Explanation: a.analysis.Explanation,
+		Quote: a.quote, Translated: a.translated, Title: a.analysis.Title, Concept: a.analysis.Concept, Explanation: a.analysis.Explanation,
 		Snapshot: a.snapshot, Reply: a.analysis.Reply(), Meta: a.meta,
 	})
 	if !writeExplorationError(w, r, err) {

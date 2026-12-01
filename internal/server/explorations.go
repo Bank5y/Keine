@@ -24,12 +24,14 @@ type stagedAnalysis struct {
 	courseID, lessonID int64
 	// paperID is the paper it was made on, when it was (courseID and
 	// lessonID are then 0)
-	paperID  int64
-	quote    anchor.Quote
-	analysis assistant.Analysis
-	snapshot analysisSnapshot
-	meta     turnMeta
-	until    time.Time
+	paperID int64
+	quote   anchor.Quote
+	// translated: the paper's translated words it was asked on
+	translated string
+	analysis   assistant.Analysis
+	snapshot   analysisSnapshot
+	meta       turnMeta
+	until      time.Time
 }
 
 // analysisSnapshot is the request an analysis ran on, as an exploration

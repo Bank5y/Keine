@@ -40,6 +40,9 @@ type Exploration struct {
 	Title  string           `json:"title"`
 	// Concept is the document's one sentence the card shows
 	Concept string `json:"concept"`
+	// Translated is, on a paper, the translated words it was made on in
+	// the translation; '' on the original and on a lesson.
+	Translated string `json:"translated"`
 	// Range is where the quote sits in the lesson text as it is now.
 	Range *anchor.Range `json:"range"`
 	// Nodes is how many nodes its dialogue has besides the main one (#137)
@@ -70,15 +73,35 @@ type spot struct {
 	courseID  int64
 	lessonKey string
 	paperID   int64
+	// lang narrows a paper's to those of its original or of its
+	// translation; '' is both
+	lang lang
+}
+
+// lang is which text of a paper a mark was made on.
+type lang string
+
+const (
+	langOriginal   lang = "original"
+	langTranslated lang = "translated"
+)
+
+// langOf is the text a mark made with these translated words is on.
+func langOf(translated string) lang {
+	if translated != "" {
+		return langTranslated
+	}
+	return langOriginal
 }
 
 func placedExplorations(ctx context.Context, q querier, userID int64, at spot, text anchor.Text) ([]Exploration, error) {
-	rows, err := q.Query(ctx, `SELECT id, quote, prefix, suffix, state, title, concept, created_at,
+	rows, err := q.Query(ctx, `SELECT id, quote, prefix, suffix, state, title, concept, translated, created_at,
 			(SELECT count(*) FROM exploration_nodes n WHERE n.exploration_id = e.id AND n.kind <> 'main')
 		FROM explorations e
 		WHERE user_id = $1 AND state = 'attached'
 		  AND (($4 = 0 AND course_id = $2 AND lesson_key = $3) OR ($4 <> 0 AND paper_id = $4))
-		ORDER BY created_at, id`, userID, at.courseID, at.lessonKey, at.paperID)
+		  AND ($5 = '' OR ($5 = 'translated') = (translated <> ''))
+		ORDER BY created_at, id`, userID, at.courseID, at.lessonKey, at.paperID, string(at.lang))
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +109,7 @@ func placedExplorations(ctx context.Context, q querier, userID int64, at spot, t
 	out := []Exploration{}
 	for rows.Next() {
 		var e Exploration
-		if err := rows.Scan(&e.ID, &e.Quote, &e.Prefix, &e.Suffix, &e.State, &e.Title, &e.Concept, &e.CreatedAt, &e.Nodes); err != nil {
+		if err := rows.Scan(&e.ID, &e.Quote, &e.Prefix, &e.Suffix, &e.State, &e.Title, &e.Concept, &e.Translated, &e.CreatedAt, &e.Nodes); err != nil {
 			return nil, err
 		}
 		if r, ok := text.Locate(anchor.Quote{Exact: e.Quote, Prefix: e.Prefix, Suffix: e.Suffix}); ok {
@@ -130,7 +153,9 @@ const (
 // made on, its three parts, the request it ran on and its reply, and the
 // turn's metadata. Snapshot and Meta are stored as JSON.
 type Pin struct {
-	Quote                       anchor.Quote
+	Quote anchor.Quote
+	// Translated: made on a paper's translation, its words there
+	Translated                  string
 	Title, Concept, Explanation string
 	Snapshot                    any
 	Reply                       string

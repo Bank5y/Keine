@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { alignment, headingTitles, linkedOf, originalSentences, plainTitle, type UnitView } from '@/lib/translation-align';
+import { alignment, findAcross, headingTitles, linkedOf, originalSentences, plainTitle, type UnitView } from '@/lib/translation-align';
 
 const units: UnitView[] = [
   { id: 'S1.p1.1', kind: 'paragraph', state: 'done', source: ['S1.p1.1.s1', 'S1.p1.1.s2'], sentences: [{ id: 'S1.p1.1.s1', html: '一。' }, { id: 'S1.p1.1.s2', html: '二。' }] },
@@ -43,5 +43,21 @@ describe('a selection in the translation', () => {
   });
   it('across a sentence and a whole paragraph, for both, once each', () => {
     expect(originalSentences(['S1.p1.1.s2', 'S1.p2.1', 'S1.p2.1'], a)).toEqual(['S1.p1.1.s2', 'S1.p2.1.s1', 'S1.p2.1.s2', 'S1.p2.1.s3']);
+  });
+});
+
+describe('findAcross', () => {
+  it('finds words within one text', () => {
+    expect(findAcross(['冻结的大语言模型。'], '大语言')).toEqual({ start: [0, 3], end: [0, 6] });
+  });
+  it('finds words running on into the next text', () => {
+    expect(findAcross(['一个模型。', '它会行动。'], '模型。它会')).toEqual({ start: [0, 2], end: [1, 2] });
+  });
+  it('lets whitespace differ', () => {
+    expect(findAcross(['推理 和', '行动'], '推理和 行动')).toEqual({ start: [0, 0], end: [1, 2] });
+  });
+  it('is null when the words are not there', () => {
+    expect(findAcross(['一个模型。'], '行动')).toBeNull();
+    expect(findAcross(['一个模型。'], '  ')).toBeNull();
   });
 });

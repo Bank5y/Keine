@@ -241,3 +241,51 @@ func TestASelectionInTheTranslationIsAnalysedOnItsOriginal(t *testing.T) {
 		t.Errorf("context: %.1500s", ctx)
 	}
 }
+
+// TestMarksOnATranslationAreKeptApartFromTheOriginals: what a reader marks
+// in a paper's translation is the translation's: it carries the
+// translated words, and an exploration there does not clash with one on
+// the same passage of the original.
+func TestMarksOnATranslationAreKeptApartFromTheOriginals(t *testing.T) {
+	t.Parallel()
+	m := newScriptedModel(texts(goodAnswer), texts(goodAnswer))
+	a := aiApp(t, m)
+	bob := a.user("bob")
+	id := int(addPaper(t, bob, "2210.03629")["id"].(float64))
+	waitText(t, bob, float64(id), "ready")
+	q := paperQuote(t, bob, id)
+	base := fmt.Sprintf("/api/papers/%d", id)
+
+	ann := map[string]any{"style": "underline", "translated": "冻结的大语言模型"}
+	for k, v := range q {
+		ann[k] = v
+	}
+	expectStatus(t, bob.do("POST", base+"/annotations", ann), http.StatusCreated)
+	expectStatus(t, bob.do("POST", base+"/annotations", map[string]any{"style": "underline", "quote": q["quote"], "prefix": q["prefix"], "suffix": q["suffix"]}), http.StatusCreated)
+	langs := map[any]int{}
+	for _, x := range bob.mustOK(bob.do("GET", base+"/annotations", nil)).list("annotations") {
+		langs[x.(map[string]any)["translated"]]++
+	}
+	if langs["冻结的大语言模型"] != 1 || langs[""] != 1 {
+		t.Fatalf("annotations' translated: %v", langs)
+	}
+
+	pin := func(q map[string]any) {
+		t.Helper()
+		events, r := postEvents(t, bob, base+"/analysis", q)
+		expectStatus(t, r, http.StatusOK)
+		expectStatus(t, bob.do("POST", base+"/explorations", map[string]any{"analysisId": lastEvent(t, events).data["analysisId"]}), http.StatusCreated)
+	}
+	pin(q)
+	onTr := map[string]any{"translated": "冻结的大语言模型"}
+	for k, v := range q {
+		onTr[k] = v
+	}
+	pin(onTr)
+	list := bob.mustOK(bob.do("GET", base+"/explorations", nil)).list("explorations")
+	if len(list) != 2 || list[0].(map[string]any)["translated"] != "" || list[1].(map[string]any)["translated"] != "冻结的大语言模型" {
+		t.Fatalf("explorations: %v", list)
+	}
+	_, r := postEvents(t, bob, base+"/analysis", onTr)
+	expectError(t, r, http.StatusConflict, "overlap")
+}

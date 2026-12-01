@@ -228,7 +228,7 @@ function NoteCardView({ a, onSaved, narrow }: { a: NoteEntry; onSaved: (id: numb
     <li className={cn('nb-card', narrow && `narrow look-${lookName(a)}`)} data-annotation={a.id}>
       {narrow ? null : meta}
       {a.paper ? (
-        <Link className="nb-quote" href={paperAnnotationURL(a.paper.id, a.id)} title="回到原文">{quote}</Link>
+        <Link className="nb-quote" href={paperAnnotationURL(a.paper.id, a.id, a.translated)} title="回到原文">{quote}</Link>
       ) : a.lesson && a.course ? (
         <Link className="nb-quote" href={annotationURL(a.course.id, a.lesson.id, a.id)} title="回到原文">{quote}</Link>
       ) : (
