@@ -51,62 +51,170 @@ func awaitDictionary(t *testing.T, admin *client) {
 	}
 }
 
-// TestAWordOrPhraseIsLookedUpLocallyAndFree: no model is called, no
-// credits are spent; a form is shown by its lemma's entry.
-func TestAWordOrPhraseIsLookedUpLocallyAndFree(t *testing.T) {
+// setLookupMode switches the reader's selection translation path.
+func setLookupMode(t *testing.T, c *client, mode string) {
+	t.Helper()
+	c.mustOK(c.do("PUT", "/api/me/lookup", map[string]any{"mode": mode}))
+}
+
+// TestTheLookupPathIsTheReadersOwnSettingAIByDefault (#276).
+func TestTheLookupPathIsTheReadersOwnSettingAIByDefault(t *testing.T) {
+	t.Parallel()
+	a := newApp(t)
+	bob, carol := a.user("bob"), a.user("carol")
+	if m := me(t, bob)["lookupMode"]; m != "ai" {
+		t.Fatalf("by default %v", m)
+	}
+	setLookupMode(t, bob, "dict")
+	if m := me(t, bob)["lookupMode"]; m != "dict" {
+		t.Errorf("after switching %v", m)
+	}
+	if m := me(t, carol)["lookupMode"]; m != "ai" {
+		t.Errorf("another reader's %v", m)
+	}
+	expectError(t, bob.do("PUT", "/api/me/lookup", map[string]any{"mode": "magic"}), http.StatusBadRequest, "bad_lookup_mode")
+}
+
+// TestOnTheDictionaryPathAWordIsLookedUpLocallyAndFree: no model is
+// called, no credits are spent; a form is shown by its lemma's entry; a
+// sentence is not translated (#282, #276).
+func TestOnTheDictionaryPathAWordIsLookedUpLocallyAndFree(t *testing.T) {
 	t.Parallel()
 	m := newScriptedModel()
 	a := aiAppWith(t, m, false, withDictionary(t))
 	bob := a.user("bob")
+	setLookupMode(t, bob, "dict")
 	id := int(addPaper(t, bob, "hep-th/9711200")["id"].(float64))
 	path := fmt.Sprintf("/api/papers/%d/lookup", id)
 
-	if r := bob.mustOK(bob.do("POST", path, map[string]any{"text": "gave"})).json(); r["dictionary"] != false || r["found"] != false {
+	if r := bob.mustOK(bob.do("POST", path, map[string]any{"text": "gave"})).json(); r["dictionary"] != false || r["found"] != false || r["source"] != "dict" {
 		t.Fatalf("before the download: %v", r)
 	}
 	downloadDictionary(t, a)
 
 	gave := bob.mustOK(bob.do("POST", path, map[string]any{"text": " Gave,"})).json()
-	e := gave["entry"].(map[string]any)
-	if gave["kind"] != "word" || e["headword"] != "Gave" || e["lemma"] != "give" || e["phonetic"] != "giv" {
+	if gave["kind"] != "word" || gave["source"] != "dict" || gave["headword"] != "Gave" || gave["lemma"] != "give" || gave["credit"] != "ECDICT（MIT）" {
 		t.Fatalf("gave: %v", gave)
 	}
-	if s := e["senses"].([]any)[1].(map[string]any); s["pos"] != "vt." || s["text"] != "给, 授予, 供给, 产生, 发表, 付出, 献出, 让出" {
-		t.Errorf("senses %v", e["senses"])
+	if p := gave["phonetics"].([]any)[0].(map[string]any); p["symbol"] != "giv" {
+		t.Errorf("phonetics %v", gave["phonetics"])
+	}
+	if s := gave["senses"].([]any)[1].(map[string]any); s["pos"] != "vt." || len(s["means"].([]any)) != 8 || s["means"].([]any)[1] != "授予" {
+		t.Errorf("senses %v", gave["senses"])
+	}
+	if _, ok := gave["fallback"]; ok {
+		t.Errorf("fell back on the reader's own path: %v", gave)
 	}
 	nn := bob.mustOK(bob.do("POST", path, map[string]any{"text": "neural network"})).json()
-	if nn["kind"] != "phrase" || nn["entry"].(map[string]any)["senses"].([]any)[0].(map[string]any)["text"] != "神经网络" {
+	if nn["kind"] != "phrase" || nn["senses"].([]any)[0].(map[string]any)["means"].([]any)[0] != "神经网络" {
 		t.Errorf("phrase: %v", nn)
 	}
-	if miss := bob.mustOK(bob.do("POST", path, map[string]any{"text": "AdS"})).json(); miss["found"] != false || miss["kind"] != "word" {
+	if miss := bob.mustOK(bob.do("POST", path, map[string]any{"text": "AdS", "sentence": "supergravity on AdS spacetimes"})).json(); miss["found"] != false || miss["kind"] != "word" || miss["dictionary"] != true {
 		t.Errorf("miss: %v", miss)
 	}
-	if s := bob.mustOK(bob.do("POST", path, map[string]any{"text": "We show that the large N limit holds."})).json(); s["kind"] != "sentence" {
+	sentence := "We show that the large N limit holds."
+	if s := bob.mustOK(bob.do("POST", path, map[string]any{"text": sentence})).json(); s["kind"] != "sentence" || s["found"] != false {
 		t.Errorf("sentence: %v", s)
 	}
+	expectError(t, bob.do("POST", path+"/translation", map[string]any{"text": sentence}), http.StatusConflict, "lookup_ai_off")
 	if len(m.calls()) != 0 || len(runsOf(t, a, bob)) != 0 {
 		t.Errorf("%d model calls, %d runs", len(m.calls()), len(runsOf(t, a, bob)))
 	}
 }
 
-// TestASentenceOrAnEntityIsToldByTheModelAtTheReadersCost.
-func TestASentenceOrAnEntityIsToldByTheModelAtTheReadersCost(t *testing.T) {
+// explained is a model's explanation of "gave" in its sentence.
+const explained = `{"kind": "word", "phonetics": [{"region": "uk", "symbol": "ɡeɪv"}], "senses": [{"pos": "v.", "means": ["给", "提出"]}], "forms": [{"name": "原形", "words": ["give"]}], "relations": [{"type": "synonym", "words": ["offered"]}], "contextual": "在本句中指「提出」证明。"}`
+
+// TestOnTheAIPathTheModelTellsTheSelectionAtTheReadersCost (#277): a word
+// explained in its sentence, a proper noun, a sentence translated; each
+// a run of the reader's.
+func TestOnTheAIPathTheModelTellsTheSelectionAtTheReadersCost(t *testing.T) {
 	t.Parallel()
-	m := newScriptedModel(texts("我们表明大 N 极限成立。"), texts(`{"entity": true, "name": "反德西特空间", "category": "物理概念", "intro": "负常曲率的时空。"}`))
+	m := newScriptedModel(texts(explained), texts(`{"kind": "entity", "entity": {"name": "反德西特空间", "category": "物理概念", "intro": "负常曲率的时空。"}}`), texts("我们表明大 N 极限成立。"))
 	a := aiAppWith(t, m, false, withDictionary(t))
 	bob := a.user("bob")
 	id := int(addPaper(t, bob, "hep-th/9711200")["id"].(float64))
+	path := fmt.Sprintf("/api/papers/%d/lookup", id)
 
-	tr := bob.mustOK(bob.do("POST", fmt.Sprintf("/api/papers/%d/lookup/translation", id), map[string]any{"text": "We show that the large N limit holds."})).json()
-	if tr["translation"] != "我们表明大 N 极限成立。" || m.calls()[0].Messages[0].Content != assistant.SelectionTranslationPrompt.System {
+	gave := bob.mustOK(bob.do("POST", path, map[string]any{"text": "gave", "sentence": "Maldacena gave a proof."})).json()
+	if gave["source"] != "ai" || gave["kind"] != "word" || gave["found"] != true || gave["headword"] != "gave" || gave["credit"] != "AI 生成" || gave["contextual"] != "在本句中指「提出」证明。" {
+		t.Fatalf("gave: %v", gave)
+	}
+	if r := gave["relations"].([]any)[0].(map[string]any); r["type"] != "synonym" {
+		t.Errorf("relations %v", gave["relations"])
+	}
+	if c := m.calls()[0].Messages; c[0].Content != assistant.SelectionExplanationPrompt.System || !strings.Contains(c[1].Content, "Maldacena gave a proof.") {
+		t.Errorf("request %v", c)
+	}
+	ads := bob.mustOK(bob.do("POST", path, map[string]any{"text": "AdS", "sentence": "supergravity on AdS spacetimes"})).json()
+	if e, _ := ads["entity"].(map[string]any); ads["kind"] != "entity" || e["name"] != "反德西特空间" {
+		t.Errorf("entity: %v", ads)
+	}
+	sentence := "We show that the large N limit holds."
+	if s := bob.mustOK(bob.do("POST", path, map[string]any{"text": sentence})).json(); s["kind"] != "sentence" || len(m.calls()) != 2 {
+		t.Errorf("a sentence is translated only when asked: %v", s)
+	}
+	tr := bob.mustOK(bob.do("POST", path+"/translation", map[string]any{"text": sentence})).json()
+	if tr["source"] != "ai" || tr["kind"] != "sentence" || tr["translation"] != "我们表明大 N 极限成立。" || m.calls()[2].Messages[0].Content != assistant.SelectionTranslationPrompt.System {
 		t.Errorf("translation %v", tr)
 	}
-	e := bob.mustOK(bob.do("POST", fmt.Sprintf("/api/papers/%d/lookup/entity", id), map[string]any{"text": "AdS", "sentence": "supergravity on AdS spacetimes"})).json()
-	if e["entity"] != true || e["name"] != "反德西特空间" {
-		t.Errorf("entity %v", e)
-	}
-	if runs := runsOf(t, a, bob); len(runs) != 2 || runs[0].(map[string]any)["kind"] != "translation" {
+	if runs := runsOf(t, a, bob); len(runs) != 3 || runs[0].(map[string]any)["kind"] != "translation" {
 		t.Errorf("runs %v", runs)
+	}
+}
+
+// TestTheAIPathFallsBackToTheDictionary (#276): out of credits, the
+// model failing or telling nothing usable, the reader gets the local
+// dictionary's entry and why.
+func TestTheAIPathFallsBackToTheDictionary(t *testing.T) {
+	t.Parallel()
+	m := newScriptedModel(unavailable(), unavailable(), texts("I think it means to give."), texts(explained))
+	a := aiAppWith(t, m, false, withDictionary(t))
+	downloadDictionary(t, a)
+	bob := a.user("bob")
+	id := int(addPaper(t, bob, "hep-th/9711200")["id"].(float64))
+	path := fmt.Sprintf("/api/papers/%d/lookup", id)
+	fellBack := func(r map[string]any, reason string) {
+		t.Helper()
+		f, _ := r["fallback"].(map[string]any)
+		if r["source"] != "dict" || f["from"] != "ai" || f["reason"] != reason {
+			t.Errorf("want a fallback for %s: %v", reason, r)
+		}
+	}
+
+	failed := bob.mustOK(bob.do("POST", path, map[string]any{"text": "gave"})).json()
+	fellBack(failed, "error")
+	if failed["found"] != true || failed["lemma"] != "give" {
+		t.Errorf("the dictionary's entry: %v", failed)
+	}
+	fellBack(bob.mustOK(bob.do("POST", path, map[string]any{"text": "gave"})).json(), "error")
+	if ok := bob.mustOK(bob.do("POST", path, map[string]any{"text": "AdS"})).json(); ok["found"] != true || ok["source"] != "ai" {
+		t.Errorf("explained: %v", ok)
+	}
+
+	onPlan(t, a, bob, 0)
+	calls := len(m.calls())
+	fellBack(bob.mustOK(bob.do("POST", path, map[string]any{"text": "gave"})).json(), "credits")
+	tr := bob.mustOK(bob.do("POST", path+"/translation", map[string]any{"text": "We show that the large N limit holds."})).json()
+	fellBack(tr, "credits")
+	if tr["found"] != false || tr["translation"] != nil {
+		t.Errorf("an untranslated sentence: %v", tr)
+	}
+	if len(m.calls()) != calls {
+		t.Errorf("the model was called with no credits")
+	}
+}
+
+// TestWithNoTranslationModelTheAIPathFallsBack.
+func TestWithNoTranslationModelTheAIPathFallsBack(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, withDictionary(t))
+	downloadDictionary(t, a)
+	bob := a.user("bob")
+	id := int(addPaper(t, bob, "hep-th/9711200")["id"].(float64))
+	r := bob.mustOK(bob.do("POST", fmt.Sprintf("/api/papers/%d/lookup", id), map[string]any{"text": "gave"})).json()
+	if f, _ := r["fallback"].(map[string]any); r["found"] != true || f["reason"] != "unavailable" {
+		t.Errorf("%v", r)
 	}
 }
 
@@ -190,6 +298,7 @@ func TestAnAdminUploadsTheDictionaryByHand(t *testing.T) {
 	lemmas, _ := os.ReadFile("../dict/testdata/lemma.en.txt")
 	a := aiAppWith(t, newScriptedModel(), false)
 	admin, bob := a.admin(), a.user("bob")
+	setLookupMode(t, bob, "dict")
 	id := int(addPaper(t, bob, "hep-th/9711200")["id"].(float64))
 	look := func(w string) map[string]any {
 		return bob.mustOK(bob.do("POST", fmt.Sprintf("/api/papers/%d/lookup", id), map[string]any{"text": w})).json()
@@ -205,7 +314,7 @@ func TestAnAdminUploadsTheDictionaryByHand(t *testing.T) {
 	// without the lemma list, a form only it knows is not found
 	admin.mustOK(uploadDictionary(admin, map[string][]byte{"entries": csv}))
 	awaitDictionary(t, admin)
-	if e := look("gave")["entry"].(map[string]any); e["lemma"] != "give" {
+	if e := look("gave"); e["lemma"] != "give" {
 		t.Errorf("gave without the lemma list: %v", e)
 	}
 	if r := look("retrieved"); r["found"] != false {
@@ -214,7 +323,49 @@ func TestAnAdminUploadsTheDictionaryByHand(t *testing.T) {
 
 	admin.mustOK(uploadDictionary(admin, map[string][]byte{"entries": csv, "lemmas": lemmas}))
 	awaitDictionary(t, admin)
-	if e := look("retrieved")["entry"].(map[string]any); e["lemma"] != "retrieve" {
+	if e := look("retrieved"); e["lemma"] != "retrieve" {
 		t.Errorf("retrieved: %v", e)
 	}
+}
+
+// TestTheAIPathCostsCreditsOnTheSitesModelAndNoneOnTheReadersOwn (#277):
+// on their own model a reader with no credits is still explained to, and
+// its failure falls back to the dictionary, never to the site's model.
+func TestTheAIPathCostsCreditsOnTheSitesModelAndNoneOnTheReadersOwn(t *testing.T) {
+	t.Parallel()
+	costly := func() step {
+		s := texts(explained)
+		s.result.Usage = assistant.Usage{Input: n64(100_000), Output: n64(50_000)}
+		return s
+	}
+	t.Run("site", func(t *testing.T) {
+		t.Parallel()
+		a := aiAppWith(t, newScriptedModel(costly()), false)
+		bob := a.user("bob")
+		id := int(addPaper(t, bob, "hep-th/9711200")["id"].(float64))
+		if r := bob.mustOK(bob.do("POST", fmt.Sprintf("/api/papers/%d/lookup", id), map[string]any{"text": "gave"})).json(); r["source"] != "ai" {
+			t.Fatalf("%v", r)
+		}
+		if used := credits(t, bob)["used"].(float64); used <= 0 {
+			t.Errorf("used %v credits", used)
+		}
+	})
+	t.Run("own", func(t *testing.T) {
+		t.Parallel()
+		site := newScriptedModel()
+		a, bob := ownApp(t, site, newScriptedModel(costly(), unavailable(), unavailable()), newFakeSearch(), "off")
+		onPlan(t, a, bob, 0)
+		id := int(addPaper(t, bob, "hep-th/9711200")["id"].(float64))
+		path := fmt.Sprintf("/api/papers/%d/lookup", id)
+		if r := bob.mustOK(bob.do("POST", path, map[string]any{"text": "gave"})).json(); r["source"] != "ai" {
+			t.Errorf("on the own model with no credits: %v", r)
+		}
+		r := bob.mustOK(bob.do("POST", path, map[string]any{"text": "gave"})).json()
+		if f, _ := r["fallback"].(map[string]any); f["reason"] != "own_error" {
+			t.Errorf("own model failing: %v", r)
+		}
+		if len(site.calls()) != 0 || !near(credits(t, bob)["used"], 0) {
+			t.Errorf("site model %d calls, credits %v", len(site.calls()), credits(t, bob))
+		}
+	})
 }

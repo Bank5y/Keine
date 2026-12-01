@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { api, ApiError, setUnauthorizedHandler } from '@/lib/api';
 import type { AIProblem } from '@/lib/ai';
 import type { Account } from '@/lib/credits';
+import type { LookupMode } from '@/lib/lookup';
 import type { OwnModelsState } from '@/lib/own-model';
 
 export interface User {
@@ -21,6 +22,8 @@ export interface User {
   // own models: opened by the deployer, and whether the reader runs on
   // theirs, offline when it reaches no web (ADR 0010)
   ownModels?: OwnModelsState;
+  // the reader's selection translation path (#276)
+  lookupMode?: LookupMode;
 }
 
 // undefined: still checking; null: signed out
@@ -30,6 +33,12 @@ const set = (u: User | null) => { current = u; listeners.forEach((l) => l()); };
 
 export function useUser() {
   return useSyncExternalStore((l) => { listeners.add(l); return () => listeners.delete(l); }, () => current);
+}
+
+// useLookupMode is the reader's selection translation path (#276); the
+// server's default, AI, until /api/me has said.
+export function useLookupMode(): LookupMode {
+  return useUser()?.lookupMode ?? 'ai';
 }
 
 export async function loadUser() {

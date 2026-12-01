@@ -301,8 +301,7 @@ func (s *Store) Look(ctx context.Context, selection string) (Entry, bool, error)
 	if !ok {
 		return Entry{}, false, nil
 	}
-	shown := strings.Trim(strings.Join(strings.Fields(selection), " "), " ,.;:!?\"'“”‘’()[]")
-	e := Entry{Kind: kind, Headword: shown, Phonetic: x.phonetic, Senses: ReadSenses(x.translation), Forms: ReadForms(x.exchange), Tags: x.tag}
+	e := Entry{Kind: kind, Headword: Shown(selection), Phonetic: x.phonetic, Senses: ReadSenses(x.translation), Forms: ReadForms(x.exchange), Tags: x.tag}
 	if e.Forms == nil {
 		e.Forms = []Form{}
 	}

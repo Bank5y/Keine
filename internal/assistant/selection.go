@@ -3,25 +3,28 @@ package assistant
 import (
 	"context"
 	_ "embed"
-	"encoding/json"
 	"errors"
 	"strings"
 	"time"
+
+	"github.com/Bank5y/keine/internal/dict"
+	"github.com/Bank5y/keine/internal/lookup"
 )
 
-// Selection translation (#258): what a dictionary cannot answer. A
-// sentence (or a word's sentence) translated, and a term the dictionary
-// lacks told as a proper noun or not; one call each, no tools, no web.
+// Selection translation (#258) on the AI path (#277): a word or phrase
+// explained as a dictionary would, in the light of its sentence (a proper
+// noun told as one), and a sentence translated; one call each, no tools,
+// no web.
 
 //go:embed prompts/selection_translation.md
 var selectionTranslationSystem string
 
-//go:embed prompts/selection_entity.md
-var selectionEntitySystem string
+//go:embed prompts/selection_explanation.md
+var selectionExplanationSystem string
 
 var (
 	SelectionTranslationPrompt = Prompt{Version: "selection-translation-1", System: strings.TrimSpace(selectionTranslationSystem)}
-	SelectionEntityPrompt      = Prompt{Version: "selection-entity-1", System: strings.TrimSpace(selectionEntitySystem)}
+	SelectionExplanationPrompt = Prompt{Version: "selection-explanation-1", System: strings.TrimSpace(selectionExplanationSystem)}
 )
 
 // SelectionInput is a selection of a paper and the sentence it is in.
@@ -77,26 +80,17 @@ func TranslateSelection(ctx context.Context, run Run, in SelectionInput) (string
 	return plainCall(ctx, run, in.Messages(SelectionTranslationPrompt), false)
 }
 
-// Entity is a term told as a proper noun: its usual Chinese name ("通常不
-// 译" when it is not translated), what kind of thing it is and a line on
-// it. Entity false: not a proper noun.
-type Entity struct {
-	Entity   bool   `json:"entity"`
-	Name     string `json:"name,omitempty"`
-	Category string `json:"category,omitempty"`
-	Intro    string `json:"intro,omitempty"`
-}
-
-// TellEntity asks whether a term the dictionary lacks is a proper noun.
-func TellEntity(ctx context.Context, run Run, in SelectionInput) (Entity, Meta, error) {
-	text, meta, err := plainCall(ctx, run, in.Messages(SelectionEntityPrompt), false)
+// ExplainSelection explains a word or phrase (kind) in the light of its
+// sentence, as a structured result; a reply that is not one is
+// malformed output.
+func ExplainSelection(ctx context.Context, run Run, in SelectionInput, kind string) (lookup.Result, Meta, error) {
+	text, meta, err := plainCall(ctx, run, in.Messages(SelectionExplanationPrompt), false)
 	if err != nil {
-		return Entity{}, meta, err
+		return lookup.Result{}, meta, err
 	}
-	var e Entity
-	from, to := strings.Index(text, "{"), strings.LastIndex(text, "}")
-	if from < 0 || to < from || json.Unmarshal([]byte(text[from:to+1]), &e) != nil {
-		return Entity{}, meta, &RunError{Code: CodeMalformedOutput, Cause: errors.New("no entity object in the reply")}
+	r, err := lookup.ParseExplanation(text, kind, dict.Shown(in.Text))
+	if err != nil {
+		return lookup.Result{}, meta, &RunError{Code: CodeMalformedOutput, Cause: err}
 	}
-	return e, meta, nil
+	return r, meta, nil
 }

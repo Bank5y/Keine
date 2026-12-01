@@ -146,6 +146,10 @@ func (s *Server) startPaperTranslation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, viewer := r.Context(), currentUser(r)
+	// starting one is the AI path's (#276); one under way may be finished
+	if !writeLookupError(w, r, s.onAIPath(ctx, viewer.ID)) {
+		return
+	}
 	turn, err := s.translationTurn(ctx, &viewer.ID)
 	if !writeTranslationModelError(w, r, err) {
 		return

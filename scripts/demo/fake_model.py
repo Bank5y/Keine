@@ -150,8 +150,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if "摘要树" in (req["messages"][0].get("content") or ""):
             self.summary(req)
             return
-        if "本地词典里查不到它" in (req["messages"][0].get("content") or ""):
-            self.plain(req, json.dumps({"entity": True, "name": "通常不译", "category": "模型", "intro": "演示用的一句话简介：一个大语言模型。"}, ensure_ascii=False))
+        if "论文词典" in (req["messages"][0].get("content") or ""):
+            self.explain(req)
             return
         if "选中了一段文字" in (req["messages"][0].get("content") or ""):
             self.plain(req, "（演示译文）我们表明，大 N 极限下这些共形场论包含超引力的一个扇区。")
@@ -229,6 +229,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = chunk({"content": text}) + chunk({}, "stop")
         body += "data: " + json.dumps({"choices": [], "usage": {"prompt_tokens": 300, "completion_tokens": 60}}) + "\n\ndata: [DONE]\n\n"
         self.wfile.write(body.encode())
+
+    def explain(self, req):
+        """A word or phrase explained (#277): a proper noun when it is capitalised, else a dictionary entry."""
+        sel = req["messages"][1]["content"].split("## 选中的文字\n", 1)[1].split("\n", 1)[0].strip()
+        if sel[:1].isupper():
+            out = {"kind": "entity", "entity": {"name": "通常不译", "category": "模型", "intro": "演示用的一句话简介：一个大语言模型。"}}
+        else:
+            out = {"kind": "word", "phonetics": [{"region": "uk", "symbol": "dɪˈmɑːnstreɪt"}], "senses": [{"pos": "v.", "means": ["证明", "演示", "表明"]}, {"pos": "n.", "means": ["（演示用的）示例"]}],
+                   "forms": [{"name": "过去式", "words": ["demonstrated"]}], "relations": [{"type": "synonym", "words": ["show", "prove"]}, {"type": "hypernym", "words": ["inform"]}],
+                   "contextual": f"演示：「{sel}」在本句中指作者用实验表明某个结论成立。"}
+        self.plain(req, json.dumps(out, ensure_ascii=False))
 
     def translate(self, req):
         """A batch of a paper's full translation: each sentence as 〔译〕 and its text, placeholders kept,

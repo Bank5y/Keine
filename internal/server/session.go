@@ -9,6 +9,7 @@ import (
 	"github.com/Bank5y/keine/internal/assistant"
 	"github.com/Bank5y/keine/internal/auth"
 	"github.com/Bank5y/keine/internal/credits"
+	"github.com/Bank5y/keine/internal/lookup"
 )
 
 const sessionCookie = "keine_session"
@@ -94,6 +95,11 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		writeInternal(w, r, err)
 		return
 	}
+	mode, err := s.lookupModes.Of(r.Context(), u.ID)
+	if err != nil {
+		writeInternal(w, r, err)
+		return
+	}
 	available := problem == nil
 	if inUse {
 		// the reader's runs go to their own model, set up or not the site's
@@ -114,7 +120,9 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		// OwnModels: whether the deployer opened own models, and whether
 		// the reader runs on theirs (ADR 0010)
 		OwnModels ownModelsState `json:"ownModels"`
-	}{u, available, adminOnly(u, problem), notice, account, ownModelsState{Enabled: s.own.Open(), InUse: inUse, Offline: inUse && own.Search == assistant.RouteOff}})
+		// LookupMode is the reader's selection translation path (#276)
+		LookupMode lookup.Mode `json:"lookupMode"`
+	}{u, available, adminOnly(u, problem), notice, account, ownModelsState{Enabled: s.own.Open(), InUse: inUse, Offline: inUse && own.Search == assistant.RouteOff}, mode})
 }
 
 // ownModelsState is what /api/me says of own models: Offline when the

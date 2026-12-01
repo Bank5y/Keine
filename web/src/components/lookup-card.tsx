@@ -1,16 +1,19 @@
 import { useEffect, useState } from 'react';
 import { Languages, Sparkles, X } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
-import { fromTranslation, splitSenses, type Entity, type Entry, type Lookup } from '@/lib/lookup';
+import { cardOf, fallbackNote, fromTranslation, RELATION_LABEL, splitSenses, type Card, type LookupMode, type Result, type Sense } from '@/lib/lookup';
+import { useLookupMode } from '@/lib/session';
 import type { UnitView } from '@/lib/translation-align';
 import { cn } from '@/lib/utils';
 
-// LookupCard is selection translation's card (#258), by what the selection
-// is: a word's or a phrase's dictionary entry (free); a proper noun the
-// dictionary lacks, told by the model; a sentence's translation, from the
-// full translation when it has it (free) or else from the model. A word's
-// card translates its sentence only when asked (看本句意思). Every card
-// hands the selection to 分析. Nothing is kept.
+// LookupCard is selection translation's card (#258), on the reader's path
+// (#276): what the server tells of a word or phrase, the same structure
+// whichever path told it (#282) — the dictionary's entry (free), or the
+// model's explanation in the light of its sentence, a proper noun told as
+// one; when the model could not answer, the dictionary's and why. A
+// sentence comes from the full translation when it has it (free), else on
+// the AI path from the model. Every card hands the selection to 分析.
+// Nothing is kept.
 export function LookupCard({ paperId, text, sentence, sentenceIds, wordSentenceIds, units, onAnalyze, onClose }: {
   paperId: number;
   // the selection, formulas as TeX, and the sentence it is in
@@ -23,119 +26,120 @@ export function LookupCard({ paperId, text, sentence, sentenceIds, wordSentenceI
   onAnalyze: () => void;
   onClose: () => void;
 }) {
-  const [look, setLook] = useState<Lookup | null>(null);
-  const [entity, setEntity] = useState<Entity | null | 'asking'>(null);
+  const mode = useLookupMode();
+  const [look, setLook] = useState<Result | null>(null);
   const [err, setErr] = useState('');
-  const base = `/api/papers/${paperId}/lookup`;
   useEffect(() => {
     let alive = true;
-    api<Lookup>('POST', base, { text }).then((r) => {
-      if (!alive) return;
-      setLook(r);
-      // with no dictionary downloaded, a word costs nothing until asked
-      if (r.kind !== 'sentence' && !r.found && r.dictionary) {
-        setEntity('asking');
-        api<Entity>('POST', base + '/entity', { text, sentence }).then((e) => { if (alive) setEntity(e); })
-          .catch((ex) => { if (alive) { setEntity(null); setErr(ex instanceof ApiError ? ex.message : '查询失败'); } });
-      }
-    }).catch((ex) => { if (alive) setErr(ex instanceof ApiError ? ex.message : '查询失败'); });
+    api<Result>('POST', `/api/papers/${paperId}/lookup`, { text, sentence }).then((r) => { if (alive) setLook(r); })
+      .catch((ex) => { if (alive) setErr(ex instanceof ApiError ? ex.message : '查询失败'); });
     return () => { alive = false; };
-  }, [base, text, sentence]);
+  }, [paperId, text, sentence]);
 
   const head = (
     <div className="lk-head">
-      <span className="lk-kind">{look ? KIND[cardOf(look, entity)] : '翻译'}</span>
+      <span className="lk-kind">{look ? KIND[cardOf(look)] : '翻译'}</span>
       <button type="button" className="lk-close" aria-label="关闭" onClick={onClose}><X /></button>
-    </div>
-  );
-  const foot = (credit: string) => (
-    <div className="lk-foot">
-      <span>{credit}</span>
-      <button type="button" className="ann-btn analyze" onClick={onAnalyze}><Sparkles />分析</button>
     </div>
   );
   let body;
   if (!look) body = <p className="lk-wait">{err || '查询中…'}</p>;
-  else if (look.kind === 'sentence') body = <Translated paperId={paperId} text={text} ids={sentenceIds} units={units} bilingual />;
-  else if (look.found && look.entry) body = <><WordEntry e={look.entry} /><SentenceMeaning paperId={paperId} text={sentence} ids={wordSentenceIds} units={units} /></>;
-  else if (entity === 'asking') body = <p className="lk-wait">词典里没有「{text}」，正在请模型判断是不是专有名词…</p>;
-  else if (entity && entity.entity) {
+  else if (look.kind === 'sentence') body = <Translated paperId={paperId} text={text} ids={sentenceIds} units={units} ai={mode === 'ai'} bilingual />;
+  else {
+    const note = fallbackNote(look.fallback, look.kind);
     body = (
       <>
-        <div className="lk-word"><span className="lk-headword">{text}</span>{entity.category ? <span className="lk-tag">{entity.category}</span> : null}</div>
-        <p className="lk-name">{entity.name}</p>
-        {entity.intro ? <p className="lk-intro">{entity.intro}</p> : null}
-        <SentenceMeaning paperId={paperId} text={sentence} ids={wordSentenceIds} units={units} />
-      </>
-    );
-  } else {
-    body = (
-      <>
-        <p className="lk-wait">{err || (look.dictionary ? `词典里没有「${text}」。` : '管理员还没有下载词典。')}</p>
-        <SentenceMeaning paperId={paperId} text={sentence} ids={wordSentenceIds} units={units} />
+        {note ? <p className="lk-fallback" role="status">{note}</p> : null}
+        {look.found ? <EntryBody r={look} /> : <p className="lk-wait">{notFoundNote(look, text, mode)}</p>}
+        <SentenceMeaning paperId={paperId} text={sentence} ids={wordSentenceIds} units={units} ai={mode === 'ai'} />
       </>
     );
   }
-  const credit = look && look.kind !== 'sentence' && look.found ? '释义来自 ECDICT（MIT）' : look?.kind === 'sentence' ? '' : entity && entity !== 'asking' ? 'AI 生成' : '';
-  return <div className="lookup-card">{head}{body}{foot(credit)}</div>;
+  return (
+    <div className="lookup-card">
+      {head}{body}
+      <div className="lk-foot">
+        <span>{look && look.kind !== 'sentence' && look.found && look.credit ? (look.source === 'dict' ? `释义来自 ${look.credit}` : look.credit) : ''}</span>
+        <button type="button" className="ann-btn analyze" onClick={onAnalyze}><Sparkles />分析</button>
+      </div>
+    </div>
+  );
 }
 
-type Card = 'word' | 'phrase' | 'entity' | 'sentence' | 'none';
 const KIND: Record<Card, string> = { word: '单词', phrase: '词组', entity: '专有名词', sentence: '句子', none: '翻译' };
-function cardOf(l: Lookup, e: Entity | null | 'asking'): Card {
-  if (l.kind === 'sentence') return 'sentence';
-  if (l.found) return l.kind;
-  return e && e !== 'asking' && e.entity ? 'entity' : 'none';
+
+// notFoundNote says a word or phrase was not found, and on the dictionary
+// path how the reader could have it told.
+function notFoundNote(r: Result, text: string, mode: LookupMode): string {
+  const why = r.dictionary ? `词典里没有「${text}」。` : '管理员还没有下载词典。';
+  return mode === 'dict' ? `${why}在「我的」里开启 AI 释义, 词典里没有的词也能解释。` : why;
 }
 
-function WordEntry({ e }: { e: Entry }) {
-  const { main, web } = splitSenses(e.senses);
+// EntryBody is a word's, phrase's or proper noun's card body: each field
+// the result has.
+function EntryBody({ r }: { r: Result }) {
+  const { main, web } = splitSenses(r.senses);
   return (
     <>
       <div className="lk-word">
-        <span className="lk-headword">{e.headword}</span>
-        {e.phonetic ? <span className="lk-phonetic">/{e.phonetic}/</span> : null}
-        {e.lemma ? <span className="lk-lemma">原形 {e.lemma}</span> : null}
+        <span className="lk-headword">{r.headword}</span>
+        {r.phonetics?.map((p, i) => <span key={i} className="lk-phonetic">{p.region ? `${p.region === 'uk' ? '英' : '美'} ` : ''}/{p.symbol}/</span>)}
+        {r.lemma ? <span className="lk-lemma">原形 {r.lemma}</span> : null}
+        {r.entity?.category ? <span className="lk-tag">{r.entity.category}</span> : null}
       </div>
-      <ul className="lk-senses">
-        {main.map((s, i) => <li key={i}>{s.pos ? <span className="lk-pos">{s.pos}</span> : null}{s.domain ? <span className="lk-domain">{s.domain}</span> : null}{s.text}</li>)}
-      </ul>
+      {r.entity ? (
+        <>
+          <p className="lk-name">{r.entity.name}</p>
+          {r.entity.intro ? <p className="lk-intro">{r.entity.intro}</p> : null}
+        </>
+      ) : null}
+      {r.contextual ? <p className="lk-contextual">{r.contextual}</p> : null}
+      {main.length ? <ul className="lk-senses">{main.map((s, i) => <SenseLine key={i} s={s} />)}</ul> : null}
       {web.length ? (
         <details className="lk-web">
           <summary>网络释义</summary>
-          <ul className="lk-senses">{web.map((s, i) => <li key={i}>{s.text}</li>)}</ul>
+          <ul className="lk-senses">{web.map((s, i) => <SenseLine key={i} s={s} />)}</ul>
         </details>
       ) : null}
-      {e.forms.length ? <p className="lk-forms">{e.forms.map((f) => `${f.label} ${f.word}`).join('　')}</p> : null}
+      {r.forms?.length ? <p className="lk-forms">{r.forms.map((f) => `${f.name} ${f.words.join(' / ')}`).join('　')}</p> : null}
+      {r.relations?.length ? <p className="lk-forms">{r.relations.map((x) => `${RELATION_LABEL[x.type]} ${x.words.join(', ')}`).join('　')}</p> : null}
     </>
   );
 }
 
-// SentenceMeaning translates the sentence a word is in, once asked.
-function SentenceMeaning({ paperId, text, ids, units }: { paperId: number; text: string; ids: string[]; units: UnitView[] | null }) {
-  const [asked, setAsked] = useState(false);
-  if (!text) return null;
-  if (!asked) {
-    const free = fromTranslation(ids, units) !== null;
-    return <button type="button" className="lk-more" onClick={() => setAsked(true)}><Languages />看本句意思{free ? '' : '（调用模型，扣积分）'}</button>;
-  }
-  return <div className="lk-sentence"><Translated paperId={paperId} text={text} ids={ids} units={units} /></div>;
+function SenseLine({ s }: { s: Sense }) {
+  return <li>{s.pos ? <span className="lk-pos">{s.pos}</span> : null}{s.domain && !s.web ? <span className="lk-domain">{s.domain}</span> : null}{s.means.join('；')}</li>;
 }
 
-// Translated is a sentence's translation: the full translation's, else
-// the model's; bilingual offers the original above it too.
-function Translated({ paperId, text, ids, units, bilingual }: { paperId: number; text: string; ids: string[]; units: UnitView[] | null; bilingual?: boolean }) {
+// SentenceMeaning translates the sentence a word is in, once asked: from
+// the full translation, or on the AI path from the model.
+function SentenceMeaning({ paperId, text, ids, units, ai }: { paperId: number; text: string; ids: string[]; units: UnitView[] | null; ai: boolean }) {
+  const [asked, setAsked] = useState(false);
+  const free = fromTranslation(ids, units) !== null;
+  if (!text || (!free && !ai)) return null;
+  if (!asked) return <button type="button" className="lk-more" onClick={() => setAsked(true)}><Languages />看本句意思{free ? '' : '（调用模型，扣积分）'}</button>;
+  return <div className="lk-sentence"><Translated paperId={paperId} text={text} ids={ids} units={units} ai={ai} /></div>;
+}
+
+// Translated is a sentence's translation: the full translation's, else on
+// the AI path the model's (or why it has none); bilingual offers the
+// original above it too.
+function Translated({ paperId, text, ids, units, ai, bilingual }: { paperId: number; text: string; ids: string[]; units: UnitView[] | null; ai: boolean; bilingual?: boolean }) {
   const free = fromTranslation(ids, units);
   const [got, setGot] = useState<string | null>(null);
   const [err, setErr] = useState('');
   const [both, setBoth] = useState(false);
   useEffect(() => {
     if (free !== null) return undefined;
+    if (!ai) { setErr('普通路径不翻译句子。在「我的」里开启 AI 释义后可用。'); return undefined; }
     let alive = true;
-    api<{ translation: string }>('POST', `/api/papers/${paperId}/lookup/translation`, { text }).then((r) => { if (alive) setGot(r.translation); })
-      .catch((ex) => { if (alive) setErr(ex instanceof ApiError ? ex.message : '翻译失败'); });
+    api<Result>('POST', `/api/papers/${paperId}/lookup/translation`, { text }).then((r) => {
+      if (!alive) return;
+      if (r.translation) setGot(r.translation);
+      else setErr(fallbackNote(r.fallback, 'sentence') || '翻译失败');
+    }).catch((ex) => { if (alive) setErr(ex instanceof ApiError ? ex.message : '翻译失败'); });
     return () => { alive = false; };
-  }, [paperId, text, free]);
+  }, [paperId, text, free, ai]);
   return (
     <>
       {bilingual ? (

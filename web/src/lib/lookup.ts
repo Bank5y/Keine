@@ -1,19 +1,67 @@
 import type { UnitView } from '@/lib/translation-align';
 
-// Selection translation (#258): what the server says of a selection, and
-// the parts of a card.
+// Selection translation (#258): what the server tells of a selection, on
+// the reader's path (#276), and the parts of a card. Every path tells the
+// same structure (#282); a card renders its fields, the empty ones not.
 
-export type LookupKind = 'word' | 'phrase' | 'sentence';
-export interface Sense { pos?: string; domain?: string; text: string; web?: boolean }
-export interface Form { label: string; word: string }
-export interface Entry { kind: LookupKind; headword: string; lemma?: string; phonetic?: string; senses: Sense[]; forms: Form[]; tags?: string }
-export interface Lookup { kind: LookupKind; found: boolean; dictionary: boolean; entry?: Entry }
-export interface Entity { entity: boolean; name?: string; category?: string; intro?: string }
+export type LookupMode = 'dict' | 'ai';
+export type LookupKind = 'word' | 'phrase' | 'entity' | 'sentence';
+export interface Phonetic { region?: 'uk' | 'us'; symbol: string }
+export interface Sense { pos?: string; domain?: string; means: string[]; web?: boolean }
+export interface Form { name: string; words: string[] }
+export interface Relation { type: 'synonym' | 'antonym' | 'hypernym' | 'hyponym'; words: string[] }
+export interface Entity { name: string; category?: string; intro?: string }
+export interface Fallback { from: 'ai'; reason: 'unavailable' | 'credits' | 'error' | 'own_error' }
+export interface Result {
+  source: 'dict' | 'ai';
+  credit?: string;
+  kind: LookupKind;
+  // false: nothing to show (a word the dictionary lacks, a sentence not translated)
+  found: boolean;
+  // the local dictionary is downloaded
+  dictionary: boolean;
+  headword?: string;
+  lemma?: string;
+  phonetics?: Phonetic[];
+  senses?: Sense[];
+  forms?: Form[];
+  relations?: Relation[];
+  contextual?: string;
+  entity?: Entity;
+  translation?: string;
+  fallback?: Fallback;
+}
 
 // splitSenses puts the web's senses apart, folded under the rest.
-export function splitSenses(senses: Sense[]): { main: Sense[]; web: Sense[] } {
-  return { main: senses.filter((s) => !s.web), web: senses.filter((s) => s.web) };
+export function splitSenses(senses: Sense[] | undefined): { main: Sense[]; web: Sense[] } {
+  const all = senses ?? [];
+  return { main: all.filter((s) => !s.web), web: all.filter((s) => s.web) };
 }
+
+export type Card = LookupKind | 'none';
+
+// cardOf is what a card is headed as: what was told, or none when nothing was.
+export function cardOf(r: Result): Card {
+  if (r.kind === 'sentence') return 'sentence';
+  if (r.kind === 'entity' && r.entity) return 'entity';
+  return r.found ? r.kind : 'none';
+}
+
+const FELL_BACK: Record<Fallback['reason'], string> = {
+  unavailable: '站点还没有配置翻译模型',
+  credits: '今天的积分不够',
+  error: 'AI 没有完成',
+  own_error: '你的自带模型出错了（没有改用站点的模型）',
+};
+
+// fallbackNote says why the AI path could not answer, and what the reader
+// gets instead: the dictionary's entry, or for a sentence nothing.
+export function fallbackNote(f: Fallback | undefined, kind: LookupKind): string {
+  if (!f) return '';
+  return FELL_BACK[f.reason] + (kind === 'sentence' ? '，这句没有翻译。' : '，已改用本地词典。');
+}
+
+export const RELATION_LABEL: Record<Relation['type'], string> = { synonym: '近义', antonym: '反义', hypernym: '上位', hyponym: '下位' };
 
 // fromTranslation is the full translation of the sentences (by id), when
 // each of them is translated: free, no model asked. A sentence of a

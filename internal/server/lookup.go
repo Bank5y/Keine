@@ -14,11 +14,12 @@ import (
 	"github.com/Bank5y/keine/internal/assistant"
 	"github.com/Bank5y/keine/internal/credits"
 	"github.com/Bank5y/keine/internal/dict"
+	"github.com/Bank5y/keine/internal/lookup"
 )
 
-// Selection translation (#258): a word or phrase looked up in ECDICT,
-// locally and free; a sentence, or what the dictionary lacks, on the
-// translation model at the reader's cost.
+// Selection translation (#258), on the path the reader chose (#276): the
+// local dictionary (ECDICT), free; or the translation model, at the
+// reader's cost, falling back to the dictionary when it cannot answer.
 
 // defaultDictionaryURL is where ECDICT's CSV and lemma list are fetched
 // from: the repository at its 1.0.28 release.
@@ -255,93 +256,174 @@ func (s *Server) readLookup(w http.ResponseWriter, r *http.Request) (string, loo
 	return d.Title, in, true
 }
 
-// lookUp tells what a selection is and, for a word or phrase, its
-// dictionary entry: no model, no credits. found false: not in the
-// dictionary (or none downloaded), which the model may tell.
+// lookUp tells a selection on the reader's path (#276): a word or phrase
+// explained by the model on the AI path, at the reader's cost, the
+// dictionary's entry instead when the model cannot answer (and why); on
+// the dictionary path, the dictionary's alone, free. A sentence is only
+// classified: its translation is asked for apart, once the card knows the
+// full translation lacks it.
 func (s *Server) lookUp(w http.ResponseWriter, r *http.Request) {
-	_, in, ok := s.readLookup(w, r)
+	title, in, ok := s.readLookup(w, r)
 	if !ok {
 		return
 	}
+	ctx, viewer := r.Context(), currentUser(r)
+	mode, err := s.lookupModes.Of(ctx, viewer.ID)
+	if err != nil {
+		writeInternal(w, r, err)
+		return
+	}
 	kind := dict.Classify(in.Text)
-	out := map[string]any{"kind": kind, "found": false, "dictionary": s.dict.Ready(r.Context())}
-	if kind != dict.Sentence && out["dictionary"] == true {
-		e, found, err := s.dict.Look(r.Context(), in.Text)
+	if kind == dict.Sentence {
+		writeJSON(w, http.StatusOK, s.untold(ctx, kind, nil))
+		return
+	}
+	var fallback *lookup.Fallback
+	if mode == lookup.ModeAI {
+		var told lookup.Result
+		sel := assistant.SelectionInput{PaperTitle: title, Text: in.Text, Sentence: in.Sentence}
+		fallback, err = s.onTranslationModel(ctx, viewer.ID, sel.Messages(assistant.SelectionExplanationPrompt), func(run assistant.Run) (assistant.Meta, error) {
+			res, meta, err := assistant.ExplainSelection(ctx, run, sel, string(kind))
+			told = res
+			return meta, err
+		})
+		if err != nil {
+			writeInternal(w, r, err)
+			return
+		}
+		if fallback == nil {
+			writeJSON(w, http.StatusOK, told)
+			return
+		}
+	}
+	res := s.untold(ctx, kind, fallback)
+	if res.DictionaryReady {
+		e, found, err := s.dict.Look(ctx, in.Text)
 		if err != nil {
 			writeInternal(w, r, err)
 			return
 		}
 		if found {
-			out["found"], out["entry"] = true, e
+			res = lookup.FromEntry(e)
+			res.Fallback = fallback
 		}
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeJSON(w, http.StatusOK, res)
 }
 
-// selectionTurn is the model a reader's selection is told on, once they
-// can afford what the call is expected to cost.
-func (s *Server) selectionTurn(w http.ResponseWriter, r *http.Request, msgs []assistant.Message) (assistant.Turn, bool) {
-	viewer := currentUser(r)
-	turn, err := s.translationTurn(r.Context(), &viewer.ID)
-	if !writeTranslationModelError(w, r, err) {
-		return turn, false
+// untold is a selection of the kind with nothing told of it, on the
+// dictionary path or fallen back to it.
+func (s *Server) untold(ctx context.Context, kind dict.Kind, fallback *lookup.Fallback) lookup.Result {
+	return lookup.Result{Source: lookup.SourceDict, Kind: string(kind), DictionaryReady: s.dict.Ready(ctx), Fallback: fallback}
+}
+
+// onTranslationModel makes call on the reader's translation model (their
+// own, else the site's), once they can afford the messages, and records
+// its run. A fallback says why the model could not answer; an error is
+// the server's own failure.
+func (s *Server) onTranslationModel(ctx context.Context, user int64, msgs []assistant.Message, call func(assistant.Run) (assistant.Meta, error)) (*lookup.Fallback, error) {
+	fallBack := func(reason lookup.Reason) (*lookup.Fallback, error) {
+		return &lookup.Fallback{From: lookup.SourceAI, Reason: reason}, nil
+	}
+	turn, err := s.translationTurn(ctx, &user)
+	switch {
+	case errors.Is(err, assistant.ErrAssistantUnavailable):
+		return fallBack(lookup.ReasonUnavailable)
+	case errors.Is(err, assistant.ErrOwnKeyUnreadable):
+		return fallBack(lookup.ReasonOwnError)
+	case err != nil:
+		return nil, err
 	}
 	if assistant.EstimateMessages(msgs) > assistant.LimitsOf(turn).Input {
-		writeRunError(w, r, assistant.ErrContextTooLong)
-		return turn, false
+		return fallBack(lookup.ReasonError)
 	}
-	if !turn.Own && !writeRunCreditsError(w, r, s.credits.Afford(r.Context(), viewer.ID, credits.Estimate(assistant.EstimateMessages(msgs), turn)), "翻译") {
-		return turn, false
+	if !turn.Own {
+		var short *credits.InsufficientError
+		err := s.credits.Afford(ctx, user, credits.Estimate(assistant.EstimateMessages(msgs), turn))
+		if errors.As(err, &short) {
+			return fallBack(lookup.ReasonCredits)
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
-	return turn, true
+	meta, err := call(assistant.Run{Turn: turn, Now: s.opts.Now, Deadline: s.opts.RunDeadline})
+	s.recordRun(ctx, user, assistant.TurnTranslation, turn, meta)
+	if err != nil {
+		runFailure(ctx, "selection translation", err)
+		if turn.Own {
+			// the reader's own model failed: never the site's instead
+			return fallBack(lookup.ReasonOwnError)
+		}
+		return fallBack(lookup.ReasonError)
+	}
+	return nil, nil
 }
 
-// translateSelection translates a sentence, or the sentence of a word.
+// translateSelection translates a sentence, or the sentence of a word, on
+// the AI path; when the model cannot, the result says why and holds no
+// translation.
 func (s *Server) translateSelection(w http.ResponseWriter, r *http.Request) {
 	title, in, ok := s.readLookup(w, r)
 	if !ok {
 		return
 	}
+	ctx, viewer := r.Context(), currentUser(r)
+	if !writeLookupError(w, r, s.onAIPath(ctx, viewer.ID)) {
+		return
+	}
+	res := lookup.Result{Source: lookup.SourceAI, Credit: lookup.CreditAI, Kind: string(dict.Sentence), Found: true}
 	sel := assistant.SelectionInput{PaperTitle: title, Text: in.Text, Sentence: in.Sentence}
-	turn, ok := s.selectionTurn(w, r, sel.Messages(assistant.SelectionTranslationPrompt))
-	if !ok {
-		return
-	}
-	text, meta, err := assistant.TranslateSelection(r.Context(), assistant.Run{Turn: turn, Now: s.opts.Now, Deadline: s.opts.RunDeadline}, sel)
-	s.recordRun(r.Context(), currentUser(r).ID, assistant.TurnTranslation, turn, meta)
+	fallback, err := s.onTranslationModel(ctx, viewer.ID, sel.Messages(assistant.SelectionTranslationPrompt), func(run assistant.Run) (assistant.Meta, error) {
+		text, meta, err := assistant.TranslateSelection(ctx, run, sel)
+		res.Translation = text
+		return meta, err
+	})
 	if err != nil {
-		s.writeSelectionFailure(w, r, turn, err)
+		writeInternal(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"translation": text})
+	if fallback != nil {
+		res = s.untold(ctx, dict.Sentence, fallback)
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
-// tellEntity tells a term the dictionary lacks as a proper noun or not.
-func (s *Server) tellEntity(w http.ResponseWriter, r *http.Request) {
-	title, in, ok := s.readLookup(w, r)
-	if !ok {
-		return
+// onAIPath is nil when the reader is on the AI path (#276), else
+// lookup.ErrDictPath.
+func (s *Server) onAIPath(ctx context.Context, user int64) error {
+	mode, err := s.lookupModes.Of(ctx, user)
+	if err == nil && mode != lookup.ModeAI {
+		err = lookup.ErrDictPath
 	}
-	sel := assistant.SelectionInput{PaperTitle: title, Text: in.Text, Sentence: in.Sentence}
-	turn, ok := s.selectionTurn(w, r, sel.Messages(assistant.SelectionEntityPrompt))
-	if !ok {
-		return
-	}
-	e, meta, err := assistant.TellEntity(r.Context(), assistant.Run{Turn: turn, Now: s.opts.Now, Deadline: s.opts.RunDeadline}, sel)
-	s.recordRun(r.Context(), currentUser(r).ID, assistant.TurnTranslation, turn, meta)
-	if err != nil {
-		s.writeSelectionFailure(w, r, turn, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, e)
+	return err
 }
 
-func (s *Server) writeSelectionFailure(w http.ResponseWriter, r *http.Request, turn assistant.Turn, err error) {
-	code, _ := runFailure(r.Context(), "selection translation", err)
-	code = ownFailure(turn, code)
-	msg := "翻译没有完成，请稍后再试"
-	if code == assistant.CodeOwnModelError {
-		msg = "你的自带模型出错了，没有改用站点的模型。"
+// writeLookupError answers a lookup path error; it returns true for none.
+func writeLookupError(w http.ResponseWriter, r *http.Request, err error) bool {
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, lookup.ErrBadMode):
+		writeError(w, http.StatusBadRequest, "bad_lookup_mode", "没有这种划词与翻译方式")
+	case errors.Is(err, lookup.ErrDictPath):
+		writeError(w, http.StatusConflict, "lookup_ai_off", "这要用 AI：在「我的」里把划词与翻译切到 AI 释义后可用")
+	default:
+		writeInternal(w, r, err)
 	}
-	writeError(w, http.StatusBadGateway, code, msg)
+	return false
+}
+
+// setLookupMode switches the reader's selection translation path.
+func (s *Server) setLookupMode(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Mode lookup.Mode `json:"mode"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if !writeLookupError(w, r, s.lookupModes.Set(r.Context(), currentUser(r).ID, in.Mode)) {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"mode": in.Mode})
 }
