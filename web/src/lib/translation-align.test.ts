@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { alignment, headingTitles, linkedOf, plainTitle, type UnitView } from '@/lib/translation-align';
+import { alignment, headingTitles, linkedOf, originalSentences, plainTitle, type UnitView } from '@/lib/translation-align';
 
 const units: UnitView[] = [
   { id: 'S1.p1.1', kind: 'paragraph', state: 'done', source: ['S1.p1.1.s1', 'S1.p1.1.s2'], sentences: [{ id: 'S1.p1.1.s1', html: '一。' }, { id: 'S1.p1.1.s2', html: '二。' }] },
@@ -27,5 +27,21 @@ describe('translated titles', () => {
   it('leaves out the number and the markup', () => {
     expect(plainTitle('<span class="ltx_tag ltx_tag_section">1 </span>引言 &amp; 背景')).toBe('引言 & 背景');
     expect(headingTitles(units)).toEqual({ S1: '引言 & 背景' });
+  });
+});
+
+describe('a selection in the translation', () => {
+  const a = alignment(units);
+  it('stands for the whole original sentence it is in', () => {
+    expect(originalSentences(['S1.p1.1.s2'], a)).toEqual(['S1.p1.1.s2']);
+  });
+  it('across sentences, for each of them', () => {
+    expect(originalSentences(['S1.p1.1.s1', 'S1.p1.1.s2'], a)).toEqual(['S1.p1.1.s1', 'S1.p1.1.s2']);
+  });
+  it('in a paragraph kept whole, for the whole paragraph', () => {
+    expect(originalSentences(['S1.p2.1'], a)).toEqual(['S1.p2.1.s1', 'S1.p2.1.s2', 'S1.p2.1.s3']);
+  });
+  it('across a sentence and a whole paragraph, for both, once each', () => {
+    expect(originalSentences(['S1.p1.1.s2', 'S1.p2.1', 'S1.p2.1'], a)).toEqual(['S1.p1.1.s2', 'S1.p2.1.s1', 'S1.p2.1.s2', 'S1.p2.1.s3']);
   });
 });

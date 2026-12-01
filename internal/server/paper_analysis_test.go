@@ -219,3 +219,25 @@ func TestThePaperToolsReadReferencesAndReachOnlyThePaper(t *testing.T) {
 		t.Errorf("search_paper of another paper's words: %.200q", got["search"])
 	}
 }
+
+// TestASelectionInTheTranslationIsAnalysedOnItsOriginal (#257): the
+// analysis reads the original sentences the browser mapped the selection
+// to, and is told what the reader selected in the translation.
+func TestASelectionInTheTranslationIsAnalysedOnItsOriginal(t *testing.T) {
+	t.Parallel()
+	m := newScriptedModel(texts(goodAnswer))
+	a := aiApp(t, m)
+	bob := a.user("bob")
+	id := int(addPaper(t, bob, "2210.03629")["id"].(float64))
+	waitText(t, bob, float64(id), "ready")
+	q := paperQuote(t, bob, id)
+	q["translated"] = "一个冻结的大语言模型 PaLM-540B"
+	events, _ := postEvents(t, bob, fmt.Sprintf("/api/papers/%d/analysis", id), q)
+	if done := lastEvent(t, events); done.name != "done" {
+		t.Fatalf("analysis ended with %+v", done)
+	}
+	ctx := m.calls()[0].Messages[1].Content
+	if !strings.Contains(ctx, "<selected>a frozen large language model") || !strings.Contains(ctx, "读者是在译文中选中的：「一个冻结的大语言模型 PaLM-540B」") {
+		t.Errorf("context: %.1500s", ctx)
+	}
+}

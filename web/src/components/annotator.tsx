@@ -45,6 +45,9 @@ export function useTextMap(root: HTMLElement | null) {
     if (!root) return undefined;
     const mo = new MutationObserver(() => setVersion((v) => v + 1));
     mo.observe(root, { childList: true, subtree: true, characterData: true });
+    // the map of the first render may be of what root held before this
+    // commit replaced it (a paper's view switched, #257): map it again
+    setVersion((v) => v + 1);
     return () => mo.disconnect();
   }, [root]);
   return useMemo(() => (root ? new TextMap(root) : null), [root, version]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -72,9 +75,13 @@ type Editing =
 // screen the lesson's top bar holds, in barSlot, how many explorations the
 // lesson has, which opens their list.
 // It works on a lesson (courseId and lessonId) or on a paper (paperId,
-// #252, #253).
-export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, barSlot, onPending }: {
+// #252, #253). On a paper's translation (#257), mapSelection turns a
+// selection in the translated text into the original's quote it stands
+// for (null when it is not in the translation), and onAnnotations hears
+// the annotations, to show them on the translation too.
+export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, barSlot, onPending, mapSelection, onAnnotations }: {
   courseId?: number; lessonId?: number; paperId?: number; root: HTMLElement | null; rail: HTMLElement | null; barSlot?: HTMLElement | null; onPending?: (n: number) => void;
+  mapSelection?: (range: Range) => Quote | null; onAnnotations?: (anns: Annotation[]) => void;
 }) {
   const place: Place = paperId ? { paperId } : { courseId, lessonId };
   const annotationsPath = placePath(place) + '/annotations';
@@ -172,6 +179,8 @@ export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, bar
     document.querySelector(`.exp-card[data-exploration="${activeExp}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }, [reveal]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  useEffect(() => { onAnnotations?.(anns); }, [anns]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // paint
   useEffect(() => {
     if (!supported()) return undefined;
@@ -225,7 +234,8 @@ export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, bar
     const s = getSelection();
     if (!s || s.isCollapsed || !s.rangeCount) { setPick(null); return; }
     const range = s.getRangeAt(0);
-    const quote = root.contains(range.commonAncestorContainer) ? map.quote(range) : null;
+    const inside = root.contains(range.commonAncestorContainer);
+    const quote = inside ? mapSelection?.(range) ?? map.quote(range) : null;
     if (!quote) { setPick(null); return; }
     setOpen(null);
     setEditing(null);

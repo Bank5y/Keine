@@ -14,8 +14,9 @@ import { Link } from '@/lib/router';
 import { useLessonBar } from '@/lib/use-lesson-bar';
 import { useNarrow } from '@/lib/use-narrow';
 import { cn } from '@/lib/utils';
-import { translatedDoc } from '@/lib/translated-doc';
-import { alignment, headingTitles, linkedOf, type UnitView } from '@/lib/translation-align';
+import { spanOf, translatedDoc, translatedSentences } from '@/lib/translated-doc';
+import { alignment, headingTitles, linkedOf, originalSentences, type UnitView } from '@/lib/translation-align';
+import { lookName, TextMap, type Annotation, type Quote } from '@/lib/annotations';
 import { estimateText, translating, type Translation, type TranslationView } from '@/lib/translation';
 
 interface PaperText { id: number; source: string; version?: number; html: string; outline: OutlineEntry[] }
@@ -91,6 +92,21 @@ export function PaperReadView({ id }: { id: number }) {
   const titles = useMemo(() => (view === 'translated' && tr.units ? headingTitles(tr.units) : undefined), [view, tr.units]);
   const linked = useLinked(body, align, view === 'compare');
   const peek = usePeek(body, laid?.originals, view === 'translated');
+  // the original text, out of sight, which a selection in the translation
+  // is mapped onto (#257)
+  const [orig, setOrig] = useState<HTMLDivElement | null>(null);
+  // (without its ids, which the text that shows keeps)
+  const origHTML = useMemo(() => ({ __html: laid ? (text?.html ?? '').replace(/\sid="[^"]*"/g, '') : '' }), [laid, text]);
+  const mapSelection = (range: Range): Quote | null => {
+    if (!body.current || !orig) return null;
+    const ids = translatedSentences(range, body.current);
+    if (!ids.length) return null;
+    const r = spanOf(orig, originalSentences(ids, align));
+    const q = r ? new TextMap(orig).quote(r) : null;
+    return q && { ...q, translated: range.toString().trim() };
+  };
+  const [anns, setAnns] = useState<Annotation[]>([]);
+  useTranslatedMarks(body, orig, anns, align, laid?.html);
 
   const markRead = async (v: boolean) => {
     try {
@@ -155,7 +171,9 @@ export function PaperReadView({ id }: { id: number }) {
             </div>
           </article>
         ) : null}
-        {text && view === 'original' ? <Annotator key={`annotations-${text.id}`} paperId={id} root={textEl} rail={rail} /> : null}
+        {text ? <Annotator key={`annotations-${text.id}-${view}`} paperId={id} root={textEl} rail={view === 'original' ? rail : null}
+          mapSelection={view === 'original' ? undefined : mapSelection} onAnnotations={setAnns} /> : null}
+        {laid ? <div className="paper-text paper-original" ref={setOrig} hidden aria-hidden dangerouslySetInnerHTML={origHTML} /> : null}
         {!err && !status ? <ReaderSkeleton /> : null}
       </div>
       <aside className="docs-notes" ref={setRail} aria-label="笔记" />
@@ -206,6 +224,31 @@ function TranslationProgress({ t }: { t: Translation }) {
       {what}
     </span>
   );
+}
+
+// useTranslatedMarks shows the reader's annotations on the translation
+// (#257): each translated sentence whose original an annotation touches,
+// in the annotation's look, fainter, with a mark when it has a note.
+function useTranslatedMarks(body: React.RefObject<HTMLDivElement | null>, orig: HTMLDivElement | null, anns: Annotation[], align: Map<string, { orig: string[]; trans: string[] }>, html: string | undefined) {
+  useEffect(() => {
+    const root = body.current;
+    if (!root || !orig || !html) return undefined;
+    const map = new TextMap(orig);
+    const marked: HTMLElement[] = [];
+    for (const a of anns) {
+      const ranges = map.place(a);
+      if (!ranges) continue;
+      const ids = [...orig.querySelectorAll<HTMLElement>('.ltx_s[data-s]')].filter((s) => ranges.some((r) => r.intersectsNode(s))).map((s) => s.dataset.s!);
+      for (const id of new Set(ids.flatMap((i) => linkedOf(align, i).trans))) {
+        for (const el of root.querySelectorAll<HTMLElement>(`.ltx_s.tr[data-s="${CSS.escape(id)}"]`)) {
+          el.classList.add('ann-faint', `ann-faint-${lookName(a)}`);
+          if (a.note) el.classList.add('ann-faint-note');
+          marked.push(el);
+        }
+      }
+    }
+    return () => marked.forEach((el) => el.classList.remove(...[...el.classList].filter((c) => c.startsWith('ann-faint'))));
+  }, [body, orig, anns, align, html]);
 }
 
 // useTranslation follows the reader's translation of the paper, once the

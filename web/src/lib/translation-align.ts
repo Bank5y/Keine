@@ -56,3 +56,15 @@ export function headingTitles(units: UnitView[]): Record<string, string> {
   }
   return out;
 }
+
+// originalSentences are the original sentences a selection in the
+// translation stands for (#257): those of the translated sentences it
+// touches, whole, in reading order; a paragraph kept whole stands for all
+// of its sentences.
+export function originalSentences(selected: string[], a: Map<string, Linked>): string[] {
+  const out: string[] = [];
+  for (const id of selected) {
+    for (const o of linkedOf(a, id).orig) if (!out.includes(o)) out.push(o);
+  }
+  return out;
+}

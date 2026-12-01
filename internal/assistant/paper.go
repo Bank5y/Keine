@@ -75,6 +75,9 @@ type PaperPassage struct {
 	// take; "" when no section holds it, and Path and Section are empty.
 	SectionID string
 	Quote     string
+	// Translated is what the reader selected in the translation, when
+	// they selected there and Quote is the original it maps to (#257).
+	Translated string
 	// Section is the section's text with the selected place wrapped in
 	// SelectedOpen and SelectedClose (left unmarked when it cannot be
 	// told apart); formulas are their TeX between dollars.
@@ -120,6 +123,9 @@ func (in PaperPassage) section(s Source) string {
 			fmt.Fprintf(&b, "%s\n位置：没能在正文的节里定位到这段选文\n「%s」", headSelection, in.Quote)
 		} else {
 			fmt.Fprintf(&b, "%s\n位置：%s（[%s]）\n「%s」", headSelection, strings.Join(in.Path, " › "), in.SectionID, in.Quote)
+		}
+		if in.Translated != "" {
+			fmt.Fprintf(&b, "\n读者是在译文中选中的：「%s」。上面是这段译文对应的整句原文，请以原文为准作答，必要时说明译文和原文的出入。", in.Translated)
 		}
 	case SourcePaperSection:
 		if in.SectionID == "" {

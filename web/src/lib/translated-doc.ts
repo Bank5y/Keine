@@ -15,6 +15,11 @@ import type { UnitView } from '@/lib/translation-align';
 //
 // originals are each sentence's original markup by its data-s, and a whole
 // paragraph's by its id, for the translated view's peek.
+//
+// What is translated is marked data-chrome, which the annotator's text
+// map skips (#257): the text it reads is the original's that shows, so
+// annotations and selections on the original work as in the original
+// view, and a selection in the translation is mapped (originalQuote).
 export interface Laid { html: string; originals: Map<string, string> }
 
 const sentenceSuffix = /\.s\d+$/;
@@ -62,6 +67,7 @@ export function translatedDoc(html: string, units: UnitView[], mode: 'translated
       }
     }
     side.classList.add('cmp-tr');
+    side.dataset.chrome = '';
     if (caption) {
       p.after(side);
       continue;
@@ -83,9 +89,11 @@ export function translatedDoc(html: string, units: UnitView[], mode: 'translated
     if (mode === 'translated') {
       h.innerHTML = u.sentences[0].html;
       h.classList.add('tr');
+      h.dataset.chrome = '';
     } else {
       const t = doc.createElement('span');
       t.className = 'cmp-heading-tr';
+      t.dataset.chrome = '';
       t.innerHTML = u.sentences[0].html;
       stripIds(t);
       h.append(t);
@@ -102,6 +110,7 @@ function translateParagraph(p: HTMLElement, u: UnitView, byId: Map<string, UnitV
     const one = p.ownerDocument.createElement('span');
     one.className = 'ltx_s tr whole';
     one.dataset.s = u.id;
+    one.dataset.chrome = '';
     one.innerHTML = u.sentences[0]?.html ?? '';
     spans[0]?.before(one);
     spans.forEach((s) => s.remove());
@@ -112,6 +121,7 @@ function translateParagraph(p: HTMLElement, u: UnitView, byId: Map<string, UnitV
       if (t === undefined) continue;
       s.innerHTML = t;
       s.classList.add('tr');
+      s.dataset.chrome = '';
     }
   }
   for (const note of p.querySelectorAll<HTMLElement>('.ltx_note.ltx_role_footnote[id]')) {
@@ -129,6 +139,7 @@ function retry(doc: Document, unit: string): HTMLElement {
   const b = doc.createElement('button');
   b.type = 'button';
   b.className = 'tr-retry';
+  b.dataset.chrome = '';
   b.dataset.retry = unit;
   b.textContent = '重试';
   return b;
@@ -138,4 +149,25 @@ function retry(doc: Document, unit: string): HTMLElement {
 function stripIds(el: HTMLElement) {
   el.removeAttribute('id');
   el.querySelectorAll('[id]').forEach((x) => x.removeAttribute('id'));
+}
+
+// translatedSentences are the ids of the translated sentences a selection
+// touches, in reading order.
+export function translatedSentences(range: Range, root: HTMLElement): string[] {
+  const out: string[] = [];
+  for (const s of root.querySelectorAll<HTMLElement>('.ltx_s.tr[data-s]')) {
+    if (range.intersectsNode(s) && !out.includes(s.dataset.s!)) out.push(s.dataset.s!);
+  }
+  return out;
+}
+
+// spanOf is a range over the original sentences, from the first's start to
+// the last's end, in the original text under orig.
+export function spanOf(orig: HTMLElement, ids: string[]): Range | null {
+  const els = ids.map((id) => orig.querySelector(`.ltx_s[data-s="${CSS.escape(id)}"]`)).filter((x): x is Element => !!x);
+  if (!els.length) return null;
+  const r = orig.ownerDocument.createRange();
+  r.setStartBefore(els[0]);
+  r.setEndAfter(els[els.length - 1]);
+  return r;
 }
