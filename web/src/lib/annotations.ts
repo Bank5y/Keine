@@ -67,7 +67,9 @@ export const annotationURL = (courseId: number, lessonId: number, id: number) =>
 export type Look = { style: 'underline' } | { style: 'highlight'; color: HighlightColor };
 export const lookName = (a: { style: AnnotationStyle; color: HighlightColor | null }) => (a.style === 'underline' ? 'underline' : a.color ?? 'yellow');
 
-export interface Quote { quote: string; prefix: string; suffix: string }
+// translated: what the reader selected in a paper's translation, when the
+// quote is the original it was mapped to (#257)
+export interface Quote { quote: string; prefix: string; suffix: string; translated?: string }
 
 // Annotation migration: an annotation awaiting migration (or kept as an
 // excerpt) is placed on a quote of the lesson's text as it is now, however

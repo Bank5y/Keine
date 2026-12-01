@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/Bank5y/keine/internal/anchor"
 	"github.com/Bank5y/keine/internal/assistant"
@@ -70,6 +71,7 @@ func (s *Server) analyzePaper(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	passage, marked := reading.Passage(d, q)
+	passage.Translated = strings.TrimSpace(in.Translated)
 	if !marked {
 		slog.Info("selection not marked in a section of the paper", "paper", id, "section", passage.SectionID)
 	}

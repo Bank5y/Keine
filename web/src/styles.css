@@ -2547,9 +2547,18 @@ a.rn:hover .t { color: var(--ink-accent); }
 .cmp-failed { padding-top: 6px; font-family: var(--sans); font-size: 13px; color: var(--danger); }
 .tr-retry { margin-left: 8px; border: 0; padding: 1px 8px; border-radius: var(--radius); font-family: var(--sans); font-size: 12px; color: var(--danger); background: var(--danger-soft); cursor: pointer; }
 .view-compare .ltx_s, .view-translated .ltx_s.whole { transition: background-color .12s; border-radius: 2px; }
-.view-compare .ltx_s.linked { background: var(--mark-active); }
-.view-compare .ltx_s.linked { box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+.view-compare .ltx_s.linked { background: var(--mark-active); box-decoration-break: clone; -webkit-box-decoration-break: clone; }
 @media (max-width: 760px) {
   .cmp-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .cmp-row > .cmp-tr { padding-left: 10px; border-left: 2px solid var(--line); }
 }
+
+/* annotations on the translation (#257): the translated sentence of an
+   annotated original, in its look, fainter; a dot when it has a note */
+.ann-faint { border-radius: 2px; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+.ann-faint-yellow { background: color-mix(in srgb, var(--mark-yellow-solid) 24%, transparent); }
+.ann-faint-green { background: color-mix(in srgb, var(--mark-green-solid) 24%, transparent); }
+.ann-faint-blue { background: color-mix(in srgb, var(--mark-blue-solid) 24%, transparent); }
+.ann-faint-pink { background: color-mix(in srgb, var(--mark-pink-solid) 24%, transparent); }
+.ann-faint-underline { text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--text) 35%, transparent); text-decoration-thickness: 1.5px; text-underline-offset: 4px; }
+.ann-faint-note::after { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 2px 0 4px; border-radius: 50%; background: var(--ink-accent); vertical-align: .35em; opacity: .7; }

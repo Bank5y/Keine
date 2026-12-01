@@ -20,6 +20,9 @@ type analysisRequest struct {
 	Suffix string `json:"suffix"`
 	// Length is the reader's choice of how much of a long lesson to send.
 	Length assistant.Length `json:"length"`
+	// Translated is what the reader selected in a paper's translation
+	// (#257), when the quote is the original it was mapped to.
+	Translated string `json:"translated"`
 }
 
 // writeRunError answers a run turned away before it started (#131); it
