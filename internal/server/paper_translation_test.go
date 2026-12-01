@@ -422,7 +422,7 @@ func TestOnTheDictionaryPathAPaperIsNotTranslated(t *testing.T) {
 	alice := a.user("alice")
 	id := readyPaper(t, alice, "2401.00002")
 	setLookupMode(t, alice, "dict")
-	expectError(t, alice.do("POST", fmt.Sprintf("/api/papers/%d/translation", id), nil), http.StatusConflict, "translation_needs_ai")
+	expectError(t, alice.do("POST", fmt.Sprintf("/api/papers/%d/translation", id), nil), http.StatusConflict, "lookup_ai_off")
 	setLookupMode(t, alice, "ai")
 	alice.mustOK(alice.do("POST", fmt.Sprintf("/api/papers/%d/translation", id), nil))
 }

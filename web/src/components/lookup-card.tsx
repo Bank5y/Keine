@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Languages, Sparkles, X } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
 import { cardOf, fallbackNote, fromTranslation, RELATION_LABEL, splitSenses, type Card, type LookupMode, type Result, type Sense } from '@/lib/lookup';
-import { useUser } from '@/lib/session';
+import { useLookupMode } from '@/lib/session';
 import type { UnitView } from '@/lib/translation-align';
 import { cn } from '@/lib/utils';
 
@@ -26,7 +26,7 @@ export function LookupCard({ paperId, text, sentence, sentenceIds, wordSentenceI
   onAnalyze: () => void;
   onClose: () => void;
 }) {
-  const mode = useUser()?.lookupMode ?? 'ai';
+  const mode = useLookupMode();
   const [look, setLook] = useState<Result | null>(null);
   const [err, setErr] = useState('');
   useEffect(() => {
@@ -50,7 +50,7 @@ export function LookupCard({ paperId, text, sentence, sentenceIds, wordSentenceI
     body = (
       <>
         {note ? <p className="lk-fallback" role="status">{note}</p> : null}
-        {look.found ? <Told r={look} /> : <p className="lk-wait">{missing(look, text, mode)}</p>}
+        {look.found ? <EntryBody r={look} /> : <p className="lk-wait">{notFoundNote(look, text, mode)}</p>}
         <SentenceMeaning paperId={paperId} text={sentence} ids={wordSentenceIds} units={units} ai={mode === 'ai'} />
       </>
     );
@@ -68,16 +68,16 @@ export function LookupCard({ paperId, text, sentence, sentenceIds, wordSentenceI
 
 const KIND: Record<Card, string> = { word: '单词', phrase: '词组', entity: '专有名词', sentence: '句子', none: '翻译' };
 
-// missing says a word or phrase was not found, and on the dictionary path
-// how the reader could have it told.
-function missing(r: Result, text: string, mode: LookupMode): string {
+// notFoundNote says a word or phrase was not found, and on the dictionary
+// path how the reader could have it told.
+function notFoundNote(r: Result, text: string, mode: LookupMode): string {
   const why = r.dictionary ? `词典里没有「${text}」。` : '管理员还没有下载词典。';
   return mode === 'dict' ? `${why}在「我的」里开启 AI 释义, 词典里没有的词也能解释。` : why;
 }
 
-// Told is a word's, phrase's or proper noun's card body: each field the
-// result has.
-function Told({ r }: { r: Result }) {
+// EntryBody is a word's, phrase's or proper noun's card body: each field
+// the result has.
+function EntryBody({ r }: { r: Result }) {
   const { main, web } = splitSenses(r.senses);
   return (
     <>
@@ -131,7 +131,7 @@ function Translated({ paperId, text, ids, units, ai, bilingual }: { paperId: num
   const [both, setBoth] = useState(false);
   useEffect(() => {
     if (free !== null) return undefined;
-    if (!ai) { setErr('普通路径不翻译句子。在「我的」里开启 AI 释义, 或者先翻译全文。'); return undefined; }
+    if (!ai) { setErr('普通路径不翻译句子。在「我的」里开启 AI 释义后可用。'); return undefined; }
     let alive = true;
     api<Result>('POST', `/api/papers/${paperId}/lookup/translation`, { text }).then((r) => {
       if (!alive) return;

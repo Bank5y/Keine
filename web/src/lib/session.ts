@@ -35,6 +35,12 @@ export function useUser() {
   return useSyncExternalStore((l) => { listeners.add(l); return () => listeners.delete(l); }, () => current);
 }
 
+// useLookupMode is the reader's selection translation path (#276); the
+// server's default, AI, until /api/me has said.
+export function useLookupMode(): LookupMode {
+  return useUser()?.lookupMode ?? 'ai';
+}
+
 export async function loadUser() {
   try {
     set(await api<User>('GET', '/api/me'));

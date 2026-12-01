@@ -35,7 +35,7 @@ func ParseExplanation(reply, kind, headword string) (Result, error) {
 	if from < 0 || to < from || json.Unmarshal([]byte(reply[from:to+1]), &x) != nil {
 		return Result{}, ErrMalformed
 	}
-	r := Result{Source: SourceAI, Credit: "AI 生成", Kind: kind, Found: true, Headword: headword, Contextual: strings.TrimSpace(x.Contextual)}
+	r := Result{Source: SourceAI, Credit: CreditAI, Kind: kind, Found: true, Headword: headword, Contextual: strings.TrimSpace(x.Contextual)}
 	if x.Kind == "entity" && x.Entity != nil && strings.TrimSpace(x.Entity.Name) != "" {
 		r.Kind = "entity"
 		r.Entity = &Entity{Name: strings.TrimSpace(x.Entity.Name), Category: strings.TrimSpace(x.Entity.Category), Intro: strings.TrimSpace(x.Entity.Intro)}

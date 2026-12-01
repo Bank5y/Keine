@@ -22,7 +22,7 @@ func TestADictionaryEntryIsAResult(t *testing.T) {
 		Forms: []dict.Form{{Label: "过去式", Word: "gave"}, {Label: "过去分词", Word: "given"}},
 	}
 	want := Result{
-		Source: SourceDict, Credit: "ECDICT（MIT）", Kind: "word", Found: true, Dictionary: true,
+		Source: SourceDict, Credit: CreditECDICT, Kind: "word", Found: true, DictionaryReady: true,
 		Headword: "Gave", Lemma: "give",
 		Phonetics: []Phonetic{{Symbol: "giv"}},
 		Senses: []Sense{

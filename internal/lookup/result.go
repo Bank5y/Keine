@@ -28,18 +28,18 @@ type Result struct {
 	// Found false: nothing to show of the selection (a word the
 	// dictionary lacks, or a sentence not translated).
 	Found bool `json:"found"`
-	// Dictionary: the local dictionary is downloaded.
-	Dictionary  bool       `json:"dictionary"`
-	Headword    string     `json:"headword,omitempty"`
-	Lemma       string     `json:"lemma,omitempty"`
-	Phonetics   []Phonetic `json:"phonetics,omitempty"`
-	Senses      []Sense    `json:"senses,omitempty"`
-	Forms       []Form     `json:"forms,omitempty"`
-	Relations   []Relation `json:"relations,omitempty"`
-	Contextual  string     `json:"contextual,omitempty"`
-	Entity      *Entity    `json:"entity,omitempty"`
-	Translation string     `json:"translation,omitempty"`
-	Fallback    *Fallback  `json:"fallback,omitempty"`
+	// DictionaryReady: the local dictionary is downloaded.
+	DictionaryReady bool       `json:"dictionary"`
+	Headword        string     `json:"headword,omitempty"`
+	Lemma           string     `json:"lemma,omitempty"`
+	Phonetics       []Phonetic `json:"phonetics,omitempty"`
+	Senses          []Sense    `json:"senses,omitempty"`
+	Forms           []Form     `json:"forms,omitempty"`
+	Relations       []Relation `json:"relations,omitempty"`
+	Contextual      string     `json:"contextual,omitempty"`
+	Entity          *Entity    `json:"entity,omitempty"`
+	Translation     string     `json:"translation,omitempty"`
+	Fallback        *Fallback  `json:"fallback,omitempty"`
 }
 
 // Phonetic is a pronunciation; Region uk or us, "" when not told.
@@ -81,20 +81,28 @@ type Entity struct {
 // dictionary's instead: the path (ai) and why (Reason*).
 type Fallback struct {
 	From   Source `json:"from"`
-	Reason string `json:"reason"`
+	Reason Reason `json:"reason"`
 }
 
-// Why a path fell back.
+// Reason is why a path fell back.
+type Reason string
+
 const (
-	ReasonUnavailable = "unavailable" // the site has no model for it
-	ReasonCredits     = "credits"     // the reader cannot afford it
-	ReasonError       = "error"       // the call failed
-	ReasonOwnError    = "own_error"   // the reader's own model failed
+	ReasonUnavailable Reason = "unavailable" // the site has no model for it
+	ReasonCredits     Reason = "credits"     // the reader cannot afford it
+	ReasonError       Reason = "error"       // the call failed
+	ReasonOwnError    Reason = "own_error"   // the reader's own model failed
+)
+
+// What a result's content is credited to.
+const (
+	CreditECDICT = "ECDICT（MIT）"
+	CreditAI     = "AI 生成"
 )
 
 // FromEntry is a dictionary entry as a result.
 func FromEntry(e dict.Entry) Result {
-	r := Result{Source: SourceDict, Credit: "ECDICT（MIT）", Kind: string(e.Kind), Found: true, Dictionary: true, Headword: e.Headword, Lemma: e.Lemma}
+	r := Result{Source: SourceDict, Credit: CreditECDICT, Kind: string(e.Kind), Found: true, DictionaryReady: true, Headword: e.Headword, Lemma: e.Lemma}
 	if e.Phonetic != "" {
 		r.Phonetics = []Phonetic{{Symbol: e.Phonetic}}
 	}

@@ -327,3 +327,45 @@ func TestAnAdminUploadsTheDictionaryByHand(t *testing.T) {
 		t.Errorf("retrieved: %v", e)
 	}
 }
+
+// TestTheAIPathCostsCreditsOnTheSitesModelAndNoneOnTheReadersOwn (#277):
+// on their own model a reader with no credits is still explained to, and
+// its failure falls back to the dictionary, never to the site's model.
+func TestTheAIPathCostsCreditsOnTheSitesModelAndNoneOnTheReadersOwn(t *testing.T) {
+	t.Parallel()
+	costly := func() step {
+		s := texts(explained)
+		s.result.Usage = assistant.Usage{Input: n64(100_000), Output: n64(50_000)}
+		return s
+	}
+	t.Run("site", func(t *testing.T) {
+		t.Parallel()
+		a := aiAppWith(t, newScriptedModel(costly()), false)
+		bob := a.user("bob")
+		id := int(addPaper(t, bob, "hep-th/9711200")["id"].(float64))
+		if r := bob.mustOK(bob.do("POST", fmt.Sprintf("/api/papers/%d/lookup", id), map[string]any{"text": "gave"})).json(); r["source"] != "ai" {
+			t.Fatalf("%v", r)
+		}
+		if used := credits(t, bob)["used"].(float64); used <= 0 {
+			t.Errorf("used %v credits", used)
+		}
+	})
+	t.Run("own", func(t *testing.T) {
+		t.Parallel()
+		site := newScriptedModel()
+		a, bob := ownApp(t, site, newScriptedModel(costly(), unavailable(), unavailable()), newFakeSearch(), "off")
+		onPlan(t, a, bob, 0)
+		id := int(addPaper(t, bob, "hep-th/9711200")["id"].(float64))
+		path := fmt.Sprintf("/api/papers/%d/lookup", id)
+		if r := bob.mustOK(bob.do("POST", path, map[string]any{"text": "gave"})).json(); r["source"] != "ai" {
+			t.Errorf("on the own model with no credits: %v", r)
+		}
+		r := bob.mustOK(bob.do("POST", path, map[string]any{"text": "gave"})).json()
+		if f, _ := r["fallback"].(map[string]any); f["reason"] != "own_error" {
+			t.Errorf("own model failing: %v", r)
+		}
+		if len(site.calls()) != 0 || !near(credits(t, bob)["used"], 0) {
+			t.Errorf("site model %d calls, credits %v", len(site.calls()), credits(t, bob))
+		}
+	})
+}

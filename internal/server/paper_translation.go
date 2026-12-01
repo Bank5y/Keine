@@ -145,10 +145,11 @@ func (s *Server) startPaperTranslation(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !s.onAIPath(w, r, "translation_needs_ai", "全文翻译要用 AI：在「我的」里把划词与翻译切到 AI 释义后可用") {
+	ctx, viewer := r.Context(), currentUser(r)
+	// starting one is the AI path's (#276); one under way may be finished
+	if !writeLookupError(w, r, s.onAIPath(ctx, viewer.ID)) {
 		return
 	}
-	ctx, viewer := r.Context(), currentUser(r)
 	turn, err := s.translationTurn(ctx, &viewer.ID)
 	if !writeTranslationModelError(w, r, err) {
 		return
@@ -182,9 +183,6 @@ func (s *Server) continuePaperTranslation(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	if !s.onAIPath(w, r, "translation_needs_ai", "全文翻译要用 AI：在「我的」里把划词与翻译切到 AI 释义后可用") {
-		return
-	}
 	ctx, viewer := r.Context(), currentUser(r)
 	turn, err := s.translationTurn(ctx, &viewer.ID)
 	if !writeTranslationModelError(w, r, err) {
@@ -205,9 +203,6 @@ func (s *Server) continuePaperTranslation(w http.ResponseWriter, r *http.Request
 func (s *Server) retryPaperTranslationUnit(w http.ResponseWriter, r *http.Request) {
 	id, ok := paperIDParam(w, r)
 	if !ok {
-		return
-	}
-	if !s.onAIPath(w, r, "translation_needs_ai", "全文翻译要用 AI：在「我的」里把划词与翻译切到 AI 释义后可用") {
 		return
 	}
 	ctx, viewer := r.Context(), currentUser(r)

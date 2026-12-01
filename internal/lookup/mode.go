@@ -23,6 +23,10 @@ const (
 // ErrBadMode: no such path.
 var ErrBadMode = errors.New("no such lookup mode")
 
+// ErrDictPath: what was asked for is the AI path's, and the reader is on
+// the dictionary path.
+var ErrDictPath = errors.New("the reader is on the dictionary path")
+
 // Modes keeps each reader's path.
 type Modes struct{ db *pgxpool.Pool }
 

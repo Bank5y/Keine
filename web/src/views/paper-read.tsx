@@ -20,7 +20,7 @@ import { alignment, headingTitles, linkedOf, originalSentences, type UnitView } 
 import { lookName, TextMap, type Annotation, type Quote } from '@/lib/annotations';
 import type { Exploration } from '@/lib/explorations';
 import { estimateText, translating, type Translation, type TranslationView } from '@/lib/translation';
-import { useUser } from '@/lib/session';
+import { useLookupMode } from '@/lib/session';
 
 interface PaperText { id: number; source: string; version?: number; html: string; outline: OutlineEntry[] }
 
@@ -209,7 +209,7 @@ export function PaperReadView({ id }: { id: number }) {
 function ViewSwitch({ view, onChoose, t, onStart }: { view: View; onChoose: (v: View) => void; t: TranslationView | null; onStart: () => void }) {
   const none = !t || t.translation.state === 'none';
   // the full translation is the AI path's (#276)
-  const ai = (useUser()?.lookupMode ?? 'ai') === 'ai';
+  const ai = useLookupMode() === 'ai';
   const item = (v: View, label: string) => (
     <button type="button" role="radio" aria-checked={view === v} className={view === v ? 'active' : undefined}
       disabled={v !== 'original' && none} title={v !== 'original' && none ? '全文翻译后可用' : undefined} onClick={() => onChoose(v)}>{label}</button>

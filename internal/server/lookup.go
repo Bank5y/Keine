@@ -275,7 +275,7 @@ func (s *Server) lookUp(w http.ResponseWriter, r *http.Request) {
 	}
 	kind := dict.Classify(in.Text)
 	if kind == dict.Sentence {
-		writeJSON(w, http.StatusOK, lookup.Result{Source: lookup.SourceDict, Kind: string(kind), Dictionary: s.dict.Ready(ctx)})
+		writeJSON(w, http.StatusOK, s.untold(ctx, kind, nil))
 		return
 	}
 	var fallback *lookup.Fallback
@@ -296,8 +296,8 @@ func (s *Server) lookUp(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	res := lookup.Result{Source: lookup.SourceDict, Kind: string(kind), Dictionary: s.dict.Ready(ctx)}
-	if res.Dictionary {
+	res := s.untold(ctx, kind, fallback)
+	if res.DictionaryReady {
 		e, found, err := s.dict.Look(ctx, in.Text)
 		if err != nil {
 			writeInternal(w, r, err)
@@ -305,10 +305,16 @@ func (s *Server) lookUp(w http.ResponseWriter, r *http.Request) {
 		}
 		if found {
 			res = lookup.FromEntry(e)
+			res.Fallback = fallback
 		}
 	}
-	res.Fallback = fallback
 	writeJSON(w, http.StatusOK, res)
+}
+
+// untold is a selection of the kind with nothing told of it, on the
+// dictionary path or fallen back to it.
+func (s *Server) untold(ctx context.Context, kind dict.Kind, fallback *lookup.Fallback) lookup.Result {
+	return lookup.Result{Source: lookup.SourceDict, Kind: string(kind), DictionaryReady: s.dict.Ready(ctx), Fallback: fallback}
 }
 
 // onTranslationModel makes call on the reader's translation model (their
@@ -316,26 +322,26 @@ func (s *Server) lookUp(w http.ResponseWriter, r *http.Request) {
 // its run. A fallback says why the model could not answer; an error is
 // the server's own failure.
 func (s *Server) onTranslationModel(ctx context.Context, user int64, msgs []assistant.Message, call func(assistant.Run) (assistant.Meta, error)) (*lookup.Fallback, error) {
-	because := func(reason string) (*lookup.Fallback, error) {
+	fallBack := func(reason lookup.Reason) (*lookup.Fallback, error) {
 		return &lookup.Fallback{From: lookup.SourceAI, Reason: reason}, nil
 	}
 	turn, err := s.translationTurn(ctx, &user)
 	switch {
 	case errors.Is(err, assistant.ErrAssistantUnavailable):
-		return because(lookup.ReasonUnavailable)
+		return fallBack(lookup.ReasonUnavailable)
 	case errors.Is(err, assistant.ErrOwnKeyUnreadable):
-		return because(lookup.ReasonOwnError)
+		return fallBack(lookup.ReasonOwnError)
 	case err != nil:
 		return nil, err
 	}
 	if assistant.EstimateMessages(msgs) > assistant.LimitsOf(turn).Input {
-		return because(lookup.ReasonError)
+		return fallBack(lookup.ReasonError)
 	}
 	if !turn.Own {
 		var short *credits.InsufficientError
 		err := s.credits.Afford(ctx, user, credits.Estimate(assistant.EstimateMessages(msgs), turn))
 		if errors.As(err, &short) {
-			return because(lookup.ReasonCredits)
+			return fallBack(lookup.ReasonCredits)
 		}
 		if err != nil {
 			return nil, err
@@ -347,9 +353,9 @@ func (s *Server) onTranslationModel(ctx context.Context, user int64, msgs []assi
 		runFailure(ctx, "selection translation", err)
 		if turn.Own {
 			// the reader's own model failed: never the site's instead
-			return because(lookup.ReasonOwnError)
+			return fallBack(lookup.ReasonOwnError)
 		}
-		return because(lookup.ReasonError)
+		return fallBack(lookup.ReasonError)
 	}
 	return nil, nil
 }
@@ -363,10 +369,10 @@ func (s *Server) translateSelection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, viewer := r.Context(), currentUser(r)
-	if !s.onAIPath(w, r, "lookup_ai_off", "普通路径不翻译句子：在「我的」里把划词与翻译切到 AI 释义后可用") {
+	if !writeLookupError(w, r, s.onAIPath(ctx, viewer.ID)) {
 		return
 	}
-	res := lookup.Result{Source: lookup.SourceAI, Credit: "AI 生成", Kind: string(dict.Sentence), Found: true}
+	res := lookup.Result{Source: lookup.SourceAI, Credit: lookup.CreditAI, Kind: string(dict.Sentence), Found: true}
 	sel := assistant.SelectionInput{PaperTitle: title, Text: in.Text, Sentence: in.Sentence}
 	fallback, err := s.onTranslationModel(ctx, viewer.ID, sel.Messages(assistant.SelectionTranslationPrompt), func(run assistant.Run) (assistant.Meta, error) {
 		text, meta, err := assistant.TranslateSelection(ctx, run, sel)
@@ -378,24 +384,34 @@ func (s *Server) translateSelection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if fallback != nil {
-		res = lookup.Result{Source: lookup.SourceDict, Kind: string(dict.Sentence), Dictionary: s.dict.Ready(ctx), Fallback: fallback}
+		res = s.untold(ctx, dict.Sentence, fallback)
 	}
 	writeJSON(w, http.StatusOK, res)
 }
 
-// onAIPath tells whether the reader is on the AI path (#276), answering
-// 409 with code and msg when not; it returns true when they are.
-func (s *Server) onAIPath(w http.ResponseWriter, r *http.Request, code, msg string) bool {
-	mode, err := s.lookupModes.Of(r.Context(), currentUser(r).ID)
-	if err != nil {
+// onAIPath is nil when the reader is on the AI path (#276), else
+// lookup.ErrDictPath.
+func (s *Server) onAIPath(ctx context.Context, user int64) error {
+	mode, err := s.lookupModes.Of(ctx, user)
+	if err == nil && mode != lookup.ModeAI {
+		err = lookup.ErrDictPath
+	}
+	return err
+}
+
+// writeLookupError answers a lookup path error; it returns true for none.
+func writeLookupError(w http.ResponseWriter, r *http.Request, err error) bool {
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, lookup.ErrBadMode):
+		writeError(w, http.StatusBadRequest, "bad_lookup_mode", "没有这种划词与翻译方式")
+	case errors.Is(err, lookup.ErrDictPath):
+		writeError(w, http.StatusConflict, "lookup_ai_off", "这要用 AI：在「我的」里把划词与翻译切到 AI 释义后可用")
+	default:
 		writeInternal(w, r, err)
-		return false
 	}
-	if mode != lookup.ModeAI {
-		writeError(w, http.StatusConflict, code, msg)
-		return false
-	}
-	return true
+	return false
 }
 
 // setLookupMode switches the reader's selection translation path.
@@ -406,13 +422,7 @@ func (s *Server) setLookupMode(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	err := s.lookupModes.Set(r.Context(), currentUser(r).ID, in.Mode)
-	if errors.Is(err, lookup.ErrBadMode) {
-		writeError(w, http.StatusBadRequest, "bad_lookup_mode", "没有这种划词与翻译方式")
-		return
-	}
-	if err != nil {
-		writeInternal(w, r, err)
+	if !writeLookupError(w, r, s.lookupModes.Set(r.Context(), currentUser(r).ID, in.Mode)) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"mode": in.Mode})

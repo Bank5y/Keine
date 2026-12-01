@@ -1,7 +1,7 @@
 import { toast } from 'sonner';
 import { api, ApiError } from '@/lib/api';
 import type { LookupMode } from '@/lib/lookup';
-import { loadUser } from '@/lib/session';
+import { loadUser, useLookupMode } from '@/lib/session';
 import { cn } from '@/lib/utils';
 
 const MODES: { id: LookupMode; label: string; note: string }[] = [
@@ -11,7 +11,8 @@ const MODES: { id: LookupMode; label: string; note: string }[] = [
 
 // LookupModeSection is 划词与翻译 on the account page (#276): the path a
 // reader's selections and full translations take.
-export function LookupModeSection({ mode }: { mode: LookupMode }) {
+export function LookupModeSection() {
+  const mode = useLookupMode();
   async function choose(m: LookupMode) {
     if (m === mode) return;
     try {

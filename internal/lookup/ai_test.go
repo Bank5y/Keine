@@ -20,7 +20,7 @@ func TestAModelsExplanationIsAResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Result{
-		Source: SourceAI, Credit: "AI 生成", Kind: "word", Found: true, Headword: "gave",
+		Source: SourceAI, Credit: CreditAI, Kind: "word", Found: true, Headword: "gave",
 		Phonetics:  []Phonetic{{Region: "uk", Symbol: "ɡeɪv"}, {Symbol: "x"}},
 		Senses:     []Sense{{POS: "v.", Means: []string{"给", "提出"}}},
 		Forms:      []Form{{Name: "原形", Words: []string{"give"}}},
