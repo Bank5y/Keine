@@ -58,7 +58,7 @@ type Detail struct {
 }
 
 // Reading is a reader's reading of a paper: marked read or not, and the
-// sentence they got to ('' before they opened it).
+// sentence they got to (empty before they opened it).
 type Reading struct {
 	Read     bool   `json:"read"`
 	Position string `json:"position"`
@@ -249,4 +249,14 @@ func (s *Service) Get(ctx context.Context, userID, id int64) (Detail, error) {
 	}
 	err = json.Unmarshal(versions, &d.Versions)
 	return d, err
+}
+
+// Abstract is the abstract of a paper of the library by its arXiv
+// identifier, if the library has it.
+func (s *Service) Abstract(ctx context.Context, arxivID string) (string, bool) {
+	var a string
+	if err := s.db.QueryRow(ctx, "SELECT abstract FROM papers WHERE arxiv_id = $1", arxivID).Scan(&a); err != nil {
+		return "", false
+	}
+	return a, true
 }

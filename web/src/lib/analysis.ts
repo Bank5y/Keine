@@ -3,6 +3,7 @@
 // activity for each lookup, and step folds them into what the popover shows.
 
 import { track, type ToolActivity } from '@/lib/progress';
+import { placePath, type Place } from '@/lib/explorations';
 
 // the three parts of an analysis (ADR 0012): title, concept and concept
 // explanation
@@ -141,8 +142,8 @@ export function readEvents(buf: string): { events: AnalysisEvent[]; rest: string
 // ending with 'end' when the stream closes. A refusal before the run
 // (a JSON error) comes as an error event; aborting the signal stops it
 // without one.
-export async function analyze(courseId: number, lessonId: number, quote: { quote: string; prefix: string; suffix: string }, length: Length | undefined, on: (e: AnalysisEvent) => void, signal: AbortSignal) {
-  return postStream(`/api/courses/${courseId}/lessons/${lessonId}/analysis`, { ...quote, length }, on as (e: StreamEvent) => void, signal);
+export async function analyze(place: Place, quote: { quote: string; prefix: string; suffix: string }, length: Length | undefined, on: (e: AnalysisEvent) => void, signal: AbortSignal) {
+  return postStream(placePath(place) + '/analysis', { ...quote, length }, on as (e: StreamEvent) => void, signal);
 }
 
 // StreamEvent is an event of any run's stream (analysis or dialogue), as

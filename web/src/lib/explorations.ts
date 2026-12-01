@@ -37,16 +37,21 @@ export function overlapping(sel: TextRange | null, list: Exploration[]): Explora
 // what 分析 says when the selection overlaps an exploration
 export const OVERLAP_TEXT = '这段文字已有探索';
 
-const path = (courseId: number, lessonId: number) => `/api/courses/${courseId}/lessons/${lessonId}/explorations`;
+// Place is the text a reader annotates and analyses: a lesson of a course,
+// or a paper (#253).
+export type Place = { courseId: number; lessonId: number } | { paperId: number };
+// placePath is the API address of a place's text, which its annotations,
+// analysis and explorations hang under.
+export const placePath = (p: Place) => ('paperId' in p ? `/api/papers/${p.paperId}` : `/api/courses/${p.courseId}/lessons/${p.lessonId}`);
 
-// listExplorations is the reader's explorations shown in the lesson text.
-export const listExplorations = (courseId: number, lessonId: number) =>
-  api<{ explorations: Exploration[] }>('GET', path(courseId, lessonId)).then((r) => r.explorations);
+// listExplorations is the reader's explorations shown in the text.
+export const listExplorations = (p: Place) =>
+  api<{ explorations: Exploration[] }>('GET', placePath(p) + '/explorations').then((r) => r.explorations);
 
 // pinAnalysis keeps the reader's finished analysis, named by the ID its
 // done event gave, as an exploration.
-export const pinAnalysis = (courseId: number, lessonId: number, analysisId: string) =>
-  api<Exploration>('POST', path(courseId, lessonId), { analysisId });
+export const pinAnalysis = (p: Place, analysisId: string) =>
+  api<Exploration>('POST', placePath(p) + '/explorations', { analysisId });
 
 // ---- one exploration whole: its document and its dialogue (#134) ----
 
@@ -94,7 +99,10 @@ export interface DialogueNode {
 
 export interface ExplorationDetail {
   id: number;
+  // the course it was made on; 0 on a paper, which paperId names
   courseId: number;
+  paperId?: number;
+  paperTitle?: string;
   quote: string;
   state: Exploration['state'];
   lessonTitle: string;

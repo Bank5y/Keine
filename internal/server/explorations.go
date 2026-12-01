@@ -22,11 +22,14 @@ const analysisTTL = 30 * time.Minute
 type stagedAnalysis struct {
 	id                 string
 	courseID, lessonID int64
-	quote              anchor.Quote
-	analysis           assistant.Analysis
-	snapshot           analysisSnapshot
-	meta               turnMeta
-	until              time.Time
+	// paperID is the paper it was made on, when it was (courseID and
+	// lessonID are then 0)
+	paperID  int64
+	quote    anchor.Quote
+	analysis assistant.Analysis
+	snapshot analysisSnapshot
+	meta     turnMeta
+	until    time.Time
 }
 
 // analysisSnapshot is the request an analysis ran on, as an exploration
@@ -113,10 +116,15 @@ func (s *stagedAnalyses) keep(user int64, a stagedAnalysis) string {
 // find is the reader's analysis by its ID, on the given lesson, while it
 // can still be pinned.
 func (s *stagedAnalyses) find(user int64, id string, courseID, lessonID int64, now time.Time) (stagedAnalysis, bool) {
+	return s.findAt(user, id, stagedAnalysis{courseID: courseID, lessonID: lessonID}, now)
+}
+
+// findAt is find on where at was made: a lesson or a paper.
+func (s *stagedAnalyses) findAt(user int64, id string, at stagedAnalysis, now time.Time) (stagedAnalysis, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	a, ok := s.byUser[user]
-	if !ok || id == "" || a.id != id || a.courseID != courseID || a.lessonID != lessonID {
+	if !ok || id == "" || a.id != id || a.courseID != at.courseID || a.lessonID != at.lessonID || a.paperID != at.paperID {
 		return stagedAnalysis{}, false
 	}
 	if !now.Before(a.until) {

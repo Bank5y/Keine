@@ -11,7 +11,7 @@ import { Dialog } from '@/components/ui/dialog';
 import { analyze, hasContent, initial, pinRefusals, step, type AnalysisState, type LessonLength, type Length, type Part, type Parts, type Refusal } from '@/lib/analysis';
 import { ApiError } from '@/lib/api';
 import { useContainScroll } from '@/lib/contain-scroll';
-import { pinAnalysis, type Exploration } from '@/lib/explorations';
+import { pinAnalysis, placePath, type Exploration, type Place } from '@/lib/explorations';
 import type { Quote } from '@/lib/annotations';
 import { readNotice, useUser } from '@/lib/session';
 import { currentLine, progressLines, summary, webDown, type ProgressLine, type ToolActivity } from '@/lib/progress';
@@ -61,8 +61,8 @@ type Pinning = { status: 'idle' } | { status: 'pinning' } | ({ status: 'refused'
 // docked, it stands in the box it is given (a narrow screen's sheet)
 // rather than under its text, and leaves presses outside it to that box,
 // which closes it through close (asking first in the same way).
-export function AnalysisPopover({ courseId, lessonId, quote, at, onClose, onPinned, docked }: {
-  courseId: number; lessonId: number; quote: Quote; at: Anchor | null; onClose: () => void; onPinned: (e: Exploration) => void;
+export function AnalysisPopover({ place, quote, at, onClose, onPinned, docked }: {
+  place: Place; quote: Quote; at: Anchor | null; onClose: () => void; onPinned: (e: Exploration) => void;
   docked?: { close: MutableRefObject<() => void> };
 }) {
   const user = useUser();
@@ -84,9 +84,9 @@ export function AnalysisPopover({ courseId, lessonId, quote, at, onClose, onPinn
   useEffect(() => {
     if (!started) return undefined;
     const ctl = new AbortController();
-    void analyze(courseId, lessonId, quote, length, dispatch, ctl.signal);
+    void analyze(place, quote, length, dispatch, ctl.signal);
     return () => ctl.abort();
-  }, [courseId, lessonId, quote, attempt, started, length]);
+  }, [placePath(place), quote, attempt, started, length]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const start = () => {
     setStarted(true);
@@ -121,7 +121,7 @@ export function AnalysisPopover({ courseId, lessonId, quote, at, onClose, onPinn
 
   const pin = (analysisId: string) => {
     setPinning({ status: 'pinning' });
-    pinAnalysis(courseId, lessonId, analysisId).then(onPinned).catch((ex: unknown) => {
+    pinAnalysis(place, analysisId).then(onPinned).catch((ex: unknown) => {
       const refusal = ex instanceof ApiError ? pinRefusals[ex.code] : undefined;
       if (refusal) { setPinning({ status: 'refused', ...refusal, message: (ex as ApiError).message }); return; }
       toast.error(ex instanceof ApiError ? ex.message : '没能固定，请重试。');
@@ -136,7 +136,7 @@ export function AnalysisPopover({ courseId, lessonId, quote, at, onClose, onPinn
     main = (
       <div className="analysis-body">
         <p className="analysis-lead">分析会把下面这些内容发给 {user?.aiProvider || '模型服务'}，由它生成解读。</p>
-        <Notice search={user?.aiSearch} className="analysis-notice" />
+        <Notice search={user?.aiSearch} className="analysis-notice" paper={'paperId' in place} />
       </div>
     );
     foot = (
@@ -170,7 +170,7 @@ export function AnalysisPopover({ courseId, lessonId, quote, at, onClose, onPinn
           {started && noticeOpen ? (
             <div className="analysis-notice-panel" id="analysis-notice">
               <div className="analysis-notice-title">发给第三方服务的内容</div>
-              <Notice search={user?.aiSearch} />
+              <Notice search={user?.aiSearch} paper={'paperId' in place} />
             </div>
           ) : null}
           {foot}
@@ -345,11 +345,12 @@ function Choose({ length, choice, onChange }: { length: LessonLength; choice: Le
 
 // Notice says what goes to third-party services and what does not (#132);
 // search is where searches go ('' or absent when the run has no web).
-export function Notice({ search, className }: { search?: string; className?: string }) {
+// On a paper, what goes is its section rather than the lesson.
+export function Notice({ search, className, paper }: { search?: string; className?: string; paper?: boolean }) {
   return (
     <dl className={cn('notice', className)}>
       <dt>会发送</dt>
-      <dd>选中的原文、本讲全文、课程名称和目录、你的提问和探索文档{search ? `；联网搜索时，搜索词会发给 ${search}` : ''}。</dd>
+      <dd>{paper ? '选中的原文、所在节的全文、论文信息和节目录' : '选中的原文、本讲全文、课程名称和目录'}、你的提问和探索文档{search ? `；联网搜索时，搜索词会发给 ${search}` : ''}。</dd>
       <dt>不会发送</dt>
       <dd>你的标注、笔记和其他探索。</dd>
       <dt>使用自带模型时</dt>

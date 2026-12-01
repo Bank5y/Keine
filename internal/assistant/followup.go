@@ -91,7 +91,7 @@ func background(snapshot []Message) string {
 	}
 	var kept []string
 	for _, s := range sections(content) {
-		if strings.HasPrefix(s, headCourseInfo) || strings.HasPrefix(s, headSelection) {
+		if strings.HasPrefix(s, headCourseInfo) || strings.HasPrefix(s, headPaperInfo) || strings.HasPrefix(s, headSelection) {
 			kept = append(kept, s)
 		}
 	}
@@ -100,7 +100,7 @@ func background(snapshot []Message) string {
 
 // sectionHeads are the sources' headings in the order AnalysisPrompt
 // puts them; the lesson comes whole or as its sections.
-var sectionHeads = []string{headCourseInfo, headOutline, headSelection, headLesson, headLessonSections}
+var sectionHeads = []string{headCourseInfo, headOutline, headPaperInfo, headPaperOutline, headSelection, headLesson, headLessonSections, headPaperSection}
 
 // sections splits an analysis's request into its sources, in the order
 // AnalysisPrompt puts them: each source begins at the first of the heads
@@ -204,6 +204,17 @@ type FollowupContext struct {
 	// Citable are the web sources the turns of the chain found, which the
 	// question may cite by number (ADR 0013); those without one are left out
 	Citable []WebSource
+	// Paper: the exploration is on a paper, read with the paper tools
+	Paper bool
+}
+
+// FollowupPromptOf is the prompt of a turn after an analysis on a lesson,
+// or on a paper.
+func FollowupPromptOf(paper bool) Prompt {
+	if paper {
+		return PaperFollowupPrompt
+	}
+	return FollowupPrompt
 }
 
 // Messages puts a question after its context. Everything before the
@@ -211,7 +222,7 @@ type FollowupContext struct {
 // starts with the one before it and its reply, and can be cached.
 func (c FollowupContext) Messages(q Asked) []Message {
 	msgs := []Message{
-		{Role: RoleSystem, Content: FollowupPrompt.System},
+		{Role: RoleSystem, Content: FollowupPromptOf(c.Paper).System},
 		{Role: RoleUser, Content: background(c.Snapshot)},
 		{Role: RoleUser, Content: c.FirstQuestion},
 		{Role: RoleAssistant, Content: analysisMarkdown(c.FirstReply)},

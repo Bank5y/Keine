@@ -88,7 +88,7 @@ export function ExplorationDocument({ d }: { d: ExplorationDetail }) {
     <div className="exp-doc">
       <blockquote className="exp-doc-quote">
         <span>{d.quote}</span>
-        {d.lessonTitle ? <small>出自 {d.lessonTitle}</small> : null}
+        {d.paperTitle || d.lessonTitle ? <small>出自 {d.paperTitle || d.lessonTitle}</small> : null}
       </blockquote>
       <h2 className="exp-doc-title">{d.title}</h2>
       <p className="exp-doc-concept">{d.concept}</p>

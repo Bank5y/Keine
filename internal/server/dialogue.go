@@ -218,9 +218,20 @@ func (s *Server) converse(w http.ResponseWriter, r *http.Request, d course.Explo
 		writeCreditsError(w, r, &credits.InsufficientError{Remaining: *account.Remaining})
 		return false
 	}
-	c, err := s.courses.Get(ctx, user, d.CourseID)
-	if !writeAnnotationError(w, r, err) {
-		return false
+	// the run reads the course, or the paper, it is on
+	var tools []assistant.Tool
+	var c course.Detail
+	if d.PaperID != 0 {
+		shelf, err := s.paperShelf(ctx, user, d.PaperID)
+		if !writePaperError(w, r, err) {
+			return false
+		}
+		tools = assistant.PaperTools(shelf)
+	} else {
+		if c, err = s.courses.Get(ctx, user, d.CourseID); !writeAnnotationError(w, r, err) {
+			return false
+		}
+		tools = assistant.CourseTools(lessonctx.NewLibrary(s.courses, user, c))
 	}
 	sse, leave, ok := s.streamRun(w, r, user.ID)
 	if !ok {
@@ -232,7 +243,7 @@ func (s *Server) converse(w http.ResponseWriter, r *http.Request, d course.Explo
 	defer cancel(nil)
 	run := assistant.Run{
 		Turn:     turn,
-		Tools:    append(assistant.CourseTools(lessonctx.NewLibrary(s.courses, user, c)), s.opts.ExtraTools...),
+		Tools:    append(tools, s.opts.ExtraTools...),
 		Web:      turn.Web,
 		Now:      s.opts.Now,
 		Deadline: s.opts.RunDeadline,
@@ -255,7 +266,7 @@ func (s *Server) converse(w http.ResponseWriter, r *http.Request, d course.Explo
 	reply := out.Text
 	s.recordRun(ctx, user.ID, assistant.TurnFollowup, turn, meta)
 	keepCtx := context.WithoutCancel(ctx)
-	tm := newTurnMeta(turn, assistant.FollowupPrompt, meta)
+	tm := newTurnMeta(turn, assistant.FollowupPromptOf(d.PaperID != 0), meta)
 	tm.NodeNote = q.Note
 	if links != nil {
 		tm.CourseLinks = links.chosen(out.Links)
@@ -309,6 +320,9 @@ type courseLinks struct {
 }
 
 func (s *Server) linksFor(viewer auth.User, d course.ExplorationDetail) *courseLinks {
+	if d.PaperID != 0 {
+		return nil // an answer on a paper is not linked yet
+	}
 	return &courseLinks{s: s, viewer: viewer, d: d}
 }
 
@@ -349,7 +363,7 @@ func (s *Server) followupMessages(ctx context.Context, viewer auth.User, d cours
 	if err := json.Unmarshal(raw, &snap); err != nil {
 		return nil, err
 	}
-	fc := assistant.FollowupContext{FirstQuestion: firstQuestion(d), FirstReply: chain[0].Reply}
+	fc := assistant.FollowupContext{FirstQuestion: firstQuestion(d), FirstReply: chain[0].Reply, Paper: d.PaperID != 0}
 	for _, m := range snap.Messages {
 		fc.Snapshot = append(fc.Snapshot, assistant.Message{Role: m.Role, Content: m.Content})
 	}

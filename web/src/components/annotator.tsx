@@ -7,7 +7,7 @@ import { api, ApiError } from '@/lib/api';
 import { ANNOTATION_HASH, COLOR_LABEL, HIGHLIGHT_COLORS, TextMap, lookName, type Annotation, type Look, type Quote } from '@/lib/annotations';
 import { ExplorationCard } from '@/components/exploration-card';
 import { ENTRY, ExplorationSheet, useSheet } from '@/components/exploration-sheet';
-import { listExplorations, overlapping, OVERLAP_TEXT, type Exploration } from '@/lib/explorations';
+import { listExplorations, overlapping, OVERLAP_TEXT, placePath, type Exploration, type Place } from '@/lib/explorations';
 import { Floating, spotOf, useFinishedSelection, type Spot } from '@/components/selection-bar';
 import { useMedia } from '@/lib/use-media';
 import { claimTap } from '@/lib/use-lesson-bar';
@@ -72,11 +72,12 @@ type Editing =
 // screen the lesson's top bar holds, in barSlot, how many explorations the
 // lesson has, which opens their list.
 // It works on a lesson (courseId and lessonId) or on a paper (paperId,
-// #252); a paper takes annotations only until it takes analyses too.
+// #252, #253).
 export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, barSlot, onPending }: {
   courseId?: number; lessonId?: number; paperId?: number; root: HTMLElement | null; rail: HTMLElement | null; barSlot?: HTMLElement | null; onPending?: (n: number) => void;
 }) {
-  const annotationsPath = paperId ? `/api/papers/${paperId}/annotations` : `/api/courses/${courseId}/lessons/${lessonId}/annotations`;
+  const place: Place = paperId ? { paperId } : { courseId, lessonId };
+  const annotationsPath = placePath(place) + '/annotations';
   const [anns, setAnns] = useState<Annotation[]>([]);
   const map = useTextMap(root);
   const placed = useMemo(() => {
@@ -147,11 +148,10 @@ export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, bar
   }, [annotationsPath]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (paperId) return undefined;
     let alive = true;
-    listExplorations(courseId, lessonId).then((list) => { if (alive) setExps(list); }).catch(() => {});
+    listExplorations(place).then((list) => { if (alive) setExps(list); }).catch(() => {});
     return () => { alive = false; };
-  }, [courseId, lessonId, paperId]);
+  }, [annotationsPath]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // the sheet goes once the reader reads on under it; a wide screen closes it
   useEffect(() => {
@@ -380,7 +380,7 @@ export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, bar
         <span className="ann-sep" />
         <span className="ann-acts">
           <button type="button" className="ann-btn" onClick={() => { setEditing({ spot: pick.spot, quote: pick.quote, ranges: [pick.range], look: { style: 'highlight', color: 'yellow' }, draft: '' }); setPick(null); }}><NotebookPen />写笔记</button>
-          {paperId ? null : <AnalyzeButton unavailable={unavailable || (pick.overlaps ? OVERLAP_TEXT : '')} onAnalyze={() => analyze(pick.quote, [pick.range])} />}
+          <AnalyzeButton unavailable={unavailable || (pick.overlaps ? OVERLAP_TEXT : '')} onAnalyze={() => analyze(pick.quote, [pick.range])} />
         </span>
       </Floating>
     );
@@ -445,7 +445,7 @@ export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, bar
         <ExplorationSheet sheet={sheet} exploration={exps.find((e) => e.id === sheetExp) ?? null} send={sheetDispatch}
           half={sheet.body?.kind === 'list' ? <ExplorationList exps={exps} onPick={pickExp} />
             : sheet.body?.kind === 'analysis' && analysis ? (
-              <AnalysisPopover courseId={courseId} lessonId={lessonId} quote={analysis.quote} at={null} docked={{ close: closeAnalysis }}
+              <AnalysisPopover place={place} quote={analysis.quote} at={null} docked={{ close: closeAnalysis }}
                 onClose={() => { leavingAnalysis.current = true; setAnalysis(null); sheetDispatch({ type: 'close' }); }} onPinned={pinned} />
             ) : null}
           onDismiss={() => { if (sheet.body?.kind === 'analysis' && analysis) closeAnalysis.current(); else sheetDispatch({ type: 'tapBeside' }); }}
@@ -454,7 +454,7 @@ export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, bar
       )}
       {floating}
       {wide && analysis ? (
-        <AnalysisPopover courseId={courseId} lessonId={lessonId} quote={analysis.quote} at={analysis.at} onClose={() => setAnalysis(null)} onPinned={pinned} />
+        <AnalysisPopover place={place} quote={analysis.quote} at={analysis.at} onClose={() => setAnalysis(null)} onPinned={pinned} />
       ) : null}
     </>
   );

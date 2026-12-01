@@ -18,10 +18,14 @@ var ErrExplorationNotFound = errors.New("exploration not found")
 // ExplorationDetail is one of the viewer's explorations whole: where it
 // was made, its document, and its dialogue as a tree of nodes (ADR 0009).
 type ExplorationDetail struct {
-	ID       int64            `json:"id"`
-	CourseID int64            `json:"courseId"`
-	Quote    string           `json:"quote"`
-	State    ExplorationState `json:"state"`
+	ID       int64 `json:"id"`
+	CourseID int64 `json:"courseId"`
+	// PaperID and PaperTitle are the paper it was made on, when it was
+	// made on one (#253); CourseID is then 0
+	PaperID    int64            `json:"paperId,omitempty"`
+	PaperTitle string           `json:"paperTitle,omitempty"`
+	Quote      string           `json:"quote"`
+	State      ExplorationState `json:"state"`
 	// LessonTitle is the title of the lesson it was made on, "" once that
 	// lesson is gone
 	LessonTitle string `json:"lessonTitle"`
@@ -201,10 +205,12 @@ func (t *Turn) readMeta(raw []byte) error {
 // ExplorationDetail is one of the viewer's explorations, whatever its state.
 func (s *Service) ExplorationDetail(ctx context.Context, viewer auth.User, id int64) (ExplorationDetail, error) {
 	d := ExplorationDetail{Nodes: []Node{}}
-	err := s.db.QueryRow(ctx, `SELECT e.id, e.course_id, e.quote, e.state, coalesce(l.title, ''), e.lesson_key, e.title, e.concept, e.explanation, e.created_at
+	err := s.db.QueryRow(ctx, `SELECT e.id, coalesce(e.course_id, 0), coalesce(e.paper_id, 0), coalesce(p.title, ''), e.quote, e.state,
+			coalesce(l.title, ''), e.lesson_key, e.title, e.concept, e.explanation, e.created_at
 		FROM explorations e LEFT JOIN lessons l ON l.course_id = e.course_id AND l.key = e.lesson_key
+			LEFT JOIN papers p ON p.id = e.paper_id
 		WHERE e.id = $1 AND e.user_id = $2`, id, viewer.ID).
-		Scan(&d.ID, &d.CourseID, &d.Quote, &d.State, &d.LessonTitle, &d.LessonKey, &d.Title, &d.Concept, &d.Explanation, &d.CreatedAt)
+		Scan(&d.ID, &d.CourseID, &d.PaperID, &d.PaperTitle, &d.Quote, &d.State, &d.LessonTitle, &d.LessonKey, &d.Title, &d.Concept, &d.Explanation, &d.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return d, ErrExplorationNotFound
 	}
