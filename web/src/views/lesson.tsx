@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowDown, ArrowLeft, ArrowUp, Check, ChevronLeft, ChevronRight, List, ListTree, PanelLeft } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowUp, Check, ChevronLeft, ChevronRight, List, ListTree, Maximize2, Minimize2, PanelLeft } from 'lucide-react';
 import { Annotator } from '@/components/annotator';
 import { Button } from '@/components/ui/button';
 import { Empty } from '@/components/common';
@@ -11,7 +11,7 @@ import { LazyMarkdown } from '@/components/lazy-markdown';
 import { Skeleton } from '@/components/skeleton';
 import { Tabs } from '@/components/tabs';
 import { LessonVideoView } from '@/components/video';
-import { Lightbox, type Picture } from '@/components/zoom';
+import { Lightbox, openPicture, type Picture } from '@/components/zoom';
 import { api } from '@/lib/api';
 import { migrateURL } from '@/lib/annotations';
 import { lessonURL, pad2, readable, type CourseDetail, type LessonItem, type LessonState, type LessonText } from '@/lib/courses';
@@ -19,7 +19,7 @@ import { useReadingProgress } from '@/lib/use-reading-progress';
 import { Link, navigate } from '@/lib/router';
 import { useHeadings, type Heading } from '@/lib/use-headings';
 import { useScrollFade } from '@/lib/use-scroll-fade';
-import { OnPageSide, OnPageToc } from '@/components/on-page-toc';
+import { OnPageSide, OnPageToc, TocTab } from '@/components/on-page-toc';
 import { useLessonBar } from '@/lib/use-lesson-bar';
 import { useNarrow } from '@/lib/use-narrow';
 import { cn } from '@/lib/utils';
@@ -42,8 +42,8 @@ function neighbours(c: CourseDetail | null, lessonId: number) {
 // skeleton takes its place
 const STALE_MS = 300;
 
-// an SVG image is drawn crisp at any size, so it may be enlarged to fit
-const isVector = (src: string) => /^data:image\/svg\+xml|\.svg(?:[?#]|$)/i.test(src);
+
+const WIDE_KEY = 'keine:lesson-wide';
 
 const isField = (t: EventTarget | null) => t instanceof HTMLElement && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName);
 
@@ -58,6 +58,10 @@ export function LessonView({ courseId, lessonId }: { courseId: number; lessonId:
   const [slow, setSlow] = useState(false);
   const [err, setErr] = useState('');
   const [lightbox, setLightbox] = useState<Picture | null>(null);
+  // wide: the text takes the columns' room, as a paper's does; the course's
+  // contents behind a button, the lesson's headings in a tab at the right edge
+  const [wide, setWide] = useState(() => localStorage.getItem(WIDE_KEY) === '1');
+  const widen = (v: boolean) => { setWide(v); localStorage.setItem(WIDE_KEY, v ? '1' : ''); };
   // on a narrow screen one drawer holds both, on tabs ('sheet')
   const [drawer, setDrawer] = useState<'' | 'toc' | 'headings' | 'sheet'>('');
   const [sheetTab, setSheetTab] = useState<'headings' | 'toc'>('headings');
@@ -122,19 +126,7 @@ export function LessonView({ courseId, lessonId }: { courseId: number; lessonId:
     const t = e.target as HTMLElement;
     // a diagram opens its own lightbox (#184)
     if (t.tagName !== 'IMG' || !t.closest('.prose') || t.closest('.mermaid-diagram')) return;
-    const img = t as HTMLImageElement;
-    // the lightbox needs the image's own size (#187), known once it has loaded;
-    // an SVG with none falls back to the size it is shown at, a broken image
-    // has none and does not open
-    const open = () => {
-      const src = img.currentSrc || img.src;
-      const vector = isVector(src);
-      const w = img.naturalWidth || (vector ? img.width : 0);
-      const h = img.naturalHeight || (vector ? img.height : 0);
-      if (img.isConnected && w && h) setLightbox({ src, w, h, vector });
-    };
-    if (img.complete) open();
-    else img.addEventListener('load', open, { once: true });
+    openPicture(t as HTMLImageElement, setLightbox);
   };
 
   const toc = course ? (
@@ -148,7 +140,7 @@ export function LessonView({ courseId, lessonId }: { courseId: number; lessonId:
   const onThisPage = <OnPageToc title={shown?.title ?? '本讲'} items={tocItems} active={active} onPick={pickHeading} onTop={() => setDrawer('')} />;
 
   return (
-    <div className={cn('page enter docs', noted && 'with-notes')} onClick={onClick}>
+    <div className={cn('page enter docs lesson-docs', noted && 'with-notes', wide && !narrow && 'wide')} onClick={onClick}>
       {narrow ? createPortal(
         <LessonTopBar courseId={courseId} title={shown?.title ?? ''} shown={barShown} slot={setBarSlot} onList={() => { setSheetTab('headings'); setDrawer('sheet'); }} />,
         document.body,
@@ -204,6 +196,16 @@ export function LessonView({ courseId, lessonId }: { courseId: number; lessonId:
           ? (headings.length ? onThisPage : <p className="text-ink-3">这一讲没有小标题。</p>)
           : toc}
       </Drawer>
+      {wide && !narrow && headings.length ? <TocTab label={headings.find((h) => h.id === active)?.text ?? '本讲'}>{onThisPage}</TocTab> : null}
+      {narrow ? null : createPortal(
+        <div className="paper-dock lesson-dock">
+          <div className="dock-bar">
+            {wide ? <button type="button" className="dock-btn" aria-label="课程目录" title="课程目录" onClick={() => setDrawer('toc')}><PanelLeft /></button> : null}
+            <button type="button" className={cn('dock-btn', wide && 'on')} aria-pressed={wide} aria-label={wide ? '退出宽屏' : '宽屏'} title={wide ? '退出宽屏' : '宽屏'} onClick={() => widen(!wide)}>{wide ? <Minimize2 /> : <Maximize2 />}</button>
+          </div>
+        </div>,
+        document.body,
+      )}
       {lightbox ? <Lightbox picture={lightbox} onClose={() => setLightbox(null)} /> : null}
     </div>
   );

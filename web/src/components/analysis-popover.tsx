@@ -164,7 +164,7 @@ export function AnalysisPopover({ place, quote, at, onClose, onPinned, docked }:
           <div className="analysis-head">
             <Sparkles className="analysis-mark" />
             <span className="analysis-kind">分析</span>
-            <span className="analysis-quote" title={quote.quote}>「<MathText text={quote.quote} />」</span>
+            <span className="analysis-quote" title={quote.translated ?? quote.quote}>「<MathText text={quote.translated ?? quote.quote} />」</span>
             <button type="button" className="analysis-close" aria-label="关闭" onClick={requestClose}><X /></button>
           </div>
           {main}

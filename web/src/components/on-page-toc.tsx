@@ -1,4 +1,6 @@
 import { useRef, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { List } from 'lucide-react';
 import { useScrollFade } from '@/lib/use-scroll-fade';
 import { cn } from '@/lib/utils';
 
@@ -38,4 +40,18 @@ export function OnPageSide({ label, children }: { label: string; children: React
   const box = useRef<HTMLElement>(null);
   useScrollFade(box);
   return <aside className="docs-side docs-right side-fade" ref={box} aria-label={label}>{children}</aside>;
+}
+
+// TocTab is where the on-page toc goes in wide mode: a tab at the right
+// edge with the section in view (label), which slides the toc out when
+// pointed at. Over the page, out of its entrance animation's transform,
+// which would hold it.
+export function TocTab({ label, children }: { label: string; children: ReactNode }) {
+  return createPortal(
+    <aside className="toc-tab" aria-label="目录">
+      <span className="toc-tab-face"><List /><span>{label}</span></span>
+      <div className="toc-tab-panel">{children}</div>
+    </aside>,
+    document.body,
+  );
 }

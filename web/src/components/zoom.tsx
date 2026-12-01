@@ -98,3 +98,21 @@ export function Lightbox({ picture, label = '图片', onClose }: { picture: Pict
     </D.Root>
   );
 }
+
+// an SVG image is drawn crisp at any size, so it may be enlarged to fit
+export const isVector = (src: string) => /^data:image\/svg\+xml|\.svg(?:[?#]|$)/i.test(src);
+
+// openPicture hands the lightbox an image of the text once its own size
+// (#187) is known, when it has loaded; an SVG with none falls back to the
+// size it is shown at, a broken image has none and does not open.
+export function openPicture(img: HTMLImageElement, show: (p: Picture) => void) {
+  const open = () => {
+    const src = img.currentSrc || img.src;
+    const vector = isVector(src);
+    const w = img.naturalWidth || (vector ? img.width : 0);
+    const h = img.naturalHeight || (vector ? img.height : 0);
+    if (img.isConnected && w && h) show({ src, w, h, vector });
+  };
+  if (img.complete) open();
+  else img.addEventListener('load', open, { once: true });
+}

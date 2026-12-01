@@ -125,7 +125,7 @@ func (in PaperPassage) section(s Source) string {
 			fmt.Fprintf(&b, "%s\n位置：%s（[%s]）\n「%s」", headSelection, strings.Join(in.Path, " › "), in.SectionID, in.Quote)
 		}
 		if in.Translated != "" {
-			fmt.Fprintf(&b, "\n读者是在译文中选中的：「%s」。上面是这段译文对应的整句原文，请以原文为准作答，必要时说明译文和原文的出入。", in.Translated)
+			fmt.Fprintf(&b, "\n读者是在译文中选中的：「%s」。要分析的是这几个词：上面是它们所在的整句原文，只作上下文。先找出原文里和这几个词对应的部分，围绕那一部分作答，不要去解析整句；措辞以原文为准，必要时说明译文和原文的出入。", in.Translated)
 		}
 	case SourcePaperSection:
 		if in.SectionID == "" {

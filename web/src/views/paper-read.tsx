@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowLeft, Check, Languages, List, Maximize2, Minimize2, Replace, Rows2, RotateCw } from 'lucide-react';
-import { OnPageSide, OnPageToc, type TocItem } from '@/components/on-page-toc';
+import { OnPageSide, OnPageToc, TocTab, type TocItem } from '@/components/on-page-toc';
+import { Lightbox, openPicture, type Picture } from '@/components/zoom';
 import { toast } from 'sonner';
 import { Annotator, type LookupArgs, type Mapped, type Placeable } from '@/components/annotator';
 import { LookupCard } from '@/components/lookup-card';
@@ -15,9 +16,10 @@ import { arxivURL, fetchingText, SECTION_DELAY, SECTION_EVENT, textSource, type 
 import { Link } from '@/lib/router';
 import { useLessonBar } from '@/lib/use-lesson-bar';
 import { useNarrow } from '@/lib/use-narrow';
+import { nearest } from '@/lib/hover-near';
 import { cn } from '@/lib/utils';
 import { spanOf, translatedDoc, translatedSentences } from '@/lib/translated-doc';
-import { alignment, findAcross, headingTitles, linkedOf, originalSentences, type UnitView } from '@/lib/translation-align';
+import { alignment, findAcross, headingTitles, linkedOf, originalSentences, type Linked, type UnitView } from '@/lib/translation-align';
 import { TextMap } from '@/lib/annotations';
 import { estimateText, translating, type Translation, type TranslationView } from '@/lib/translation';
 import { useLookupMode } from '@/lib/session';
@@ -46,6 +48,7 @@ export function PaperReadView({ id }: { id: number }) {
   const [err, setErr] = useState('');
   const [read, setRead] = useState(false);
   const [drawer, setDrawer] = useState(false);
+  const [lightbox, setLightbox] = useState<Picture | null>(null);
   const body = useRef<HTMLDivElement>(null);
   // the rendered text and the rail of notes, for the annotator
   const [textEl, setTextEl] = useState<HTMLDivElement | null>(null);
@@ -55,11 +58,14 @@ export function PaperReadView({ id }: { id: number }) {
   // the original, unless a link asks for the translation (an annotation made on it, from the notes page)
   const [chosen, setChosen] = useState<View>(() => (new URLSearchParams(location.search).get('view') === 'translated' ? 'translated' : 'original'));
   const [wide, setWide] = useState(() => localStorage.getItem(WIDE_KEY) === '1');
-  const widen = (v: boolean) => { setWide(v); localStorage.setItem(WIDE_KEY, v ? '1' : ''); };
   // the translated views need a translation that has started
   const view: View = tr.units ? chosen : 'original';
+  const align = useMemo(() => alignment(tr.units ?? []), [tr.units]);
+  // a change of view or width keeps the reader where they were
+  const keep = useKeepPlace(body, align, `${view} ${wide}`);
+  const widen = (v: boolean) => { keep(); setWide(v); localStorage.setItem(WIDE_KEY, v ? '1' : ''); };
   // a pick is not kept: the paper opens as the original next time
-  const choose = (v: View) => setChosen(v);
+  const choose = (v: View) => { keep(); setChosen(v); };
 
   const load = () => api<{ paper: PaperDetail; text: TextStatus }>('GET', `/api/papers/${id}`).then((r) => {
     setP(r.paper);
@@ -98,7 +104,6 @@ export function PaperReadView({ id }: { id: number }) {
   usePosition(id, text, p?.reading.position ?? '', body);
   const preview = usePreview(body);
   const laid = useMemo(() => (text && tr.units && view !== 'original' ? translatedDoc(text.html, tr.units, view) : null), [text, tr.units, view]);
-  const align = useMemo(() => alignment(tr.units ?? []), [tr.units]);
   const titles = useMemo(() => (view === 'translated' && tr.units ? headingTitles(tr.units) : undefined), [view, tr.units]);
   const linked = useLinked(body, align, view === 'compare');
   // the original text, out of sight, which a selection in the translation
@@ -176,6 +181,9 @@ export function PaperReadView({ id }: { id: number }) {
   const onText = (e: ReactMouseEvent) => {
     const b = (e.target as Element).closest<HTMLElement>('[data-retry]');
     if (b) { void tr.retry(b.dataset.retry!); return; }
+    // a figure's image opens in the lightbox
+    const img = (e.target as Element).closest('img');
+    if (img && body.current?.contains(img)) { openPicture(img, setLightbox); return; }
     linked.onClick(e);
     preview.onClick(e);
   };
@@ -198,7 +206,7 @@ export function PaperReadView({ id }: { id: number }) {
         {!err && status && !text ? <Waiting p={p} status={status} onRetry={retry} /> : null}
         {text ? (
           <article className={cn('paper-doc fresh', view !== 'original' && `view-${view}`)} onClick={onText}
-            onMouseOver={(e) => { preview.onOver(e); linked.onOver(e); }} onMouseOut={(e) => { preview.onOut(e); linked.onOut(e); }}>
+            onMouseOver={preview.onOver} onMouseOut={preview.onOut} onMouseMove={linked.onMove} onMouseLeave={linked.onLeave}>
             <div className="paper-text" ref={(el) => { body.current = el; setTextEl(el); }} dangerouslySetInnerHTML={html} />
             <div className="paper-source">{textSource({ state: 'ready', source: text.source as 'arxiv' | 'ar5iv', version: text.version, personal: false })} · <a href={arxivURL(p?.arxivId ?? '', 'abs')} target="_blank" rel="noreferrer">在 arXiv 查看</a></div>
             <div className="done-bar">
@@ -207,7 +215,7 @@ export function PaperReadView({ id }: { id: number }) {
             </div>
           </article>
         ) : null}
-        {text ? <Annotator key={`annotations-${text.id}-${view}`} paperId={id} root={textEl} rail={rail} translation={view !== 'original'}
+        {text ? <Annotator key={`annotations-${text.id}-${view}`} paperId={id} root={textEl} rail={rail} translation={view !== 'original'} original={view !== 'translated'}
           mapSelection={view === 'original' ? undefined : mapSelection} placeQuote={view === 'original' ? undefined : placeQuote} lookup={lookup} /> : null}
         {laid ? <div className="paper-text paper-original" ref={setOrig} hidden aria-hidden dangerouslySetInnerHTML={origHTML} /> : null}
         {!err && !status ? <ReaderSkeleton /> : null}
@@ -215,15 +223,10 @@ export function PaperReadView({ id }: { id: number }) {
       <aside className="docs-notes" ref={setRail} aria-label="笔记" />
       <OnPageSide label="目录">{text ? outlineNav : null}</OnPageSide>
       {/* over the page, out of its entrance animation's transform, which would hold them */}
-      {text && wide && !narrow ? createPortal(
-        <aside className="toc-tab" aria-label="目录">
-          <span className="toc-tab-face"><List /><span>{activeLabel}</span></span>
-          <div className="toc-tab-panel">{outlineNav}</div>
-        </aside>,
-        document.body,
-      ) : null}
+      {text && wide && !narrow ? <TocTab label={activeLabel}>{outlineNav}</TocTab> : null}
       <Drawer open={drawer} onOpenChange={setDrawer} side="right" title="目录">{outlineNav}</Drawer>
       {text ? createPortal(<Dock view={view} onChoose={choose} t={tr.view} onStart={tr.start} wide={wide} onWide={narrow ? null : () => widen(!wide)} onToc={narrow ? null : () => setDrawer(true)} />, document.body) : null}
+      {lightbox ? <Lightbox picture={lightbox} onClose={() => setLightbox(null)} /> : null}
       {preview.shown ? <PreviewBox {...preview.shown} onEnter={preview.keep} onLeave={preview.hide} /> : null}
     </div>
   );
@@ -336,24 +339,98 @@ function useTranslation(id: number, ready: boolean) {
 
 // useLinked lights up, in the side-by-side view, a sentence and its
 // counterpart on the other side as the reader hovers either (a tap on a
-// touch screen); a paragraph kept whole lights up whole.
-function useLinked(body: React.RefObject<HTMLDivElement | null>, align: Map<string, { orig: string[]; trans: string[] }>, on: boolean) {
+// touch screen); a paragraph kept whole lights up whole. A sentence is
+// hovered over its words and the space around them (LINK_REACH), and
+// stays lit while the pointer is within that reach or until it reaches
+// another, so the gaps between lines and sentences do not make it flicker.
+const LINK_REACH = { x: 12, y: 8 };
+const SENTENCE = '.ltx_s[data-s]';
+function useLinked(body: React.RefObject<HTMLDivElement | null>, align: Map<string, Linked>, on: boolean) {
   const lit = useRef<HTMLElement[]>([]);
-  const clear = () => { lit.current.forEach((el) => el.classList.remove('linked')); lit.current = []; };
-  const light = (e: ReactMouseEvent) => {
-    const s = (e.target as Element).closest<HTMLElement>('.ltx_s[data-s]');
-    clear();
-    if (!on || !s || !body.current?.contains(s)) return;
+  const litKey = useRef('');
+  const frame = useRef(0);
+  const clear = () => { lit.current.forEach((el) => el.classList.remove('linked')); lit.current = []; litKey.current = ''; };
+  const light = (s: HTMLElement) => {
     const l = linkedOf(align, s.dataset.s!);
+    const key = [...l.orig, '|', ...l.trans].join(' ');
+    if (key === litKey.current) return;
+    clear();
+    litKey.current = key;
     for (const id of new Set([...l.orig, ...l.trans])) {
-      body.current.querySelectorAll<HTMLElement>(`.ltx_s[data-s="${CSS.escape(id)}"]`).forEach((el) => { el.classList.add('linked'); lit.current.push(el); });
+      body.current!.querySelectorAll<HTMLElement>(`.ltx_s[data-s="${CSS.escape(id)}"]`).forEach((el) => { el.classList.add('linked'); lit.current.push(el); });
     }
   };
-  useEffect(() => { if (!on) clear(); }, [on]);
+  // the sentence the point is on or in reach of: among those lit and those
+  // of the block it is in
+  const at = (t: Element, x: number, y: number): HTMLElement | null => {
+    const root = body.current;
+    if (!root || !root.contains(t)) return null;
+    const direct = t.closest<HTMLElement>(SENTENCE);
+    if (direct && root.contains(direct)) return direct;
+    // off any block (the margins of the text): only the one lit, not every sentence of the paper
+    const block = t.closest('.cmp-row, figure, .ltx_title, .ltx_para, p');
+    const inBlock = block && root.contains(block) ? [...block.querySelectorAll<HTMLElement>(SENTENCE)] : [];
+    const cands = [...new Set([...lit.current, ...inBlock])];
+    const i = nearest(cands.map((el) => [...el.getClientRects()]), { x, y }, LINK_REACH);
+    return i < 0 ? null : cands[i];
+  };
+  const hover = (t: Element, x: number, y: number) => {
+    const s = at(t, x, y);
+    if (s) light(s);
+    else clear();
+  };
+  useEffect(() => { if (!on) clear(); }, [on]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => cancelAnimationFrame(frame.current), []);
+  const canHover = () => matchMedia('(hover: hover)').matches;
   return {
-    onOver: (e: ReactMouseEvent) => { if (matchMedia('(hover: hover)').matches) light(e); },
-    onOut: (e: ReactMouseEvent) => { if (matchMedia('(hover: hover)').matches && !(e.relatedTarget as Element | null)?.closest?.('.ltx_s.linked')) clear(); },
-    onClick: (e: ReactMouseEvent) => { if (!matchMedia('(hover: hover)').matches) light(e); },
+    onMove: (e: ReactMouseEvent) => {
+      if (!on || !canHover()) return;
+      const t = e.target as Element;
+      const { clientX: x, clientY: y } = e;
+      cancelAnimationFrame(frame.current);
+      frame.current = requestAnimationFrame(() => hover(t, x, y));
+    },
+    onLeave: () => { cancelAnimationFrame(frame.current); clear(); },
+    onClick: (e: ReactMouseEvent) => { if (on && !canHover()) hover(e.target as Element, e.clientX, e.clientY); },
+  };
+}
+
+// useKeepPlace keeps the reader at the sentence they were reading through
+// a change of layout (key): keep, called just before it, notes the first
+// sentence reaching below the line and where it is on the screen; once the
+// change is on the page, that sentence, or its counterpart in the text now
+// shown, is put back there (again once the columns' widths and images above have settled).
+function useKeepPlace(body: React.RefObject<HTMLDivElement | null>, align: Map<string, Linked>, key: string) {
+  const kept = useRef<{ id: string; top: number } | null>(null);
+  useLayoutEffect(() => {
+    const k = kept.current;
+    const root = body.current;
+    kept.current = null;
+    if (!k || !root) return undefined;
+    const l = linkedOf(align, k.id);
+    const find = () => {
+      for (const id of [k.id, ...l.orig, ...l.trans]) {
+        const sel = `[data-s="${CSS.escape(id)}"]`;
+        const el = root.querySelector(`${sel}:not(.tr)`) ?? root.querySelector(sel);
+        if (el) return el;
+      }
+      return null;
+    };
+    const aim = () => {
+      const el = find();
+      if (el) scrollTo({ top: el.getBoundingClientRect().top + scrollY - k.top, behavior: 'instant' });
+    };
+    aim();
+    const t = window.setTimeout(aim, 450);
+    return () => clearTimeout(t);
+  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+  return () => {
+    const root = body.current;
+    if (!root) return;
+    for (const el of root.querySelectorAll<HTMLElement>('[data-s]')) {
+      const r = el.getBoundingClientRect();
+      if (r.bottom > LINE && r.height > 0) { kept.current = { id: el.dataset.s!, top: r.top >= 0 ? r.top : LINE - 24 }; return; }
+    }
   };
 }
 

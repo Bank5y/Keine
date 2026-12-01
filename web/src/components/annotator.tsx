@@ -61,6 +61,10 @@ export interface Placeable { quote: string; range: { start: number; end: number 
 // the original text, as the server counts ranges.
 export interface Mapped { quote: Quote | null; at: { start: number; end: number } | null }
 
+// sameText picks the marks made on the same text as one with translated:
+// the translation's or the original's, which never clash
+const sameText = (translated?: string) => (m: { translated?: string }) => !!m.translated === !!translated;
+
 // the first line box an annotation's text sits on
 export const firstLine = (ranges: Range[]) => ranges.flatMap((r) => Array.from(r.getClientRects())).find((c) => c.width > 0 && c.height > 0) ?? null;
 
@@ -87,23 +91,26 @@ type Editing =
 // selection in the translated text into the original's quote it stands
 // for and where it is (null when it is not in the translation), and placeQuote finds a
 // mark in the translation by that quote. The original and the translation
-// keep their marks apart: on the translation (translation) only
-// those made on it show, else only those made on the original. lookup, on a
+// keep their marks apart: those made on the translation show where it
+// shows (translation), those made on the original where the original
+// does (original; in the side-by-side view (对照), both, each on its own side, and
+// a selection is the translation's when it touches it, else the
+// original's). lookup, on a
 // paper (#258), offers 翻译 beside 分析 for a selection of the original
 // text and is the card it opens; the card's 分析 analyses the selection.
 export interface LookupArgs { quote: Quote; range: Range; analyze: () => void; close: () => void }
-export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, barSlot, onPending, translation = false, mapSelection, placeQuote, lookup }: {
+export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, barSlot, onPending, translation = false, original = true, mapSelection, placeQuote, lookup }: {
   courseId?: number; lessonId?: number; paperId?: number; root: HTMLElement | null; rail: HTMLElement | null; barSlot?: HTMLElement | null; onPending?: (n: number) => void;
-  translation?: boolean; mapSelection?: (range: Range) => Mapped | null; placeQuote?: (q: Placeable) => Range[] | null; lookup?: (sel: LookupArgs) => ReactNode;
+  translation?: boolean; original?: boolean; mapSelection?: (range: Range) => Mapped | null; placeQuote?: (q: Placeable) => Range[] | null; lookup?: (sel: LookupArgs) => ReactNode;
 }) {
   const place: Place = paperId ? { paperId } : { courseId, lessonId };
-  // the marks of the text that shows: the translation's or the original's
-  const ownText = (m: { translated?: string }) => !!m.translated === translation;
+  // the marks of the text that shows: the translation's, the original's or both
+  const ownText = (m: { translated?: string }) => (m.translated ? translation : original);
   const annotationsPath = placePath(place) + '/annotations';
   const [anns, setAnns] = useState<Annotation[]>([]);
   const map = useTextMap(root);
   // a mark on the translation is found through the original (placeQuote), none until it can be
-  const where = (m: Placeable) => (translation ? placeQuote?.(m) ?? null : map?.place(m) ?? null);
+  const where = (m: Placeable) => (m.translated ? placeQuote?.(m) ?? null : map?.place(m) ?? null);
   const placed = useMemo(() => {
     const out = new Map<number, Range[]>();
     if (map) for (const a of anns) { const r = where(a); if (r) out.set(a.id, r); }
@@ -252,9 +259,10 @@ export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, bar
     if (!s || s.isCollapsed || !s.rangeCount) { setPick(null); return; }
     const range = s.getRangeAt(0);
     const inside = root.contains(range.commonAncestorContainer);
-    // on the translation, only what maps to the original: a selection
-    // of the original in the bilingual view is the original's, not marked there
-    const mapped = inside ? (translation ? mapSelection?.(range) ?? null : { quote: map.quote(range), at: map.rangeOf(range) }) : null;
+    // on the translation, what maps to the original; a selection of the
+    // original that shows (beside its translation, in the side-by-side view) is the original's
+    const onTranslation = translation ? mapSelection?.(range) ?? null : null;
+    const mapped = !inside ? null : onTranslation ?? (original ? { quote: map.quote(range), at: map.rangeOf(range) } : null);
     const quote = mapped?.quote;
     if (!mapped || !quote) { setPick(null); return; }
     setOpen(null);
@@ -262,7 +270,7 @@ export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, bar
     setLooking(null);
     sheetDispatch({ type: 'tapText' });
     // as the server tells it: by where the selection is in the original
-    const overlaps = !!overlapping(mapped.at, expsRef.current);
+    const overlaps = !!overlapping(mapped.at, expsRef.current.filter(sameText(quote.translated)));
     setPick({ spot: spotOf(range.getBoundingClientRect()), quote, range: range.cloneRange(), overlaps });
   }, !!map && !!root);
 
@@ -440,7 +448,7 @@ export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, bar
               <span className="ann-sep" />
               <span className="ann-acts">
                 {a.note ? null : <button type="button" className="ann-btn" onClick={() => startNote(a)}><NotebookPen />写笔记</button>}
-                <AnalyzeButton unavailable={unavailable || (overlapping(a.range, exps) ? OVERLAP_TEXT : '')} onAnalyze={() => analyze({ quote: a.quote, prefix: a.prefix, suffix: a.suffix, ...(a.translated ? { translated: a.translated } : {}) }, placed.get(a.id) ?? [])} />
+                <AnalyzeButton unavailable={unavailable || (overlapping(a.range, exps.filter(sameText(a.translated))) ? OVERLAP_TEXT : '')} onAnalyze={() => analyze({ quote: a.quote, prefix: a.prefix, suffix: a.suffix, ...(a.translated ? { translated: a.translated } : {}) }, placed.get(a.id) ?? [])} />
                 <button type="button" className="ann-btn danger" onClick={() => remove(a.id)}><Trash2 />删除</button>
               </span>
             </div>

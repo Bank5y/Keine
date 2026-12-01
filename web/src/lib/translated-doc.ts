@@ -42,21 +42,20 @@ export function translatedDoc(html: string, units: UnitView[], mode: 'translated
       continue;
     }
     const caption = p.tagName === 'FIGCAPTION';
+    // a paragraph a table is set in: each run of its sentences is followed
+    // by theirs, the table left where it is, once (its cells are in no
+    // sentence, internal/paper/sentences.go, and stay as they are)
+    const runs = runsOf(p);
+    if (runs.length > 1 || runs[0]?.table) {
+      compareAroundTables(doc, runs, u, id);
+      continue;
+    }
     let side: HTMLElement;
     if (u.state === 'done') {
       side = p.cloneNode(true) as HTMLElement;
       translateParagraph(side, u, byId);
       stripIds(side);
-    } else {
-      side = doc.createElement('div');
-      if (u.state === 'failed') {
-        side.className = 'cmp-failed';
-        side.append('未能翻译', retry(doc, id));
-      } else {
-        side.className = 'cmp-skel';
-        side.innerHTML = '<span></span><span></span><span></span>';
-      }
-    }
+    } else side = placeholder(doc, u.state, id, 'div');
     side.classList.add('cmp-tr');
     side.dataset.chrome = '';
     if (caption) {
@@ -123,6 +122,79 @@ function translateParagraph(p: HTMLElement, u: UnitView, byId: Map<string, UnitV
     const marks = [...content.querySelectorAll<HTMLElement>(':scope > .ltx_note_mark, :scope > .ltx_tag_note')];
     content.replaceChildren(...marks);
     content.insertAdjacentHTML('beforeend', ' ' + n.sentences[0].html);
+  }
+}
+
+// placeholder is what stands for a translation not there: a skeleton
+// while it is on its way, 重试 when it failed.
+function placeholder(doc: Document, state: UnitView['state'], unit: string, tag: 'div' | 'span'): HTMLElement {
+  const side = doc.createElement(tag);
+  if (state === 'failed') {
+    side.className = 'cmp-failed';
+    side.append('未能翻译', retry(doc, unit));
+  } else {
+    side.className = 'cmp-skel';
+    side.innerHTML = '<span></span><span></span><span></span>';
+  }
+  return side;
+}
+
+// holdsTable tells whether n is or holds a table outside a footnote, as
+// the sentence marking does (internal/paper/sentences.go): no sentence
+// reaches into it.
+function holdsTable(n: Element): boolean {
+  if (n.classList.contains('ltx_note')) return false;
+  if (n.classList.contains('ltx_tabular')) return true;
+  return [...n.children].some(holdsTable);
+}
+
+// runsOf splits p's children at the tables set in it: each run of other
+// nodes, then a table, in order.
+function runsOf(p: HTMLElement): { nodes: ChildNode[]; table?: Element }[] {
+  const out: { nodes: ChildNode[]; table?: Element }[] = [{ nodes: [] }];
+  for (const c of [...p.childNodes]) {
+    if (c instanceof Element && holdsTable(c)) {
+      out[out.length - 1].table = c;
+      out.push({ nodes: [] });
+    } else out[out.length - 1].nodes.push(c);
+  }
+  return out.filter((r) => r.table || r.nodes.some((n) => n instanceof Element && n.matches('span.ltx_s[data-s]')));
+}
+
+// compareAroundTables lays out, in the side-by-side view, a paragraph a
+// table is set in: after each run of its sentences, their translation
+// (all of it after the first, for a paragraph kept whole), so the table
+// shows once, in its place.
+function compareAroundTables(doc: Document, runs: ReturnType<typeof runsOf>, u: UnitView, id: string) {
+  const by = new Map(u.sentences.map((s) => [s.id, s.html]));
+  let first = true;
+  for (const run of runs) {
+    const spans = run.nodes.filter((n): n is HTMLElement => n instanceof HTMLElement && n.matches('span.ltx_s[data-s]'));
+    if (!spans.length) continue;
+    let side: HTMLElement;
+    if (u.state !== 'done') {
+      if (!first) continue;
+      side = placeholder(doc, u.state, id, 'span');
+    } else {
+      side = doc.createElement('span');
+      // a paragraph kept whole: all of it after the first run
+      let pairs: [string, string][];
+      if (u.whole) pairs = first ? [[u.id, u.sentences[0]?.html ?? '']] : [];
+      else pairs = spans.flatMap((s) => { const t = by.get(s.dataset.s!); return t === undefined ? [] : [[s.dataset.s!, t] as [string, string]]; });
+      if (!pairs.length) continue;
+      for (const [sid, html] of pairs) {
+        const t = doc.createElement('span');
+        t.className = u.whole ? 'ltx_s tr whole' : 'ltx_s tr';
+        t.dataset.s = sid;
+        t.innerHTML = html;
+        stripIds(t);
+        side.append(t, ' ');
+      }
+    }
+    first = false;
+    side.classList.add('cmp-tr', 'cmp-run');
+    side.dataset.chrome = '';
+    spans[spans.length - 1].after(side);
   }
 }
 

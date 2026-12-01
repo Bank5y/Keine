@@ -2472,6 +2472,7 @@ a.rn:hover .t { color: var(--ink-accent); }
 .paper-text a[href^="http"] { color: var(--ink-accent); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--rule); }
 .paper-text .ltx_figure, .paper-text .ltx_table, .paper-text .ltx_float { margin: 28px 0; text-align: center; overflow-x: auto; }
 .paper-text img { display: inline-block; max-width: 100%; height: auto; }
+.paper-doc .paper-text img { cursor: zoom-in; }
 .paper-text .ltx_flex_figure { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 12px; }
 .paper-text .ltx_flex_break { flex-basis: 100%; }
 .paper-text figcaption, .paper-text .ltx_caption { display: block; margin: 10px auto 0; max-width: 92%; text-align: left; font-size: 14px; line-height: 1.65; color: var(--text-2); }
@@ -2556,6 +2557,22 @@ a.rn:hover .t { color: var(--ink-accent); }
 @keyframes toc-tab-in { from { opacity: 0; transform: translateX(100%); } }
 @media (max-width: 1180px) { .toc-tab { display: none; } }
 
+/* a lesson, wide (as a paper): the text takes the columns' room, the
+   course's contents behind the dock's button, the headings in the tab */
+.main:has(> .contents > .lesson-docs) { transition: max-width .4s ease; }
+.docs.lesson-docs { transition: grid-template-columns .4s ease, gap .4s ease; }
+.lesson-docs .docs-main { transition: max-width .4s ease; }
+.lesson-docs .docs-right { transition: opacity .25s ease; }
+@media (min-width: 1181px) {
+  .main:has(> .contents > .lesson-docs.wide) { max-width: 1720px; }
+  .docs.lesson-docs.wide { grid-template-columns: 120px minmax(0, 1fr) 0px; }
+  .lesson-docs.wide .docs-main { max-width: 1180px; }
+  .lesson-docs.wide .docs-left > :not(.back) { display: none; }
+  .lesson-docs.wide .docs-right { opacity: 0; pointer-events: none; visibility: hidden; }
+}
+@media (min-width: 1440px) { .docs.lesson-docs.with-notes.wide { grid-template-columns: 100px minmax(0, 1fr) 220px 0px; } }
+@media (max-width: 1180px) { .lesson-dock { display: none; } }
+
 /* the glass dock at the bottom right of a paper */
 .paper-dock { position: fixed; right: 24px; bottom: 24px; z-index: 15; display: flex; flex-direction: column; align-items: flex-end; }
 .dock-bar, .dock-more > * {
@@ -2611,6 +2628,9 @@ a.rn:hover .t { color: var(--ink-accent); }
 .cmp-row > .cmp-tr { margin: 0; padding-left: 12px; border-left: 2px solid var(--line); }
 .cmp-row > .cmp-tr:is(.ltx_centering, .ltx_align_center, .ltx_align_right) { padding-left: 0; border-left: 0; color: var(--text-2); }
 .cmp-tr { color: var(--text); }
+/* a run's translation in a paragraph a table is set in, before the table */
+.cmp-run { display: block; margin: 4px 0 10px; padding-left: 12px; border-left: 2px solid var(--line); }
+figure .cmp-run { padding-left: 0; border-left: 0; color: var(--text-2); }
 .view-compare .ltx_caption.cmp-tr { margin-top: 4px; color: var(--text-2); }
 .cmp-heading-tr { display: block; margin-top: 2px; font-size: .78em; font-weight: 500; color: var(--text-2); }
 .cmp-heading-tr .ltx_tag { display: none; }
@@ -2621,7 +2641,8 @@ a.rn:hover .t { color: var(--ink-accent); }
 .cmp-failed { padding-top: 6px; font-family: var(--sans); font-size: 13px; color: var(--danger); }
 .tr-retry { margin-left: 8px; border: 0; padding: 1px 8px; border-radius: var(--radius); font-family: var(--sans); font-size: 12px; color: var(--danger); background: var(--danger-soft); cursor: pointer; }
 .view-compare .ltx_s, .view-translated .ltx_s.whole { transition: background-color .12s; border-radius: 2px; }
-.view-compare .ltx_s.linked { background: var(--mark-active); box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+/* the highlight takes in the space around the words, half the gap between lines */
+.view-compare .ltx_s.linked { background: var(--mark-active); padding: .2em 2px; margin: 0 -2px; border-radius: 3px; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
 
 
 /* selection translation's card (#258) */

@@ -237,7 +237,7 @@ func TestASelectionInTheTranslationIsAnalysedOnItsOriginal(t *testing.T) {
 		t.Fatalf("analysis ended with %+v", done)
 	}
 	ctx := m.calls()[0].Messages[1].Content
-	if !strings.Contains(ctx, "<selected>a frozen large language model") || !strings.Contains(ctx, "读者是在译文中选中的：「一个冻结的大语言模型 PaLM-540B」") {
+	if !strings.Contains(ctx, "<selected>a frozen large language model") || !strings.Contains(ctx, "读者是在译文中选中的：「一个冻结的大语言模型 PaLM-540B」。要分析的是这几个词") {
 		t.Errorf("context: %.1500s", ctx)
 	}
 }
