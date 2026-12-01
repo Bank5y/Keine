@@ -36,6 +36,9 @@ type Config struct {
 	// /oai, HTML at /html/, ar5iv at /ar5iv/html/): for a demo or a test that
 	// reaches no web.
 	ArxivMirror string
+	// DictionaryURL, when set, is where ECDICT's ecdict.csv and
+	// lemma.en.txt are downloaded from instead of GitHub (#258).
+	DictionaryURL string
 
 	// Storage is "s3" (the default: media goes to the bucket the S3
 	// settings name, once they name one) or "local" (it starts off). It
@@ -59,6 +62,7 @@ func FromEnv() (Config, error) {
 		AdminPassword: os.Getenv("KEINE_ADMIN_PASSWORD"),
 		MasterKey:     os.Getenv("KEINE_MASTER_KEY"),
 		ArxivMirror:   strings.TrimSuffix(os.Getenv("KEINE_ARXIV_MIRROR"), "/"),
+		DictionaryURL: os.Getenv("KEINE_DICTIONARY_URL"),
 		DataDir:       env("KEINE_DATA_DIR", "./data"),
 		Storage:       env("KEINE_STORAGE", "s3"),
 		S3: S3{

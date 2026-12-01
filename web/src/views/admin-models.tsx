@@ -10,6 +10,7 @@ import { chooseFormat, chooseProvider, keepRoute, routeChoice, searchLabel, sear
 import { problemText, TURN_NAMES, type AIProblem, type TurnKind } from '@/lib/ai';
 import { Link } from '@/lib/router';
 import { AdminEmbedding } from '@/views/admin-embedding';
+import { AdminDictionary } from '@/views/admin-dictionary';
 import { cn } from '@/lib/utils';
 
 interface Rates { input: number; cacheRead: number; cacheWrite: number; output: number; search: number }
@@ -39,7 +40,7 @@ const contextLabel = (m: SiteModel) => `${Math.round((m.contextWindow ?? 128000)
 const problemsOf = (ex: ApiError): Problem[] => ex.problems.map((p) => (typeof p === 'string' ? { message: p } : p));
 
 // the three views of the models tab, each at its own address
-const VIEWS: ['models' | 'turns' | 'web' | 'embedding', string, string][] = [['models', '/admin/models', '模型'], ['turns', '/admin/models/turns', '轮次'], ['web', '/admin/models/web', '联网'], ['embedding', '/admin/models/embedding', '嵌入']];
+const VIEWS: ['models' | 'turns' | 'web' | 'embedding' | 'dictionary', string, string][] = [['models', '/admin/models', '模型'], ['turns', '/admin/models/turns', '轮次'], ['web', '/admin/models/web', '联网'], ['embedding', '/admin/models/embedding', '嵌入'], ['dictionary', '/admin/models/dictionary', '词典']];
 
 export function AdminModels({ path }: { path: string }) {
   const [st, setSt] = useState<State | null>(null);
@@ -70,7 +71,7 @@ export function AdminModels({ path }: { path: string }) {
   }
 
 
-  const view = path.startsWith('/admin/models/turns') ? 'turns' : path.startsWith('/admin/models/web') ? 'web' : path.startsWith('/admin/models/embedding') ? 'embedding' : 'models';
+  const view = path.startsWith('/admin/models/turns') ? 'turns' : path.startsWith('/admin/models/web') ? 'web' : path.startsWith('/admin/models/embedding') ? 'embedding' : path.startsWith('/admin/models/dictionary') ? 'dictionary' : 'models';
   return (
     <>
       <nav className="seg models-seg" aria-label="模型设置">
@@ -81,7 +82,7 @@ export function AdminModels({ path }: { path: string }) {
       {err ? <ErrorBox message={err} /> : null}
       {view === 'models' ? (
         <>
-          <p className="tab-intro">分析、探索对话、探索报告和概念索引都用这里的模型。改费率只影响之后的运行, 已记下的用量不变。</p>
+          <p className="tab-intro">分析、探索对话、探索报告、概念索引和论文翻译都用这里的模型。改费率只影响之后的运行, 已记下的用量不变。</p>
           <div className="result-bar" style={{ marginTop: 0, marginBottom: 14 }}>
             <span className="count">{st ? <><b>{st.models.length}</b>个模型</> : '正在加载…'}</span>
             <Button size="sm" variant="default" onClick={() => setEditing('new')}>添加模型</Button>
@@ -117,7 +118,7 @@ export function AdminModels({ path }: { path: string }) {
       ) : null}
       {view === 'turns' && st ? (
         <>
-          <p className="tab-intro">四种轮次都选好模型后, AI 功能才对所有人出现。没配费率的模型不能选。</p>
+          <p className="tab-intro">翻译以外的四种轮次都选好模型后, AI 功能才对所有人出现。翻译不选时, 论文的全文翻译和划词翻译里要用模型的部分不提供。没配费率的模型不能选。</p>
           <div className="mb-4 flex flex-wrap items-baseline gap-x-5 gap-y-1">
             <span className={cn('st', st.aiAvailable ? 'ok' : 'warn')} style={{ fontSize: 13, fontWeight: 600 }}>{st.aiAvailable ? 'AI 已启用' : 'AI 未启用'}</span>
             <span className="text-[13px] text-ink-3">{st.aiAvailable ? '读者能在阅读页使用分析和探索' : problemText(st.problem) ?? '在这里检查配置。'}</span>
@@ -177,6 +178,7 @@ export function AdminModels({ path }: { path: string }) {
         </>
       ) : null}
       {view === 'embedding' ? <AdminEmbedding /> : null}
+      {view === 'dictionary' ? <AdminDictionary /> : null}
       <ModelDialog
         target={editing} masterKey={st?.masterKey ?? false} presets={st?.providers ?? []} formats={st?.formats ?? []}
         onClose={() => setEditing(null)} onDone={() => { setEditing(null); void load(); }}

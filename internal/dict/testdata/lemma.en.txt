@@ -1,0 +1,11 @@
+; En Lemma Database (version 1.0.2)
+; Compiled by Lin Wei (https://github.com/skywind3000), Mar 28, 2017
+; by referencing the 100M+ words in the British National Corpus (BNC), 
+be/4109826 -> is,was,are,were,'s,been,being,'re,'m,am,m
+give/125727 -> given,gave,giving,gives
+act/37913 -> acts,acting,acted
+reason/29163 -> reasons,reasoned,reasoning
+network/9230 -> networks,networking,networked
+retrieve/943 -> retrieved,retrieving,retrieves
+trajectory/284 -> trajectories
+interleave/24 -> interleaved,interleaving,interleaves

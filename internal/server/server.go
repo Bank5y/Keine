@@ -19,6 +19,7 @@ import (
 	"github.com/Bank5y/keine/internal/course"
 	"github.com/Bank5y/keine/internal/credits"
 	"github.com/Bank5y/keine/internal/db"
+	"github.com/Bank5y/keine/internal/dict"
 	"github.com/Bank5y/keine/internal/embedding"
 	"github.com/Bank5y/keine/internal/filestore"
 	"github.com/Bank5y/keine/internal/netguard"
@@ -78,6 +79,9 @@ type Options struct {
 	// TranslationBackoff is how long a full translation waits before it
 	// sends a failed batch again, times the attempt (default 2 seconds).
 	TranslationBackoff time.Duration
+	// DictionaryURL is where ECDICT's ecdict.csv and lemma.en.txt are
+	// downloaded from (default: its GitHub repository at release 1.0.28).
+	DictionaryURL string
 	// ModelsDir is where local embedding models are downloaded to (#227).
 	ModelsDir string
 	// Arxiv tells what arXiv says of a paper (default: arXiv itself, at
@@ -92,7 +96,9 @@ type Server struct {
 	courses       *course.Service
 	notifications *notify.Service
 	papers        *paper.Service
-	models        *assistant.Models
+	// dict is the dictionary of selection translation (#258)
+	dict   *dict.Store
+	models *assistant.Models
 	// own keeps the readers' own models
 	own *assistant.OwnModels
 	// runs keeps the assistant runs within MaxRuns, one a reader
@@ -157,6 +163,11 @@ func New(ctx context.Context, opts Options) (*Server, error) {
 		opts.Arxiv = paper.NewArxiv()
 	}
 	s.papers = paper.NewService(pool, opts.Arxiv)
+	s.dict = dict.NewStore(pool)
+	if err := s.dict.ResumeDownloads(ctx); err != nil {
+		pool.Close()
+		return nil, err
+	}
 	if opts.AdapterFor == nil {
 		opts.AdapterFor = adapters.For
 	}
@@ -448,6 +459,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/papers/{id}/translation/continue", s.signedIn(s.continuePaperTranslation))
 	s.mux.HandleFunc("POST /api/papers/{id}/translation/units/{unit}/retry", s.signedIn(s.retryPaperTranslationUnit))
 	s.mux.HandleFunc("POST /api/papers/{id}/translation/redo", s.adminOnly(s.redoPaperTranslation))
+	s.mux.HandleFunc("POST /api/papers/{id}/lookup", s.signedIn(s.lookUp))
+	s.mux.HandleFunc("POST /api/papers/{id}/lookup/translation", s.signedIn(s.translateSelection))
+	s.mux.HandleFunc("POST /api/papers/{id}/lookup/entity", s.signedIn(s.tellEntity))
+	s.mux.HandleFunc("GET /api/admin/dictionary", s.adminOnly(s.dictionaryState))
+	s.mux.HandleFunc("POST /api/admin/dictionary/download", s.adminOnly(s.downloadDictionary))
 	s.mux.HandleFunc("GET /api/my/papers", s.signedIn(s.myPapers))
 	s.mux.HandleFunc("POST /api/courses/{id}/subscribe", s.signedIn(s.courseAction(s.subscribe)))
 	s.mux.HandleFunc("DELETE /api/courses/{id}/subscribe", s.signedIn(s.courseAction(s.unsubscribe)))

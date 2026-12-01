@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEven
 import { createPortal } from 'react-dom';
 import { ArrowLeft, Check, Languages, List, RotateCw } from 'lucide-react';
 import { toast } from 'sonner';
-import { Annotator } from '@/components/annotator';
+import { Annotator, type LookupArgs } from '@/components/annotator';
+import { LookupCard } from '@/components/lookup-card';
 import { Empty } from '@/components/common';
 import { Drawer } from '@/components/drawer';
 import { Skeleton } from '@/components/skeleton';
@@ -106,6 +107,20 @@ export function PaperReadView({ id }: { id: number }) {
     return q && { ...q, translated: range.toString().trim() };
   };
   const [anns, setAnns] = useState<Annotation[]>([]);
+  // 翻译 on a selection of the original (#258): the sentences it covers,
+  // and the one it starts in, formulas as TeX
+  const lookup = ({ quote, range, analyze, close }: LookupArgs) => {
+    const root = body.current;
+    const spans = root ? [...root.querySelectorAll<HTMLElement>('.ltx_s[data-s]:not(.tr)')].filter((el) => range.intersectsNode(el)) : [];
+    let sentence = '';
+    if (root && spans[0]) {
+      const r = document.createRange();
+      r.selectNodeContents(spans[0]);
+      sentence = new TextMap(root).quote(r)?.quote ?? '';
+    }
+    return <LookupCard paperId={id} text={quote.quote} sentence={sentence} sentenceIds={spans.map((el) => el.dataset.s!)}
+      wordSentenceIds={spans.slice(0, 1).map((el) => el.dataset.s!)} units={tr.units} onAnalyze={analyze} onClose={close} />;
+  };
   useTranslatedMarks(body, orig, anns, align, laid?.html);
 
   const markRead = async (v: boolean) => {
@@ -172,7 +187,7 @@ export function PaperReadView({ id }: { id: number }) {
           </article>
         ) : null}
         {text ? <Annotator key={`annotations-${text.id}-${view}`} paperId={id} root={textEl} rail={view === 'original' ? rail : null}
-          mapSelection={view === 'original' ? undefined : mapSelection} onAnnotations={setAnns} /> : null}
+          mapSelection={view === 'original' ? undefined : mapSelection} onAnnotations={setAnns} lookup={lookup} /> : null}
         {laid ? <div className="paper-text paper-original" ref={setOrig} hidden aria-hidden dangerouslySetInnerHTML={origHTML} /> : null}
         {!err && !status ? <ReaderSkeleton /> : null}
       </div>
