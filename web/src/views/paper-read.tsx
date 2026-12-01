@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowLeft, Check, Languages, List, RotateCw } from 'lucide-react';
+import { OnPageSide, OnPageToc, type TocItem } from '@/components/on-page-toc';
 import { toast } from 'sonner';
 import { Annotator, type LookupArgs } from '@/components/annotator';
 import { LookupCard } from '@/components/lookup-card';
@@ -149,7 +150,7 @@ export function PaperReadView({ id }: { id: number }) {
     return () => { removeEventListener(SECTION_EVENT, go); clearTimeout(timer); };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const html = useMemo(() => ({ __html: laid?.html ?? text?.html ?? '' }), [text, laid]);
-  const outlineNav = <OutlineNav entries={text?.outline ?? []} active={active} onPick={jump} titles={titles} />;
+  const outlineNav = <OnPageToc title="节目录" items={outlineItems(text?.outline ?? [], titles)} active={active} onPick={jump} />;
   // a failed unit's 重试, in the text
   const onText = (e: ReactMouseEvent) => {
     const b = (e.target as Element).closest<HTMLElement>('[data-retry]');
@@ -195,7 +196,7 @@ export function PaperReadView({ id }: { id: number }) {
         {!err && !status ? <ReaderSkeleton /> : null}
       </div>
       <aside className="docs-notes" ref={setRail} aria-label="笔记" />
-      <aside className="docs-side docs-right paper-outline" aria-label="节目录">{text ? outlineNav : null}</aside>
+      <OnPageSide label="节目录">{text ? outlineNav : null}</OnPageSide>
       <Drawer open={drawer} onOpenChange={setDrawer} side="right" title="节目录">{outlineNav}</Drawer>
       {preview.shown ? <PreviewBox {...preview.shown} onEnter={preview.keep} onLeave={preview.hide} /> : null}
       {peek.shown ? <PreviewBox kind="ref" {...peek.shown} onEnter={() => {}} onLeave={peek.hide} /> : null}
@@ -365,19 +366,12 @@ function ReadButton({ read, onToggle }: { read: boolean; onToggle: () => void })
     : <Button variant="outline" size="sm" className="read-mark" onClick={onToggle}><Check />标为已读</Button>;
 }
 
-function OutlineNav({ entries, active, onPick, titles }: { entries: OutlineEntry[]; active: string; onPick: (id: string) => void; titles?: Record<string, string> }) {
-  const item = (e: OutlineEntry, sub: boolean) => (
-    <a key={e.id} href={'#' + e.id} className={cn('op-item', sub && 'sub', e.id === active && 'active')}
-      onClick={(ev) => { ev.preventDefault(); history.replaceState(null, '', '#' + e.id); onPick(e.id); }}>
-      {titles?.[e.id] ? entryLabel({ ...e, title: titles[e.id] }) : entryLabel(e)}
-    </a>
-  );
-  return (
-    <nav className="on-page">
-      <div className="on-page-title">节目录</div>
-      {entries.map((e) => [item(e, false), ...(e.children ?? []).map((c) => item(c, true))])}
-    </nav>
-  );
+// outlineItems is a paper's outline as its toc's items: each section,
+// then its subsections; titles, in the translated views, the sections'
+// translated titles.
+function outlineItems(entries: OutlineEntry[], titles?: Record<string, string>): TocItem[] {
+  const item = (e: OutlineEntry, sub: boolean) => ({ id: e.id, sub, label: entryLabel(titles?.[e.id] ? { ...e, title: titles[e.id] } : e) });
+  return entries.flatMap((e) => [item(e, false), ...(e.children ?? []).map((c) => item(c, true))]);
 }
 
 // Waiting shows the text on its way, or why it will not come.
