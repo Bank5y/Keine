@@ -43,19 +43,24 @@ func (in SelectionInput) Messages(p Prompt) []Message {
 }
 
 // plainCall is one call on the turn's model with no tools and no web: its
-// reply, trimmed. The meta is what it used, on failure too.
-func plainCall(ctx context.Context, run Run, msgs []Message) (string, Meta, error) {
+// reply, trimmed. long: the reply may run past one call's output, which
+// the next call continues, each with the deadline's time. The meta is what
+// it used, on failure too.
+func plainCall(ctx context.Context, run Run, msgs []Message, long bool) (string, Meta, error) {
 	if run.Now == nil {
 		run.Now = time.Now
 	}
 	if run.Deadline <= 0 {
 		run.Deadline = DefaultDeadline
 	}
+	if long {
+		run.Deadline *= 1 + MaxContinues
+	}
 	run.Tools, run.Web = nil, nil
 	run.Turn.ProviderWeb, run.Turn.Web = false, nil
 	discard := Sink{Delta: func(Delta) error { return nil }, Activity: func(Activity) error { return nil }}
 	r := newAnalysisRun(run, discard)
-	r.plain = true
+	r.plain, r.long = true, long
 	c, err := r.loop(ctx, msgs)
 	if err != nil {
 		return "", r.meta(), err
@@ -69,7 +74,7 @@ func plainCall(ctx context.Context, run Run, msgs []Message) (string, Meta, erro
 
 // TranslateSelection translates a selection in the light of its sentence.
 func TranslateSelection(ctx context.Context, run Run, in SelectionInput) (string, Meta, error) {
-	return plainCall(ctx, run, in.Messages(SelectionTranslationPrompt))
+	return plainCall(ctx, run, in.Messages(SelectionTranslationPrompt), false)
 }
 
 // Entity is a term told as a proper noun: its usual Chinese name ("通常不
@@ -84,7 +89,7 @@ type Entity struct {
 
 // TellEntity asks whether a term the dictionary lacks is a proper noun.
 func TellEntity(ctx context.Context, run Run, in SelectionInput) (Entity, Meta, error) {
-	text, meta, err := plainCall(ctx, run, in.Messages(SelectionEntityPrompt))
+	text, meta, err := plainCall(ctx, run, in.Messages(SelectionEntityPrompt), false)
 	if err != nil {
 		return Entity{}, meta, err
 	}

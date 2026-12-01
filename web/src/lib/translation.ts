@@ -17,6 +17,8 @@ export interface Translation {
   personal: boolean;
   // the reader started it, and so may continue it
   requester: boolean;
+  // who started it, which a shared translation is signed with
+  requestedBy?: string;
   total: number;
   done: number;
   failed: number;

@@ -78,13 +78,13 @@ type Editing =
 // #252, #253). On a paper's translation (#257), mapSelection turns a
 // selection in the translated text into the original's quote it stands
 // for (null when it is not in the translation), and onAnnotations hears
-// the annotations, to show them on the translation too. lookup, on a
+// the annotations and explorations, to show them on the translation too. lookup, on a
 // paper (#258), offers 翻译 beside 分析 for a selection of the original
 // text and is the card it opens; the card's 分析 analyses the selection.
 export interface LookupArgs { quote: Quote; range: Range; analyze: () => void; close: () => void }
 export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, barSlot, onPending, mapSelection, onAnnotations, lookup }: {
   courseId?: number; lessonId?: number; paperId?: number; root: HTMLElement | null; rail: HTMLElement | null; barSlot?: HTMLElement | null; onPending?: (n: number) => void;
-  mapSelection?: (range: Range) => Quote | null; onAnnotations?: (anns: Annotation[]) => void; lookup?: (sel: LookupArgs) => ReactNode;
+  mapSelection?: (range: Range) => Quote | null; onAnnotations?: (anns: Annotation[], exps: Exploration[]) => void; lookup?: (sel: LookupArgs) => ReactNode;
 }) {
   const place: Place = paperId ? { paperId } : { courseId, lessonId };
   const annotationsPath = placePath(place) + '/annotations';
@@ -184,7 +184,7 @@ export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, bar
     document.querySelector(`.exp-card[data-exploration="${activeExp}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }, [reveal]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => { onAnnotations?.(anns); }, [anns]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { onAnnotations?.(anns, exps); }, [anns, exps]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // paint
   useEffect(() => {

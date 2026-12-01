@@ -32,7 +32,8 @@ export function LookupCard({ paperId, text, sentence, sentenceIds, wordSentenceI
     api<Lookup>('POST', base, { text }).then((r) => {
       if (!alive) return;
       setLook(r);
-      if (r.kind !== 'sentence' && !r.found) {
+      // with no dictionary downloaded, a word costs nothing until asked
+      if (r.kind !== 'sentence' && !r.found && r.dictionary) {
         setEntity('asking');
         api<Entity>('POST', base + '/entity', { text, sentence }).then((e) => { if (alive) setEntity(e); })
           .catch((ex) => { if (alive) { setEntity(null); setErr(ex instanceof ApiError ? ex.message : '查询失败'); } });

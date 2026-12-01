@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -66,7 +67,9 @@ func (s *Server) fetchDictionary(ctx context.Context) error {
 	if base == "" {
 		base = defaultDictionaryURL
 	}
-	get := func(name string) (io.ReadCloser, error) {
+	// each file is downloaded whole before the import, which then holds
+	// the dictionary's tables only as long as it reads local files
+	get := func(name string) (*os.File, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+name, nil)
 		if err != nil {
 			return nil, err
@@ -75,11 +78,24 @@ func (s *Server) fetchDictionary(ctx context.Context) error {
 		if err != nil {
 			return nil, err
 		}
+		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
-			resp.Body.Close()
 			return nil, fmt.Errorf("%s: %s", name, resp.Status)
 		}
-		return resp.Body, nil
+		f, err := os.CreateTemp("", "keine-ecdict-*")
+		if err != nil {
+			return nil, err
+		}
+		os.Remove(f.Name()) // gone once closed
+		if _, err := io.Copy(f, resp.Body); err != nil {
+			f.Close()
+			return nil, err
+		}
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			f.Close()
+			return nil, err
+		}
+		return f, nil
 	}
 	lemmas, err := get("lemma.en.txt")
 	if err != nil {

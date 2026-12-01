@@ -28,7 +28,7 @@ export function AdminDictionary() {
         : st.state === 'failed' ? `下载失败：${st.error || '未知原因'}` : '还没有下载';
   return (
     <>
-      <p className="tab-intro">划词翻译查单词和词组用 ECDICT 词典（MIT 许可）。词典约 60 MB，不打包进镜像，由服务器从 GitHub 下载后导入数据库；查词在本地完成，不调用模型，不扣积分。</p>
+      <p className="tab-intro">划词翻译查单词和词组用 ECDICT 词典（MIT 许可）。词典约 60 MB，不打包进镜像，由服务器从 GitHub 下载后导入数据库；单词和词组的释义在本地从词典取得，不调用模型，不扣积分。</p>
       <div className="result-bar" style={{ marginTop: 0, marginBottom: 14 }}>
         <span className={cn('st', st?.state === 'ready' ? 'ok' : st?.state === 'failed' ? 'warn' : undefined)}>{line}</span>
         <Button size="sm" variant="default" disabled={!st || st.state === 'downloading'} onClick={download}><Download />{st?.state === 'ready' ? '重新下载' : '下载词典'}</Button>
