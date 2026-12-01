@@ -188,7 +188,8 @@ func TestSplitSentences(t *testing.T) {
 }
 
 // A table LaTeXML lays out in spans inside a paragraph (ReAct's C.1
-// prompts) is no part of a sentence: the text around it is.
+// prompts) is no part of a sentence: the text around it is, and a cell's
+// own paragraph is one of its own; a label cell with none is no sentence.
 func TestCleanTableInParagraphIsNoSentence(t *testing.T) {
 	page := `<html><body><article class="ltx_document"><section id="S1" class="ltx_section">
 <p id="S1.p1" class="ltx_p ltx_minipage">Hotpot QA Prompts
@@ -199,7 +200,7 @@ That was all<span class="ltx_note ltx_role_footnote"><span class="ltx_note_outer
 		t.Fatal(err)
 	}
 	ss := sentencesOf(t, d)
-	want := map[string]string{"S1.p1.s1": "Hotpot QA Prompts", "S1.p1.s2": "That was allA note..", "S1.p1.s3": "Done."}
+	want := map[string]string{"S1.p1.s1": "Hotpot QA Prompts", "S1.p1.s2": "That was allA note..", "S1.p1.s3": "Done.", "S1.p1.p1.s1": "What is it?", "S1.p1.p1.s2": "It is."}
 	if len(ss) != len(want) {
 		t.Errorf("sentences: %q", ss)
 	}

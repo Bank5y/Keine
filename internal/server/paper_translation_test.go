@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/Bank5y/keine/internal/assistant"
 	"github.com/Bank5y/keine/internal/paper"
 	"github.com/Bank5y/keine/internal/server"
@@ -425,4 +427,66 @@ func TestOnTheDictionaryPathAPaperIsNotTranslated(t *testing.T) {
 	expectError(t, alice.do("POST", fmt.Sprintf("/api/papers/%d/translation", id), nil), http.StatusConflict, "lookup_ai_off")
 	setLookupMode(t, alice, "ai")
 	alice.mustOK(alice.do("POST", fmt.Sprintf("/api/papers/%d/translation", id), nil))
+}
+
+// TestATextMarkedByAnOlderMarkingIsMarkedAgainAtStart: a text marked by an
+// older sentence marking is marked again when the server starts; its
+// translation keeps what is sent as before, and translates again, at the
+// site's cost and without telling its requester again, a unit that changed.
+func TestATextMarkedByAnOlderMarkingIsMarkedAgainAtStart(t *testing.T) {
+	t.Parallel()
+	m := newTranslator()
+	a := translationApp(t, m)
+	alice := a.user("alice")
+	id := readyPaper(t, alice, "2401.00002")
+	alice.mustOK(alice.do("POST", fmt.Sprintf("/api/papers/%d/translation", id), nil))
+	done := waitTranslation(t, alice, id, "done")
+	told := len(notificationList(t, alice))
+
+	// as if marked before: the first unit sent otherwise then
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, a.dbURL)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	var unit string
+	for _, q := range []string{
+		"UPDATE paper_texts SET marking = 1 WHERE paper_id = $1",
+		`UPDATE paper_translation_units SET source = jsonb_set(source, '{sentences,0,text}', '"as marked before"')
+			WHERE position = 0 AND translation_id IN (SELECT r.id FROM paper_translations r JOIN paper_texts x ON x.id = r.text_id WHERE x.paper_id = $1)`,
+	} {
+		if _, err := conn.Exec(ctx, q, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := conn.QueryRow(ctx, `SELECT unit_id FROM paper_translation_units u JOIN paper_translations r ON r.id = u.translation_id
+		JOIN paper_texts x ON x.id = r.text_id WHERE x.paper_id = $1 AND position = 0`, id).Scan(&unit); err != nil {
+		t.Fatal(err)
+	}
+	conn.Close(ctx)
+	a.server.Close()
+
+	second := newTranslator()
+	b := a.restart(withModel(second), withMasterKey(masterKey), withBackoff(time.Millisecond), withArxiv(fakeArxiv{extra: sharedPaper}))
+	alice = b.as("alice", "alice-password")
+	again := waitTranslation(t, alice, id, "done")
+	if again["total"] != done["total"] || again["done"] != done["total"] {
+		t.Errorf("after: %v, before: %v", again, done)
+	}
+	sent := second.sent()
+	if len(sent) != 1 || len(sent[0]) == 0 || !strings.HasPrefix(sent[0][0].ID, unit) {
+		t.Errorf("translated again: %v, want only %s", sent, unit)
+	}
+	if n := len(notificationList(t, alice)); n != told {
+		t.Errorf("told again: %d notifications, were %d", n, told)
+	}
+	var marking int
+	conn, err = pgx.Connect(ctx, b.dbURL)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer conn.Close(ctx)
+	if err := conn.QueryRow(ctx, "SELECT marking FROM paper_texts WHERE paper_id = $1", id).Scan(&marking); err != nil || marking != paper.Marking {
+		t.Errorf("marking %d, %v", marking, err)
+	}
 }

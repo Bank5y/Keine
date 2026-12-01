@@ -23,7 +23,7 @@ func unitsByID(t *testing.T, name string) ([]TranslationUnit, map[string]Transla
 // TestWhatAFullTranslationTranslates: the title, the abstract, the
 // headings, the paragraphs, the captions and the footnotes, each sentence
 // with its formulas, citations, cross-references and footnote marks held
-// as placeholders; not the references, nor a table's cells.
+// as placeholders; not the references.
 func TestWhatAFullTranslationTranslates(t *testing.T) {
 	units, by := unitsByID(t, "react-v3")
 
@@ -196,5 +196,38 @@ func TestAReplyIsReadFromTheModelsText(t *testing.T) {
 	}
 	if _, err := ReadReply("我不能翻译这段。"); err == nil {
 		t.Error("no array read")
+	}
+}
+
+// TestATablesCellParagraphsAreTranslated: a table set in a paragraph
+// (ReAct's C.1 prompts) is translated cell by cell, each cell's own
+// paragraph a unit after the paragraph's; a label cell is not.
+func TestATablesCellParagraphsAreTranslated(t *testing.T) {
+	units, by := unitsByID(t, "react-v3")
+	outer, cell := -1, -1
+	for i, u := range units {
+		switch u.ID {
+		case "A3.SS1.tab1.1":
+			outer = i
+		case "A3.SS1.tab1.1.1.2.2.1.1":
+			cell = i
+		}
+	}
+	if outer < 0 || cell < outer {
+		t.Fatalf("the paragraph at %d, its first question at %d", outer, cell)
+	}
+	if got := texts(by["A3.SS1.tab1.1"]); len(got) != 1 || got[0] != "Hotpot QA Prompts" {
+		t.Errorf("the paragraph: %q", got)
+	}
+	q := by["A3.SS1.tab1.1.1.2.2.1.1"]
+	if q.Kind != UnitParagraph || q.Section != "A3" || !strings.Contains(strings.Join(texts(q), " "), "Colorado orogeny") {
+		t.Errorf("the question: %+v", q)
+	}
+	for _, u := range units {
+		for _, s := range u.Sentences {
+			if s.Text == "Question" || s.Text == "Answer" {
+				t.Errorf("a label cell is translated: %s", s.ID)
+			}
+		}
 	}
 }

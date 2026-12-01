@@ -13,7 +13,8 @@ import (
 // Sentences are marked once, when the text comes in, so the reader, the
 // translation and the reading position all count them the same way (#237):
 // each paragraph (ltx_p) and caption is a hard boundary, and so is a
-// table set in a paragraph, which is in no sentence; inside it a
+// table set in a paragraph, which is in no sentence of it (its cells'
+// paragraphs are their own); inside it a
 // formula, a citation or any other inline element is one unit that a
 // sentence never ends inside; footnotes are left out of the split. The
 // split is UAX #29, with the abbreviations of academic English held
@@ -70,31 +71,38 @@ func endsWithAbbreviation(piece, next string) bool {
 }
 
 // markSentences marks the sentences of every paragraph and caption under
-// n and tells how many it marked.
+// n and tells how many it marked. A table cell's own paragraphs (a
+// span.ltx_p in an inline block, as ReAct's prompts) are paragraphs too.
 func markSentences(n *html.Node) int {
-	count := 0
-	paras := map[string]int{}
-	var walk func(*html.Node)
-	walk = func(n *html.Node) {
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			if c.Type != html.ElementNode || c.Data == "math" || c.Namespace == "svg" {
-				continue
-			}
-			if (c.DataAtom == atom.P && hasClass(c, "ltx_p")) || c.DataAtom == atom.Figcaption {
-				base := attr(c, "id")
-				if base == "" {
-					owner := attr(enclosing(c), "id")
-					paras[owner]++
-					base = fmt.Sprintf("%s.p%d", owner, paras[owner])
-				}
-				count += markParagraph(c, base)
-				continue
-			}
-			walk(c)
+	m := marker{paras: map[string]int{}}
+	m.walk(n, false)
+	return m.count
+}
+
+type marker struct {
+	count int
+	paras map[string]int
+}
+
+// walk marks the paragraphs under n; inCell: n is in a table cell.
+func (m *marker) walk(n *html.Node, inCell bool) {
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type != html.ElementNode || c.Data == "math" || c.Namespace == "svg" {
+			continue
 		}
+		cell := inCell || hasClass(c, "ltx_td") || c.DataAtom == atom.Td || c.DataAtom == atom.Th
+		if (hasClass(c, "ltx_p") && (c.DataAtom == atom.P || cell)) || c.DataAtom == atom.Figcaption {
+			base := attr(c, "id")
+			if base == "" {
+				owner := attr(enclosing(c), "id")
+				m.paras[owner]++
+				base = fmt.Sprintf("%s.p%d", owner, m.paras[owner])
+			}
+			m.count += m.markParagraph(c, base)
+			continue
+		}
+		m.walk(c, cell)
 	}
-	walk(n)
-	return count
 }
 
 // enclosing is the nearest ancestor with an id, or the root.
@@ -129,15 +137,16 @@ func splitText(n *html.Node) string {
 
 // markParagraph marks the sentences of p. A table set in it (LaTeXML
 // lays a minipage's table out in spans, as ReAct's prompts) is a hard
-// boundary and no part of any sentence: it is not prose to read through or
-// translate, as a table outside a paragraph is not.
-func markParagraph(p *html.Node, base string) int {
+// boundary and no part of any sentence: its cells' own paragraphs are
+// marked as paragraphs of their own.
+func (m *marker) markParagraph(p *html.Node, base string) int {
 	n := 0
 	var run []*html.Node
 	for c := p.FirstChild; c != nil; c = c.NextSibling {
 		if c.Type == html.ElementNode && holdsTable(c) {
 			n = markRun(p, run, base, n)
 			run = nil
+			m.walk(c, hasClass(c, "ltx_td"))
 			continue
 		}
 		run = append(run, c)

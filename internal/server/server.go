@@ -214,6 +214,11 @@ func New(ctx context.Context, opts Options) (*Server, error) {
 		return nil, err
 	}
 	s.fetchPapersInBackground()
+	// texts marked by an older sentence marking, before their translations go on
+	if err := s.papers.RemarkTexts(ctx); err != nil {
+		pool.Close()
+		return nil, err
+	}
 	if err := s.papers.ResumeTranslations(ctx); err != nil {
 		pool.Close()
 		return nil, err

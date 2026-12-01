@@ -18,8 +18,9 @@ import (
 // as it is stays out of the text the model sees: a formula, a citation, a
 // cross-reference, a footnote mark and a figure's tag ("Figure 1:") are
 // placeholders such as ⟦m1⟧ that must come back, and go back in as the
-// original markup. The references, code, algorithms, display formulas and
-// table cells are not translated.
+// original markup. The references, code, algorithms and display formulas
+// are not translated, nor a table cell but for its own paragraphs (a
+// prompt in ReAct's C.1), each a unit.
 
 // UnitKind is what a translation unit is in the paper.
 type UnitKind string
@@ -80,7 +81,7 @@ func estimateTokens(s string) int {
 }
 
 // skipped are the parts of the text a translation leaves alone.
-var skipped = []string{"ltx_bibliography", "ltx_listing", "ltx_algorithm", "ltx_float_algorithm", "ltx_authors", "ltx_td", "ltx_equation", "ltx_equationgroup"}
+var skipped = []string{"ltx_bibliography", "ltx_listing", "ltx_algorithm", "ltx_float_algorithm", "ltx_authors", "ltx_equation", "ltx_equationgroup"}
 
 var sentenceSuffix = regexp.MustCompile(`\.s\d+$`)
 
@@ -103,7 +104,7 @@ func TranslationUnits(stored string, outline []Section) []TranslationUnit {
 			}
 			return
 		}
-		if n.DataAtom == atom.Td || n.Data == "math" || n.Namespace == "svg" {
+		if n.Data == "math" || n.Namespace == "svg" {
 			return
 		}
 		for _, c := range skipped {
@@ -128,6 +129,10 @@ func TranslationUnits(stored string, outline []Section) []TranslationUnit {
 			var notes func(*html.Node)
 			notes = func(x *html.Node) {
 				for c := x.FirstChild; c != nil; c = c.NextSibling {
+					// a table set in it: its cells' paragraphs, after it
+					if x == n && c.Type == html.ElementNode && holdsTable(c) {
+						continue
+					}
 					if isFootnote(c) {
 						if f, ok := footnote(c, section); ok {
 							out = append(out, f)
@@ -138,6 +143,11 @@ func TranslationUnits(stored string, outline []Section) []TranslationUnit {
 				}
 			}
 			notes(n)
+			for c := n.FirstChild; c != nil; c = c.NextSibling {
+				if c.Type == html.ElementNode && holdsTable(c) {
+					walk(c, section)
+				}
+			}
 			return
 		}
 		for c := n.FirstChild; c != nil; c = c.NextSibling {

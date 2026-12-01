@@ -50,19 +50,23 @@ export function translatedDoc(html: string, units: UnitView[], mode: 'translated
       compareAroundTables(doc, runs, u, id);
       continue;
     }
+    // in a paragraph (a table cell's, in one set in a paragraph) a div
+    // would close the paragraph when the page is read again: a span, laid
+    // out as a block
+    const tag = p.parentElement?.closest('p') ? 'span' : 'div';
     let side: HTMLElement;
     if (u.state === 'done') {
       side = p.cloneNode(true) as HTMLElement;
       translateParagraph(side, u, byId);
       stripIds(side);
-    } else side = placeholder(doc, u.state, id, 'div');
+    } else side = placeholder(doc, u.state, id, tag);
     side.classList.add('cmp-tr');
     side.dataset.chrome = '';
     if (caption) {
       p.after(side);
       continue;
     }
-    const row = doc.createElement('div');
+    const row = doc.createElement(tag);
     row.className = 'cmp-row';
     p.replaceWith(row);
     p.classList.add('cmp-orig');
