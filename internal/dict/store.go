@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"unicode"
 
 	"github.com/jackc/pgx/v5"
@@ -17,21 +18,76 @@ import (
 var ErrBusy = errors.New("the dictionary is being downloaded")
 
 // Store keeps the dictionary.
-type Store struct{ db *pgxpool.Pool }
+type Store struct {
+	db *pgxpool.Pool
+	// mu guards prog, how far the download or import under way has come;
+	// kept in memory, as a restart ends it anyway
+	mu   sync.Mutex
+	prog *Progress
+}
 
 func NewStore(db *pgxpool.Pool) *Store { return &Store{db: db} }
 
 // State is where the dictionary stands, for the admin page.
 type State struct {
-	State   string `json:"state"`
-	Error   string `json:"error,omitempty"`
-	Entries int    `json:"entries"`
+	State    string    `json:"state"`
+	Error    string    `json:"error,omitempty"`
+	Entries  int       `json:"entries"`
+	Progress *Progress `json:"progress,omitempty"`
+}
+
+// Progress is how far a download or import under way has come: Done of
+// Total bytes of File (Total 0: not known), downloaded (phase "download")
+// or read into the database (phase "import").
+type Progress struct {
+	Phase string `json:"phase"`
+	File  string `json:"file"`
+	Done  int64  `json:"done"`
+	Total int64  `json:"total"`
 }
 
 func (s *Store) State(ctx context.Context) (State, error) {
 	var st State
 	err := s.db.QueryRow(ctx, "SELECT state, error, entries FROM dict_state WHERE id = 1").Scan(&st.State, &st.Error, &st.Entries)
+	if err == nil && st.State == "downloading" {
+		s.mu.Lock()
+		if s.prog != nil {
+			p := *s.prog
+			st.Progress = &p
+		}
+		s.mu.Unlock()
+	}
 	return st, err
+}
+
+// Track reads r, counting what is read as the progress of phase on file
+// (total bytes, 0 when not known).
+func (s *Store) Track(phase, file string, total int64, r io.Reader) io.Reader {
+	s.mu.Lock()
+	s.prog = &Progress{Phase: phase, File: file, Total: max(total, 0)}
+	s.mu.Unlock()
+	return &tracked{s: s, r: r}
+}
+
+type tracked struct {
+	s *Store
+	r io.Reader
+}
+
+func (t *tracked) Read(p []byte) (int, error) {
+	n, err := t.r.Read(p)
+	t.s.mu.Lock()
+	if t.s.prog != nil {
+		t.s.prog.Done += int64(n)
+	}
+	t.s.mu.Unlock()
+	return n, err
+}
+
+func (s *Store) clearProgress() {
+	s.mu.Lock()
+	s.prog = nil
+	s.mu.Unlock()
 }
 
 // Ready tells whether the dictionary can be looked up.
@@ -46,11 +102,15 @@ func (s *Store) Begin(ctx context.Context) error {
 	if err == nil && tag.RowsAffected() == 0 {
 		return ErrBusy
 	}
+	if err == nil {
+		s.clearProgress()
+	}
 	return err
 }
 
 // Fail marks the download failed, and why.
 func (s *Store) Fail(ctx context.Context, why string) error {
+	s.clearProgress()
 	_, err := s.db.Exec(ctx, "UPDATE dict_state SET state = 'failed', error = $1, updated_at = now() WHERE id = 1", why)
 	return err
 }
@@ -78,21 +138,9 @@ func (s *Store) Import(ctx context.Context, entries, lemmas io.Reader) error {
 	if err != nil {
 		return fmt.Errorf("lemma list: %w", err)
 	}
-	r := csv.NewReader(entries)
-	r.LazyQuotes = true
-	r.FieldsPerRecord = -1
-	head, err := r.Read()
+	r, col, err := readHeader(entries)
 	if err != nil {
-		return fmt.Errorf("dictionary header: %w", err)
-	}
-	col := map[string]int{}
-	for i, h := range head {
-		col[strings.TrimSpace(h)] = i
-	}
-	for _, need := range []string{"word", "phonetic", "translation", "exchange", "tag"} {
-		if _, ok := col[need]; !ok {
-			return fmt.Errorf("dictionary has no %s column", need)
-		}
+		return err
 	}
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
@@ -117,7 +165,39 @@ func (s *Store) Import(ctx context.Context, entries, lemmas io.Reader) error {
 	if _, err := tx.Exec(ctx, "UPDATE dict_state SET state = 'ready', error = '', entries = $1, updated_at = now() WHERE id = 1", n); err != nil {
 		return err
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	s.clearProgress()
+	return nil
+}
+
+// readHeader reads ECDICT's CSV header: each column the dictionary
+// keeps, to its index. The error tells, in Chinese, what is amiss.
+func readHeader(entries io.Reader) (*csv.Reader, map[string]int, error) {
+	r := csv.NewReader(entries)
+	r.LazyQuotes = true
+	r.FieldsPerRecord = -1
+	head, err := r.Read()
+	if err != nil {
+		return nil, nil, fmt.Errorf("读不出词典的表头：%w", err)
+	}
+	col := map[string]int{}
+	for i, h := range head {
+		col[strings.TrimPrefix(strings.TrimSpace(h), "\uFEFF")] = i
+	}
+	for _, need := range []string{"word", "phonetic", "translation", "exchange", "tag"} {
+		if _, ok := col[need]; !ok {
+			return nil, nil, fmt.Errorf("词典缺少 %s 列，不是 ECDICT 的 ecdict.csv", need)
+		}
+	}
+	return r, col, nil
+}
+
+// CheckEntries tells whether entries reads as ECDICT's CSV, by its header.
+func CheckEntries(entries io.Reader) error {
+	_, _, err := readHeader(entries)
+	return err
 }
 
 // rows streams the CSV's records to COPY.
