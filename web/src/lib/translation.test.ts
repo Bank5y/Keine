@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { estimateText, failureText, progress, statusText, translating, type Translation } from '@/lib/translation';
+import { estimateText, failureText, progress, statusText, translating, updatable, type Translation } from '@/lib/translation';
 
 const t = (over: Partial<Translation>): Translation => ({
-  state: 'running', personal: false, requester: true, total: 10, done: 4, failed: 1, whole: 0, sections: [], failedUnits: [], ...over,
+  state: 'running', personal: false, requester: true, total: 10, done: 4, failed: 1, whole: 0, outdated: 0, sections: [], failedUnits: [], ...over,
 });
 
 describe('translation status', () => {
+  it('is updatable once through with units translated the older way', () => {
+    expect(updatable(t({ state: 'done', outdated: 3 }))).toBe(true);
+    expect(updatable(t({ state: 'done', outdated: 0 }))).toBe(false);
+    expect(updatable(t({ state: 'running', outdated: 3 }))).toBe(false);
+  });
   it('keeps asking while it is queued or running', () => {
     expect(translating(t({ state: 'queued' }))).toBe(true);
     expect(translating(t({ state: 'running' }))).toBe(true);

@@ -10,6 +10,19 @@ import (
 	"golang.org/x/net/html/atom"
 )
 
+// How a paper is translated changes in three ways, each reaching the
+// translations already made in its own way:
+//   - the sentence marking (Marking): the text is marked again at start
+//     and its translations put in step;
+//   - the unit rules (UnitRules: what of the text is sent, and how): the
+//     translations are put in step at start;
+//   - the translation prompt (its version, kept with each done unit): a
+//     unit translated by an older one is only offered to the reader to
+//     update (UpdateTranslation), at their cost.
+// Putting a translation in step keeps each unit sent as before, and
+// translates again, at the site's cost and with no second notice, those
+// that changed or are new.
+
 // Marking is the version of the sentence marking (#237) a text is marked
 // by. A text is frozen once fetched (ADR 0018), but its sentences are
 // marked again when the marking changes, so it reads and translates as one
@@ -57,7 +70,12 @@ func unmark(n *html.Node) {
 	}
 }
 
-// StoredUnit is a unit of a translation as it is kept.
+// UnitRules is the version of the rules that make a text's translation
+// units (TranslationUnits): raise it when they change what is sent.
+const UnitRules = 1
+
+// StoredUnit is a unit of a translation as it is kept; Prompt, the
+// version of the prompt it was translated with.
 type StoredUnit struct {
 	Unit   TranslationUnit
 	State  string
@@ -65,6 +83,7 @@ type StoredUnit struct {
 	Error  string
 	Payer  *int64
 	Round  int
+	Prompt string
 }
 
 // KeepUnits are a translation's units after its text is marked again:
@@ -91,11 +110,63 @@ func sameUnit(a, b TranslationUnit) bool {
 	return errA == nil && errB == nil && string(x) == string(y)
 }
 
-// RemarkTexts marks again the sentences of the texts marked by an older
-// marking, and keeps their translations' units in step: what is sent as
-// before keeps its translation; what changed is translated again, the
-// translation back in the queue (its requester not told again).
-func (s *Service) RemarkTexts(ctx context.Context) error {
+// RefreshTranslations, at start, marks again the texts marked by an older
+// marking, and puts in step the translations of those texts and those
+// whose units follow older unit rules.
+func (s *Service) RefreshTranslations(ctx context.Context) error {
+	if err := s.remarkTexts(ctx); err != nil {
+		return err
+	}
+	rows, err := s.db.Query(ctx, `SELECT r.id, x.html, x.outline FROM paper_translations r JOIN paper_texts x ON x.id = r.text_id
+		WHERE r.units < $1`, UnitRules)
+	if err != nil {
+		return err
+	}
+	type behind struct {
+		id      int64
+		html    string
+		outline []byte
+	}
+	var list []behind
+	for rows.Next() {
+		var b behind
+		if err := rows.Scan(&b.id, &b.html, &b.outline); err != nil {
+			rows.Close()
+			return err
+		}
+		list = append(list, b)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, b := range list {
+		var outline []Section
+		if err := json.Unmarshal(b.outline, &outline); err != nil {
+			return err
+		}
+		tx, err := s.db.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "SELECT 1 FROM paper_translations WHERE id = $1 FOR UPDATE", b.id); err != nil {
+			tx.Rollback(ctx)
+			return err
+		}
+		if err := keepTranslation(ctx, tx, b.id, TranslationUnits(b.html, outline)); err != nil {
+			tx.Rollback(ctx)
+			return err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// remarkTexts marks again the sentences of the texts marked by an older
+// marking, and puts their translations in step.
+func (s *Service) remarkTexts(ctx context.Context) error {
 	rows, err := s.db.Query(ctx, "SELECT id, html, outline FROM paper_texts WHERE state = 'ready' AND marking < $1", Marking)
 	if err != nil {
 		return err
@@ -171,7 +242,7 @@ func (s *Service) remarkText(ctx context.Context, id int64, stored string, rawOu
 
 // keepTranslation puts the translation's units in step with units.
 func keepTranslation(ctx context.Context, tx pgx.Tx, id int64, units []TranslationUnit) error {
-	rows, err := tx.Query(ctx, "SELECT source, state, result, error, payer_id, round FROM paper_translation_units WHERE translation_id = $1", id)
+	rows, err := tx.Query(ctx, "SELECT source, state, result, error, payer_id, round, prompt FROM paper_translation_units WHERE translation_id = $1", id)
 	if err != nil {
 		return err
 	}
@@ -180,7 +251,7 @@ func keepTranslation(ctx context.Context, tx pgx.Tx, id int64, units []Translati
 	for rows.Next() {
 		var u StoredUnit
 		var src []byte
-		if err := rows.Scan(&src, &u.State, &u.Result, &u.Error, &u.Payer, &u.Round); err != nil {
+		if err := rows.Scan(&src, &u.State, &u.Result, &u.Error, &u.Payer, &u.Round, &u.Prompt); err != nil {
 			rows.Close()
 			return err
 		}
@@ -210,11 +281,14 @@ func keepTranslation(ctx context.Context, tx pgx.Tx, id int64, units []Translati
 		if u.Result != nil {
 			result = u.Result
 		}
-		data[i] = []any{id, i, u.Unit.ID, u.Unit.Section, src, u.State, u.Payer, result, u.Error, u.Round}
+		data[i] = []any{id, i, u.Unit.ID, u.Unit.Section, src, u.State, u.Payer, result, u.Error, u.Round, u.Prompt}
 		pending = pending || u.State == "pending"
 	}
 	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"paper_translation_units"},
-		[]string{"translation_id", "position", "unit_id", "section", "source", "state", "payer_id", "result", "error", "round"}, pgx.CopyFromRows(data)); err != nil {
+		[]string{"translation_id", "position", "unit_id", "section", "source", "state", "payer_id", "result", "error", "round", "prompt"}, pgx.CopyFromRows(data)); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, "UPDATE paper_translations SET units = $2 WHERE id = $1", id, UnitRules); err != nil {
 		return err
 	}
 	if !pending {

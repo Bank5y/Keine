@@ -49,13 +49,16 @@ type TranslationStatus struct {
 	Personal bool `json:"personal"`
 	// Requester: the reader started it. RequestedBy names who did, which
 	// a shared translation is signed with.
-	Requester   bool              `json:"requester"`
-	RequestedBy string            `json:"requestedBy,omitempty"`
-	Total       int               `json:"total"`
-	Done        int               `json:"done"`
-	Failed      int               `json:"failed"`
-	Whole       int               `json:"whole"`
-	Sections    []SectionProgress `json:"sections"`
+	Requester   bool   `json:"requester"`
+	RequestedBy string `json:"requestedBy,omitempty"`
+	Total       int    `json:"total"`
+	Done        int    `json:"done"`
+	Failed      int    `json:"failed"`
+	Whole       int    `json:"whole"`
+	// Outdated are the units done with an older version of the
+	// translation prompt, which the reader may have translated again.
+	Outdated int               `json:"outdated"`
+	Sections []SectionProgress `json:"sections"`
 	// FailedUnits are the units that could not be translated, which can
 	// be retried one by one.
 	FailedUnits []FailedUnit `json:"failedUnits"`
@@ -119,8 +122,9 @@ func (s *Service) TranslationUnitsOf(ctx context.Context, userID, paperID int64)
 }
 
 // TranslationStatus tells where the reader's translation of the paper
-// stands, section by section.
-func (s *Service) TranslationStatus(ctx context.Context, userID, paperID int64) (TranslationStatus, error) {
+// stands, section by section; prompt is the translation prompt's version
+// now, which a unit done with another is outdated by.
+func (s *Service) TranslationStatus(ctx context.Context, userID, paperID int64, prompt string) (TranslationStatus, error) {
 	t, sh, id, err := s.readerTranslation(ctx, userID, paperID)
 	if err != nil {
 		return TranslationStatus{}, err
@@ -145,16 +149,16 @@ func (s *Service) TranslationStatus(ctx context.Context, userID, paperID int64) 
 		at[sec.ID] = len(st.Sections)
 		st.Sections = append(st.Sections, SectionProgress{ID: sec.ID, Title: sec.Title})
 	}
-	rows, err := s.db.Query(ctx, `SELECT unit_id, section, state, error, coalesce((result->>'whole')::boolean, false)
+	rows, err := s.db.Query(ctx, `SELECT unit_id, section, state, error, coalesce((result->>'whole')::boolean, false), prompt
 		FROM paper_translation_units WHERE translation_id = $1 ORDER BY position`, id)
 	if err != nil {
 		return st, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var unit, section, state, why string
+		var unit, section, state, why, by string
 		var whole bool
-		if err := rows.Scan(&unit, &section, &state, &why, &whole); err != nil {
+		if err := rows.Scan(&unit, &section, &state, &why, &whole, &by); err != nil {
 			return st, err
 		}
 		st.Total++
@@ -168,6 +172,9 @@ func (s *Service) TranslationStatus(ctx context.Context, userID, paperID int64) 
 		switch state {
 		case "done":
 			st.Done++
+			if by != prompt {
+				st.Outdated++
+			}
 			if whole {
 				st.Whole++
 			}
@@ -204,8 +211,8 @@ func (s *Service) StartTranslation(ctx context.Context, userID, paperID int64) e
 		return err
 	}
 	defer tx.Rollback(ctx)
-	err = tx.QueryRow(ctx, `INSERT INTO paper_translations (text_id, owner_id, requested_by) VALUES ($1, $2, $3)
-		ON CONFLICT DO NOTHING RETURNING id`, t.ID, translationOwner(sh, userID), userID).Scan(&id)
+	err = tx.QueryRow(ctx, `INSERT INTO paper_translations (text_id, owner_id, requested_by, units) VALUES ($1, $2, $3, $4)
+		ON CONFLICT DO NOTHING RETURNING id`, t.ID, translationOwner(sh, userID), userID, UnitRules).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) { // another reader started it meanwhile
 		return ErrTranslationExists
 	}
@@ -321,7 +328,7 @@ func (s *Service) RedoTranslation(ctx context.Context, userID, paperID int64) er
 	}
 	// a running translation's worker finds its units gone and starts over
 	if _, err := tx.Exec(ctx, `UPDATE paper_translations SET state = CASE WHEN state = 'running' THEN 'running' ELSE 'queued' END,
-		paused = '', updated_at = now() WHERE id = $1`, id); err != nil {
+		paused = '', units = $2, updated_at = now() WHERE id = $1`, id, UnitRules); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -397,16 +404,74 @@ func (s *Service) PendingUnits(ctx context.Context, translationID int64) ([]Pend
 	})
 }
 
-// KeepUnit keeps a unit's translation; a unit no longer pending (an
-// admin's redo replaced it) is left alone.
-func (s *Service) KeepUnit(ctx context.Context, translationID int64, u PendingUnit, t TranslatedUnit) error {
+// KeepUnit keeps a unit's translation, made with the prompt's version; a
+// unit no longer pending (an admin's redo replaced it) is left alone.
+func (s *Service) KeepUnit(ctx context.Context, translationID int64, u PendingUnit, t TranslatedUnit, prompt string) error {
 	b, err := json.Marshal(t)
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(ctx, `UPDATE paper_translation_units SET state = 'done', result = $4, error = ''
-		WHERE translation_id = $1 AND position = $2 AND round = $3 AND state = 'pending'`, translationID, u.Position, u.Round, b)
+	_, err = s.db.Exec(ctx, `UPDATE paper_translation_units SET state = 'done', result = $4, error = '', prompt = $5
+		WHERE translation_id = $1 AND position = $2 AND round = $3 AND state = 'pending'`, translationID, u.Position, u.Round, b, prompt)
 	return err
+}
+
+// OutdatedUnits are the units of the reader's translation of the paper
+// done with a prompt other than prompt's version, for the estimate of
+// updating them.
+func (s *Service) OutdatedUnits(ctx context.Context, userID, paperID int64, prompt string) ([]TranslationUnit, error) {
+	_, _, id, err := s.readerTranslation(ctx, userID, paperID)
+	if err != nil {
+		return nil, err
+	}
+	if id == 0 {
+		return nil, ErrNoTranslation
+	}
+	rows, err := s.db.Query(ctx, `SELECT source FROM paper_translation_units WHERE translation_id = $1 AND state = 'done' AND prompt <> $2
+		ORDER BY position`, id, prompt)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (TranslationUnit, error) {
+		var u TranslationUnit
+		var src []byte
+		if err := r.Scan(&src); err != nil {
+			return u, err
+		}
+		return u, json.Unmarshal(src, &u)
+	})
+}
+
+// UpdateTranslation translates again, at the cost of the reader who asks,
+// the units of their translation of the paper done with a prompt other
+// than prompt's version; the translation goes back in the queue, its
+// requester not told again. ErrNoTranslation when there are none.
+func (s *Service) UpdateTranslation(ctx context.Context, userID, paperID int64, prompt string) error {
+	_, _, id, err := s.readerTranslation(ctx, userID, paperID)
+	if err != nil {
+		return err
+	}
+	if id == 0 {
+		return ErrNoTranslation
+	}
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `UPDATE paper_translation_units SET state = 'pending', payer_id = $3
+		WHERE translation_id = $1 AND state = 'done' AND prompt <> $2`, id, prompt, userID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNoTranslation
+	}
+	// the translation shows the old words until the new ones come
+	if _, err := tx.Exec(ctx, "UPDATE paper_translations SET state = 'queued', updated_at = now() WHERE id = $1 AND state = 'done'", id); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // FailUnit marks a unit failed, and why.
@@ -492,9 +557,13 @@ func (s *Service) TranslationText(ctx context.Context, userID, paperID int64) ([
 			return u, err
 		}
 		u.Sentences = []TranslatedSentence{}
-		if result != nil {
-			return u, json.Unmarshal(result, &u.TranslatedUnit)
+		if result == nil {
+			return u, nil
 		}
-		return u, nil
+		// a unit being updated reads as it was until it is done again
+		if u.State == "pending" {
+			u.State = "done"
+		}
+		return u, json.Unmarshal(result, &u.TranslatedUnit)
 	})
 }

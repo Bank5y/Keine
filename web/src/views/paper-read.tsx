@@ -21,7 +21,7 @@ import { cn } from '@/lib/utils';
 import { spanOf, translatedDoc, translatedSentences } from '@/lib/translated-doc';
 import { alignment, findAcross, headingTitles, linkedOf, originalSentences, type Linked, type UnitView } from '@/lib/translation-align';
 import { TextMap } from '@/lib/annotations';
-import { estimateText, translating, type Translation, type TranslationView } from '@/lib/translation';
+import { estimateText, translating, updatable, type Translation, type TranslationView } from '@/lib/translation';
 import { useLookupMode } from '@/lib/session';
 
 interface PaperText { id: number; source: string; version?: number; html: string; outline: OutlineEntry[] }
@@ -225,7 +225,7 @@ export function PaperReadView({ id }: { id: number }) {
       {/* over the page, out of its entrance animation's transform, which would hold them */}
       {text && wide && !narrow ? <TocTab label={activeLabel}>{outlineNav}</TocTab> : null}
       <Drawer open={drawer} onOpenChange={setDrawer} side="right" title="目录">{outlineNav}</Drawer>
-      {text ? createPortal(<Dock view={view} onChoose={choose} t={tr.view} onStart={tr.start} wide={wide} onWide={narrow ? null : () => widen(!wide)} onToc={narrow ? null : () => setDrawer(true)} />, document.body) : null}
+      {text ? createPortal(<Dock view={view} onChoose={choose} t={tr.view} onStart={tr.start} onUpdate={tr.update} wide={wide} onWide={narrow ? null : () => widen(!wide)} onToc={narrow ? null : () => setDrawer(true)} />, document.body) : null}
       {lightbox ? <Lightbox picture={lightbox} onClose={() => setLightbox(null)} /> : null}
       {preview.shown ? <PreviewBox {...preview.shown} onEnter={preview.keep} onLeave={preview.hide} /> : null}
     </div>
@@ -236,10 +236,11 @@ export function PaperReadView({ id }: { id: number }) {
 // it, the translation in the original's place and both, one over the
 // other (picked again, back to the original); before the full translation
 // has started, 翻译全文 with what it is expected to cost; while it runs,
-// its progress. Below, 宽屏 widens the text, and where the outline has no
+// its progress; once through with units translated with an older
+// version of the prompt, 更新译文 with what that costs. Below, 宽屏 widens the text, and where the outline has no
 // column, 目录 opens it.
-function Dock({ view, onChoose, t, onStart, wide, onWide, onToc }: {
-  view: View; onChoose: (v: View) => void; t: TranslationView | null; onStart: () => void;
+function Dock({ view, onChoose, t, onStart, onUpdate, wide, onWide, onToc }: {
+  view: View; onChoose: (v: View) => void; t: TranslationView | null; onStart: () => void; onUpdate: () => void;
   wide: boolean; onWide: (() => void) | null; onToc: (() => void) | null;
 }) {
   const [open, setOpen] = useState(false);
@@ -269,6 +270,12 @@ function Dock({ view, onChoose, t, onStart, wide, onWide, onToc }: {
           </div>
         ) : (
           <>
+            {updatable(t.translation) ? (
+              <div className="dock-start">
+                <Button variant="ghost" size="sm" disabled={!ai} onClick={onUpdate}><RotateCw />更新译文</Button>
+                <span className="dock-note">{t.translation.outdated} 段是旧版译法{ai ? (t.estimate ? ` · ${estimateText(t.estimate)}` : '') : ' · 要在「我的」里开启 AI 释义'}</span>
+              </div>
+            ) : null}
             <TranslationProgress t={t.translation} />
             {item('compare', '双语对照', <Rows2 />)}
             {item('translated', '译文替换原文', <Replace />)}
@@ -334,7 +341,7 @@ function useTranslation(id: number, ready: boolean) {
       await loadText();
     } catch (ex) { toast.error(ex instanceof ApiError ? ex.message : '操作失败'); }
   };
-  return { view, units, start: () => post(''), retry: (unit: string) => post(`/units/${encodeURIComponent(unit)}/retry`) };
+  return { view, units, start: () => post(''), update: () => post('/update'), retry: (unit: string) => post(`/units/${encodeURIComponent(unit)}/retry`) };
 }
 
 // useLinked lights up, in the side-by-side view, a sentence and its

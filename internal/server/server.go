@@ -214,8 +214,8 @@ func New(ctx context.Context, opts Options) (*Server, error) {
 		return nil, err
 	}
 	s.fetchPapersInBackground()
-	// texts marked by an older sentence marking, before their translations go on
-	if err := s.papers.RemarkTexts(ctx); err != nil {
+	// texts and translations made by older rules, before the translations go on
+	if err := s.papers.RefreshTranslations(ctx); err != nil {
 		pool.Close()
 		return nil, err
 	}
@@ -468,6 +468,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/papers/{id}/translation/text", s.signedIn(s.readPaperTranslation))
 	s.mux.HandleFunc("POST /api/papers/{id}/translation/continue", s.signedIn(s.continuePaperTranslation))
 	s.mux.HandleFunc("POST /api/papers/{id}/translation/units/{unit}/retry", s.signedIn(s.retryPaperTranslationUnit))
+	s.mux.HandleFunc("POST /api/papers/{id}/translation/update", s.signedIn(s.updatePaperTranslation))
 	s.mux.HandleFunc("POST /api/papers/{id}/translation/redo", s.adminOnly(s.redoPaperTranslation))
 	s.mux.HandleFunc("POST /api/papers/{id}/lookup", s.signedIn(s.lookUp))
 	s.mux.HandleFunc("POST /api/papers/{id}/lookup/translation", s.signedIn(s.translateSelection))

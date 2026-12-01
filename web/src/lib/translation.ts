@@ -24,6 +24,9 @@ export interface Translation {
   failed: number;
   // units kept as one whole: their sentences could not be aligned
   whole: number;
+  // units translated with an older version of the prompt, which the
+  // reader may have translated again
+  outdated: number;
   sections: SectionProgress[];
   failedUnits: FailedUnit[];
 }
@@ -33,6 +36,10 @@ export interface Translation {
 export interface Estimate { credits: number; own: boolean }
 
 export interface TranslationView { translation: Translation; estimate: Estimate | null }
+
+// updatable tells whether the translation is through with units
+// translated the older way, which 更新译文 translates again.
+export const updatable = (t: Translation) => t.state === 'done' && t.outdated > 0;
 
 // translating tells whether the translation is under way, so the card
 // keeps asking.

@@ -93,22 +93,28 @@ type estimateView struct {
 }
 
 // showPaperTranslation is the reader's translation of a paper: its status
-// and progress, and before it starts, what it is expected to cost
-// (estimate null when no model can translate it).
+// and progress, and what it is expected to cost before it starts, or to
+// update its outdated units once done (estimate null when no model can
+// translate it).
 func (s *Server) showPaperTranslation(w http.ResponseWriter, r *http.Request) {
 	id, ok := paperIDParam(w, r)
 	if !ok {
 		return
 	}
 	ctx, viewer := r.Context(), currentUser(r)
-	st, err := s.papers.TranslationStatus(ctx, viewer.ID, id)
+	st, err := s.papers.TranslationStatus(ctx, viewer.ID, id, assistant.TranslationPrompt.Version)
 	if !writeTranslationError(w, r, err) {
 		return
 	}
 	var est *estimateView
-	if st.State == paper.TranslationNone {
+	if st.State == paper.TranslationNone || st.State == paper.TranslationDone && st.Outdated > 0 {
 		if turn, err := s.translationTurn(ctx, &viewer.ID); err == nil {
-			units, err := s.papers.TranslationUnitsOf(ctx, viewer.ID, id)
+			var units []paper.TranslationUnit
+			if st.State == paper.TranslationNone {
+				units, err = s.papers.TranslationUnitsOf(ctx, viewer.ID, id)
+			} else {
+				units, err = s.papers.OutdatedUnits(ctx, viewer.ID, id, assistant.TranslationPrompt.Version)
+			}
 			if !writeTranslationError(w, r, err) {
 				return
 			}
@@ -131,7 +137,7 @@ func (s *Server) readPaperTranslation(w http.ResponseWriter, r *http.Request) {
 	if !writeTranslationError(w, r, err) {
 		return
 	}
-	st, err := s.papers.TranslationStatus(ctx, viewer.ID, id)
+	st, err := s.papers.TranslationStatus(ctx, viewer.ID, id, assistant.TranslationPrompt.Version)
 	if !writeTranslationError(w, r, err) {
 		return
 	}
@@ -169,7 +175,7 @@ func (s *Server) startPaperTranslation(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) writeTranslationStatus(w http.ResponseWriter, r *http.Request, id int64, status int) {
-	st, err := s.papers.TranslationStatus(r.Context(), currentUser(r).ID, id)
+	st, err := s.papers.TranslationStatus(r.Context(), currentUser(r).ID, id, assistant.TranslationPrompt.Version)
 	if !writeTranslationError(w, r, err) {
 		return
 	}
@@ -228,6 +234,36 @@ func (s *Server) retryPaperTranslationUnit(w http.ResponseWriter, r *http.Reques
 	}
 	s.translateSoon()
 	s.writeTranslationStatus(w, r, id, http.StatusOK)
+}
+
+// updatePaperTranslation translates again, at the cost of the reader who
+// asks, the units of their translation done with an older version of the
+// translation prompt.
+func (s *Server) updatePaperTranslation(w http.ResponseWriter, r *http.Request) {
+	id, ok := paperIDParam(w, r)
+	if !ok {
+		return
+	}
+	ctx, viewer := r.Context(), currentUser(r)
+	if !writeLookupError(w, r, s.onAIPath(ctx, viewer.ID)) {
+		return
+	}
+	turn, err := s.translationTurn(ctx, &viewer.ID)
+	if !writeTranslationModelError(w, r, err) {
+		return
+	}
+	units, err := s.papers.OutdatedUnits(ctx, viewer.ID, id, assistant.TranslationPrompt.Version)
+	if !writeTranslationError(w, r, err) {
+		return
+	}
+	if !turn.Own && !writeRunCreditsError(w, r, s.credits.Afford(ctx, viewer.ID, translationEstimate(units, turn)), "更新译文") {
+		return
+	}
+	if !writeTranslationError(w, r, s.papers.UpdateTranslation(ctx, viewer.ID, id, assistant.TranslationPrompt.Version)) {
+		return
+	}
+	s.translateSoon()
+	s.writeTranslationStatus(w, r, id, http.StatusAccepted)
 }
 
 // redoPaperTranslation translates the admin's translation of a paper (the
@@ -476,7 +512,7 @@ func (s *Server) askTranslation(ctx context.Context, j paper.TranslationJob, tur
 // keepUnit and failUnits keep what came of units; when that cannot be
 // kept, the translation is paused, to be continued, and they tell false.
 func (s *Server) keepUnit(ctx context.Context, j paper.TranslationJob, u paper.PendingUnit, t paper.TranslatedUnit) bool {
-	if err := s.papers.KeepUnit(ctx, j.ID, u, t); err != nil {
+	if err := s.papers.KeepUnit(ctx, j.ID, u, t, assistant.TranslationPrompt.Version); err != nil {
 		slog.Error("translation unit not kept", "translation", j.ID, "unit", u.ID, "err", err)
 		s.pauseBroken(ctx, j)
 		return false

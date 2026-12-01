@@ -490,3 +490,96 @@ func TestATextMarkedByAnOlderMarkingIsMarkedAgainAtStart(t *testing.T) {
 		t.Errorf("marking %d, %v", marking, err)
 	}
 }
+
+// asIfBefore runs queries on the paper's translation's rows ($1 the
+// paper), as if they had been made before a change.
+func asIfBefore(t *testing.T, a *app, id int, queries ...string) {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, a.dbURL)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer conn.Close(ctx)
+	for _, q := range queries {
+		if _, err := conn.Exec(ctx, q, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+const ofPaper = "translation_id IN (SELECT r.id FROM paper_translations r JOIN paper_texts x ON x.id = r.text_id WHERE x.paper_id = $1)"
+
+// TestATranslationByAnOlderPromptIsOfferedToUpdate: units translated with
+// an older version of the translation prompt are only counted as outdated,
+// with what updating them would cost; updated, at the reader's cost, they
+// are translated again and the requester is not told again.
+func TestATranslationByAnOlderPromptIsOfferedToUpdate(t *testing.T) {
+	t.Parallel()
+	m := newTranslator()
+	a := translationApp(t, m)
+	alice := a.user("alice")
+	id := readyPaper(t, alice, "2401.00002")
+	alice.mustOK(alice.do("POST", fmt.Sprintf("/api/papers/%d/translation", id), nil))
+	done := waitTranslation(t, alice, id, "done")
+	if done["outdated"] != 0.0 {
+		t.Fatalf("outdated at once: %v", done)
+	}
+	told := len(notificationList(t, alice))
+	batches := len(m.sent())
+
+	asIfBefore(t, a, id, "UPDATE paper_translation_units SET prompt = 'paper-translation-0' WHERE position < 2 AND "+ofPaper)
+	shown := translation(t, alice, id)
+	st := shown["translation"].(map[string]any)
+	if st["state"] != "done" || st["outdated"] != 2.0 || shown["estimate"] == nil {
+		t.Fatalf("with two outdated: %v", shown)
+	}
+	if len(m.sent()) != batches {
+		t.Error("translated again unasked")
+	}
+
+	expectStatus(t, alice.do("POST", fmt.Sprintf("/api/papers/%d/translation/update", id), nil), http.StatusAccepted)
+	again := waitTranslation(t, alice, id, "done")
+	if again["outdated"] != 0.0 || again["done"] != done["done"] {
+		t.Errorf("updated: %v", again)
+	}
+	var sent int
+	for _, b := range m.sent()[batches:] {
+		sent += len(b)
+	}
+	if sent == 0 {
+		t.Error("nothing translated again")
+	}
+	if n := len(notificationList(t, alice)); n != told {
+		t.Errorf("told again: %d, were %d", n, told)
+	}
+	expectError(t, alice.do("POST", fmt.Sprintf("/api/papers/%d/translation/update", id), nil), http.StatusNotFound, "no_translation")
+}
+
+// TestATranslationByOlderUnitRulesIsPutInStepAtStart: a translation whose
+// units follow older unit rules is put in step when the server starts:
+// what is sent as before is kept, what changed translated again.
+func TestATranslationByOlderUnitRulesIsPutInStepAtStart(t *testing.T) {
+	t.Parallel()
+	m := newTranslator()
+	a := translationApp(t, m)
+	alice := a.user("alice")
+	id := readyPaper(t, alice, "2401.00002")
+	alice.mustOK(alice.do("POST", fmt.Sprintf("/api/papers/%d/translation", id), nil))
+	done := waitTranslation(t, alice, id, "done")
+	asIfBefore(t, a, id,
+		"UPDATE paper_translations SET units = 0 WHERE id IN (SELECT r.id FROM paper_translations r JOIN paper_texts x ON x.id = r.text_id WHERE x.paper_id = $1)",
+		`UPDATE paper_translation_units SET source = jsonb_set(source, '{sentences,0,text}', '"sent otherwise"') WHERE position = 1 AND `+ofPaper)
+	a.server.Close()
+
+	second := newTranslator()
+	b := a.restart(withModel(second), withMasterKey(masterKey), withBackoff(time.Millisecond), withArxiv(fakeArxiv{extra: sharedPaper}))
+	alice = b.as("alice", "alice-password")
+	again := waitTranslation(t, alice, id, "done")
+	if again["done"] != done["done"] {
+		t.Errorf("after: %v", again)
+	}
+	if sent := second.sent(); len(sent) != 1 {
+		t.Errorf("translated again: %v, want the one unit", sent)
+	}
+}
