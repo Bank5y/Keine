@@ -140,7 +140,8 @@ func (r TextReading) OutlineLines() []string {
 
 // Passage is a selection of the paper with what surrounds it: the section
 // it is in, marked where it is, and the references it cites. marked tells
-// whether the place was found.
+// whether the place was found. A quote no section holds (a reference's
+// text) is given no section: the context says so and the tools read on.
 func (r TextReading) Passage(d Detail, q anchor.Quote) (p assistant.PaperPassage, marked bool) {
 	p = assistant.PaperPassage{
 		Title: d.Title, Authors: strings.Join(d.Authors, ", "), Abstract: d.Abstract,
@@ -164,10 +165,6 @@ func (r TextReading) Passage(d Detail, q anchor.Quote) (p assistant.PaperPassage
 				break
 			}
 		}
-	}
-	if p.SectionID == "" && len(r.Sections) > 0 {
-		// not found in any one section: the first holds the reader's place
-		p.SectionID, p.Path, p.Section = r.Sections[0].ID, []string{r.Sections[0].Title}, r.Sections[0].Text
 	}
 	quote := oneLine(q.Exact)
 	seen := map[int]bool{}

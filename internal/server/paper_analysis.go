@@ -71,7 +71,7 @@ func (s *Server) analyzePaper(w http.ResponseWriter, r *http.Request) {
 	}
 	passage, marked := reading.Passage(d, q)
 	if !marked {
-		slog.Warn("selection not marked in the paper's section", "paper", id)
+		slog.Info("selection not marked in a section of the paper", "paper", id, "section", passage.SectionID)
 	}
 	prompt := assistant.PaperAnalysisPromptOf(turn)
 	msgs := prompt.PaperMessages(passage)

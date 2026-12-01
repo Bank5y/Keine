@@ -52,3 +52,28 @@ func TestThePaperAnalysisContextSnapshot(t *testing.T) {
 		t.Errorf("the context changed; if on purpose, rewrite it with -update.\ngot:\n%s", got)
 	}
 }
+
+// TestASelectionPlacedInNoSectionIsAnalysedWithoutOne: a quote the
+// sections do not hold (a reference's text) is given no section, and the
+// context says so, instead of the first section posing as its place (#264).
+func TestASelectionPlacedInNoSectionIsAnalysedWithoutOne(t *testing.T) {
+	d := clean(t, "react-v3")
+	r := NewReading(d.HTML, d.Outline)
+	ref := r.refs[0].text
+	p, marked := r.Passage(Detail{Summary: Summary{Title: "ReAct"}}, anchor.Quote{Exact: ref[:40]})
+	if marked || p.SectionID != "" || p.Section != "" || len(p.Path) != 0 {
+		t.Fatalf("placed in %q (%v, marked %v)", p.SectionID, p.Path, marked)
+	}
+	got := assistant.PaperAnalysisPrompt.PaperMessages(p)[1].Content
+	if strings.Contains(got, r.Sections[0].Text[:60]) {
+		t.Errorf("the first section is in the context: %.400s", got)
+	}
+	for _, want := range []string{"没能在正文的节里定位到这段选文", "read_section", "search_paper"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the context does not say %q: %.600s", want, got)
+		}
+	}
+	if r.SectionOf(anchor.Quote{Exact: ref[:40]}) != "" {
+		t.Error("SectionOf placed it")
+	}
+}

@@ -72,7 +72,7 @@ type PaperPassage struct {
 	// Path is where the selection sits: its section, then subsection.
 	Path []string
 	// SectionID identifies the section of the selection, which the tools
-	// take.
+	// take; "" when no section holds it, and Path and Section are empty.
 	SectionID string
 	Quote     string
 	// Section is the section's text with the selected place wrapped in
@@ -116,9 +116,17 @@ func (in PaperPassage) section(s Source) string {
 			b.WriteString("\n" + l)
 		}
 	case SourceSelection:
-		fmt.Fprintf(&b, "%s\n位置：%s（[%s]）\n「%s」", headSelection, strings.Join(in.Path, " › "), in.SectionID, in.Quote)
+		if in.SectionID == "" {
+			fmt.Fprintf(&b, "%s\n位置：没能在正文的节里定位到这段选文\n「%s」", headSelection, in.Quote)
+		} else {
+			fmt.Fprintf(&b, "%s\n位置：%s（[%s]）\n「%s」", headSelection, strings.Join(in.Path, " › "), in.SectionID, in.Quote)
+		}
 	case SourcePaperSection:
-		fmt.Fprintf(&b, "%s（选中处用 %s 标出）\n%s", headPaperSection, SelectedOpen, strings.TrimSpace(in.Section))
+		if in.SectionID == "" {
+			fmt.Fprintf(&b, "%s\n没能在正文的节里定位到这段选文，所以这里没有给出所在节的全文。需要上下文时，用 search_paper 查选文里的词，或用 read_section 读相关的节。", headPaperSection)
+		} else {
+			fmt.Fprintf(&b, "%s（选中处用 %s 标出）\n%s", headPaperSection, SelectedOpen, strings.TrimSpace(in.Section))
+		}
 		if len(in.Cited) > 0 {
 			b.WriteString("\n\n选中处引用的参考文献：")
 			for _, c := range in.Cited {
