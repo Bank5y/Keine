@@ -76,7 +76,7 @@ func (s *Server) addPaper(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) listPapers(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	list, err := s.papers.List(r.Context(), currentUser(r).ID, paper.Filter{Q: q.Get("q"), Category: q.Get("category"), Sort: q.Get("sort")})
+	list, total, err := s.papers.List(r.Context(), currentUser(r).ID, paper.Filter{Q: q.Get("q"), Category: q.Get("category"), Sort: q.Get("sort")}, windowParam(r))
 	if !writePaperError(w, r, err) {
 		return
 	}
@@ -84,15 +84,23 @@ func (s *Server) listPapers(w http.ResponseWriter, r *http.Request) {
 	if !writePaperError(w, r, err) {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"papers": list, "categories": categories})
+	writeJSON(w, http.StatusOK, map[string]any{"papers": list, "total": total, "categories": categories})
 }
 
 func (s *Server) myPapers(w http.ResponseWriter, r *http.Request) {
-	list, err := s.papers.Mine(r.Context(), currentUser(r).ID)
+	list, total, err := s.papers.Mine(r.Context(), currentUser(r).ID, windowParam(r))
 	if !writePaperError(w, r, err) {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"papers": list})
+	writeJSON(w, http.StatusOK, map[string]any{"papers": list, "total": total})
+}
+
+// windowParam reads a page of a paper list from ?limit=&offset=; without
+// a limit, the whole list.
+func windowParam(r *http.Request) paper.Window {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	return paper.Window{Limit: limit, Offset: offset}
 }
 
 func (s *Server) getPaper(w http.ResponseWriter, r *http.Request) {

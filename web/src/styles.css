@@ -2382,6 +2382,19 @@ a.rn:hover .t { color: var(--ink-accent); }
 .paper-tabs [role=tab].active { color: var(--ink-accent); font-weight: 600; }
 .paper-tabs .tab-ink { position: absolute; left: 0; bottom: -1px; height: 2px; background: var(--brand); transition: transform .2s, width .2s; }
 .paper-list { border-top: 1.5px solid var(--rule); }
+.list-more { min-height: 1px; padding: 20px 0; text-align: center; color: var(--text-3); font-size: 13px; }
+/* back to the top of a long list, at the bottom right (above the tab bar on a phone) */
+.to-top {
+  position: fixed; right: 24px; bottom: calc(24px + var(--bar-h, 0px)); z-index: 15; width: 44px; height: 44px;
+  display: inline-flex; align-items: center; justify-content: center; border-radius: 999px; cursor: pointer; color: var(--text-2);
+  border: 1px solid var(--glass-line); background: var(--glass); box-shadow: var(--shadow-float);
+  backdrop-filter: blur(16px) saturate(1.4); -webkit-backdrop-filter: blur(16px) saturate(1.4);
+  opacity: 0; transform: translateY(12px); pointer-events: none; transition: opacity .2s, transform .2s, color .15s;
+}
+.to-top.shown { opacity: 1; transform: none; pointer-events: auto; }
+.to-top:hover { color: var(--text); }
+.to-top svg { width: 18px; height: 18px; }
+@media (max-width: 760px) { .to-top { right: 16px; bottom: calc(16px + var(--bar-h, 0px)); } }
 .paper-row { display: flex; flex-direction: column; gap: 6px; padding: 18px 0 16px; border-bottom: 1px solid var(--line); -webkit-tap-highlight-color: transparent; }
 .paper-row:hover .pr-title { color: var(--ink-accent); }
 .pr-title { margin: 0; font-family: var(--serif); font-size: 18px; font-weight: 600; line-height: 1.4; color: var(--text); transition: color .15s; }
