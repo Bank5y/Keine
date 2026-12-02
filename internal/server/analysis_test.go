@@ -36,7 +36,9 @@ type step struct {
 // the next step of the script and is kept for inspection. Connection tests
 // (the admin saving a model) always pass and are not kept; nor do the
 // concept index's summaries (#225) take a step: they answer summary (by
-// default "摘要。" and the request's title line) and are kept apart.
+// default "摘要。" and the request's title line) and are kept apart; nor
+// do papers' titles (#288): they answer title (by default 译： and the
+// title) and are kept apart.
 type scriptedModel struct {
 	mu        sync.Mutex
 	steps     []step
@@ -44,6 +46,8 @@ type scriptedModel struct {
 	cancelled chan struct{}
 	summary   func(req assistant.Request) (string, error)
 	summaries []assistant.Request
+	title     func(title string) (string, error)
+	titles    []string
 }
 
 func newScriptedModel(steps ...step) *scriptedModel {
@@ -56,6 +60,9 @@ func (m *scriptedModel) Stream(ctx context.Context, req assistant.Request, emit 
 	}
 	if len(req.Messages) > 0 && req.Messages[0].Content == assistant.SummaryPrompt.System {
 		return m.summarize(req, emit)
+	}
+	if len(req.Messages) > 0 && req.Messages[0].Content == assistant.TitlePrompt.System {
+		return m.translateTitle(req, emit)
 	}
 	m.mu.Lock()
 	m.requests = append(m.requests, req)
@@ -113,6 +120,33 @@ func (m *scriptedModel) summarize(req assistant.Request, emit func(assistant.Eve
 		return assistant.Result{}, err
 	}
 	return assistant.Result{Finish: assistant.FinishStop}, nil
+}
+
+func (m *scriptedModel) translateTitle(req assistant.Request, emit func(assistant.Event) error) (assistant.Result, error) {
+	in := req.Messages[len(req.Messages)-1].Content
+	title := strings.TrimPrefix(in[:strings.Index(in, "\n\n## 摘要")], "## 标题\n")
+	m.mu.Lock()
+	m.titles = append(m.titles, title)
+	write := m.title
+	m.mu.Unlock()
+	text, err := "译："+title, error(nil)
+	if write != nil {
+		text, err = write(title)
+	}
+	if err != nil {
+		return assistant.Result{}, err
+	}
+	if err := emit(assistant.Event{Kind: assistant.EventText, Text: text}); err != nil {
+		return assistant.Result{}, err
+	}
+	return assistant.Result{Finish: assistant.FinishStop}, nil
+}
+
+// titleCalls are the titles the model was sent to translate.
+func (m *scriptedModel) titleCalls() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.titles...)
 }
 
 // summaryCalls are the summary requests the model was sent.

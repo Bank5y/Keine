@@ -48,7 +48,7 @@ export function PapersView() {
         <>
           <div className="searchbar">
             <Search />
-            <input placeholder="搜索标题、作者或摘要…" aria-label="搜索论文" value={text} onChange={(e) => setParam('q', e.target.value)} />
+            <input placeholder="搜索标题、译名、作者或摘要…" aria-label="搜索论文" value={text} onChange={(e) => setParam('q', e.target.value)} />
           </div>
           <div className="facets">
             {categories.length > 1 ? <Facet label="分类" value={category} onPick={(v) => setParam('category', v)} items={categoryItems} /> : null}
@@ -85,6 +85,7 @@ function PaperRow({ p, mark }: { p: PaperSummary; mark: string }) {
   return (
     <Link href={`/papers/${p.id}`} className="paper-row">
       <h3 className="pr-title"><Hit text={p.title} q={mark} /></h3>
+      {p.translatedTitle ? <div className="pr-translated"><Hit text={p.translatedTitle} q={mark} /></div> : null}
       <div className="pr-authors"><Hit text={authorLine(p.authors)} q={mark} /></div>
       <div className="pr-facts">
         <span className="pr-id">arXiv:{p.arxivId}</span>

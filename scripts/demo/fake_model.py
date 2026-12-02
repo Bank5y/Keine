@@ -170,6 +170,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if "请把它译成简体中文" in (req["messages"][0].get("content") or ""):
             self.plain(req, "（演示译文）我们表明，大 N 极限下这些共形场论包含超引力的一个扇区。")
             return
+        # a paper's translated title (#288); its prompt is also a 论文翻译's
+        if "原标题的下方" in (req["messages"][0].get("content") or ""):
+            self.title(req)
+            return
         if "论文翻译" in (req["messages"][0].get("content") or ""):
             self.translate(req)
             return
@@ -255,6 +259,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                    "forms": [{"name": "过去式", "words": ["demonstrated"]}], "relations": [{"type": "synonym", "words": ["show", "prove"]}, {"type": "hypernym", "words": ["inform"]}],
                    "contextual": f"演示：「{sel}」在本句中指作者用实验表明某个结论成立。"}
         self.plain(req, json.dumps(out, ensure_ascii=False))
+
+    def title(self, req):
+        """A paper's title in Chinese: the sample papers' by hand, any other as 〔译名〕 and its title."""
+        title = req["messages"][-1]["content"].split("## 标题\n", 1)[-1].split("\n\n## 摘要", 1)[0]
+        known = {"ReAct": "ReAct：在语言模型中协同推理与行动", "The Large N Limit": "超共形场论与超引力的大 N 极限"}
+        self.plain(req, next((v for k, v in known.items() if title.startswith(k)), "〔译名〕" + title))
 
     def translate(self, req):
         """A batch of a paper's full translation: each sentence as 〔译〕 and its text, placeholders kept,

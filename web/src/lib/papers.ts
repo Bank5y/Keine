@@ -8,6 +8,8 @@ export interface PaperSummary {
   id: number;
   arxivId: string;
   title: string;
+  // the title in Simplified Chinese ('' until made, #288)
+  translatedTitle: string;
   authors: string[];
   category: Category;
   licence: string;
