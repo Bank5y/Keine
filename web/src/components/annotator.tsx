@@ -6,9 +6,11 @@ import { AnalysisPopover, type Anchor } from '@/components/analysis-popover';
 import { api, ApiError } from '@/lib/api';
 import { ANNOTATION_HASH, COLOR_LABEL, HIGHLIGHT_COLORS, TextMap, lookName, type Annotation, type Look, type Quote } from '@/lib/annotations';
 import { ExplorationCard } from '@/components/exploration-card';
+import { ExplorationList, ExplorationsDock } from '@/components/exploration-list';
 import { ENTRY, ExplorationSheet, useSheet } from '@/components/exploration-sheet';
-import { listExplorations, overlapping, OVERLAP_TEXT, placePath, type Exploration, type Place } from '@/lib/explorations';
+import { listedExplorations, listExplorations, overlapping, OVERLAP_TEXT, placePath, type Exploration, type Place } from '@/lib/explorations';
 import { Floating, spotOf, useFinishedSelection, type Spot } from '@/components/selection-bar';
+import { scrollThen } from '@/lib/scroll-settle';
 import { useMedia } from '@/lib/use-media';
 import { claimTap } from '@/lib/use-lesson-bar';
 import { unavailableText } from '@/lib/ai';
@@ -99,8 +101,8 @@ type Editing =
 // paper (#258), offers 翻译 beside 分析 for a selection of the original
 // text and is the card it opens; the card's 分析 analyses the selection.
 export interface LookupArgs { quote: Quote; range: Range; analyze: () => void; close: () => void }
-export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, barSlot, onPending, translation = false, original = true, mapSelection, placeQuote, lookup }: {
-  courseId?: number; lessonId?: number; paperId?: number; root: HTMLElement | null; rail: HTMLElement | null; barSlot?: HTMLElement | null; onPending?: (n: number) => void;
+export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, barSlot, dockSlot, onPending, translation = false, original = true, mapSelection, placeQuote, lookup }: {
+  courseId?: number; lessonId?: number; paperId?: number; root: HTMLElement | null; rail: HTMLElement | null; barSlot?: HTMLElement | null; dockSlot?: HTMLElement | null; onPending?: (n: number) => void;
   translation?: boolean; original?: boolean; mapSelection?: (range: Range) => Mapped | null; placeQuote?: (q: Placeable) => Range[] | null; lookup?: (sel: LookupArgs) => ReactNode;
 }) {
   const place: Place = paperId ? { paperId } : { courseId, lessonId };
@@ -116,8 +118,10 @@ export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, bar
     if (map) for (const a of anns) { const r = where(a); if (r) out.set(a.id, r); }
     return out;
   }, [map, anns, placeQuote]); // eslint-disable-line react-hooks/exhaustive-deps
-  // the reader's explorations on the lesson
-  const [exps, setExps] = useState<Exploration[]>([]);
+  // the reader's explorations on the text: all of them (allExps), and those
+  // on the text that shows (exps), the only ones placed in it
+  const [allExps, setExps] = useState<Exploration[]>([]);
+  const exps = useMemo(() => allExps.filter(ownText), [allExps, translation, original]); // eslint-disable-line react-hooks/exhaustive-deps
   const placedExps = useMemo(() => {
     const out = new Map<number, Range[]>();
     if (map) for (const e of exps) { const r = where(e); if (r) out.set(e.id, r); }
@@ -182,7 +186,7 @@ export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, bar
 
   useEffect(() => {
     let alive = true;
-    listExplorations(place).then((list) => { if (alive) setExps(list.filter(ownText)); }).catch(() => {});
+    listExplorations(place).then((list) => { if (alive) setExps(list); }).catch(() => {});
     return () => { alive = false; };
   }, [annotationsPath]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -386,11 +390,33 @@ export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, bar
     setActiveExp(e.id);
     setOpenExp(null);
   };
-  // an exploration picked in the list: its passage into view, its card up
+  // the text's list of explorations (#286), and its title
+  const listHeading = paperId ? '本篇探索' : '本讲探索';
+  const listed = listedExplorations(allExps, ownText, map ? (id) => placedExps.has(id) : null);
+  // an exploration picked in the list: the page scrolls smoothly to its
+  // passage, as the on-page toc does, and once it is at rest the card comes
+  // up, in the rail or (narrower) at the foot of the screen
+  const scrolling = useRef<(() => void) | null>(null);
+  useEffect(() => () => scrolling.current?.(), []);
   const pickExp = (id: number) => {
-    const line = firstLine(placedExps.get(id) ?? []);
-    if (line) window.scrollTo({ top: line.top + scrollY - innerHeight / 3, behavior: 'instant' });
-    sheetDispatch({ type: 'pickExploration', id, y: scrollY });
+    const ranges = placedExps.get(id) ?? [];
+    // a third of the way down the screen, as far as the page goes
+    const aim = () => {
+      const line = firstLine(ranges);
+      return line ? Math.max(0, Math.min(line.top + scrollY - innerHeight / 3, document.documentElement.scrollHeight - innerHeight)) : null;
+    };
+    const cardUp = () => {
+      scrolling.current = null;
+      // the page may have moved under the scroll (an image loading above)
+      const top = aim();
+      if (top !== null && Math.abs(top - scrollY) > 2) window.scrollTo({ top, behavior: 'instant' });
+      if (!wide) { sheetDispatch({ type: 'pickExploration', id, y: scrollY }); return; }
+      setOpen(null); setEditing(null); setActive(null); setActiveExp(id); setOpenExp(id);
+    };
+    scrolling.current?.();
+    const top = aim();
+    if (top === null || Math.abs(top - scrollY) < 2) cardUp();
+    else scrolling.current = scrollThen(top, cardUp);
   };
 
   // startNote opens the note editor on an annotation, at its text
@@ -487,13 +513,15 @@ export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, bar
         ]} />
       ) : null}
       {root ? <PinnedPassages root={root} placed={placedExps} active={wide ? activeExp : (sheetUp ? sheetExp : null)} /> : null}
-      {!wide && barSlot && exps.length ? createPortal(
-        <button type="button" className="lesson-bar-exps" aria-label={`本讲探索 ${exps.length} 个`} onClick={() => sheetDispatch({ type: 'openList' })}><Telescope aria-hidden />{exps.length}</button>,
+      {!wide && barSlot ? createPortal(
+        <button type="button" className="lesson-bar-exps" aria-label={listed.length ? `${listHeading} ${listed.length} 个` : listHeading}
+          onClick={() => sheetDispatch({ type: 'openList' })}><Telescope aria-hidden />{listed.length || null}</button>,
         barSlot,
       ) : null}
+      {dockSlot ? <ExplorationsDock slot={dockSlot} heading={listHeading} rows={listed} onPick={pickExp} /> : null}
       {wide ? null : (
         <ExplorationSheet sheet={sheet} exploration={exps.find((e) => e.id === sheetExp) ?? null} send={sheetDispatch}
-          half={sheet.body?.kind === 'list' ? <ExplorationList exps={exps} onPick={pickExp} />
+          half={sheet.body?.kind === 'list' ? <ExplorationList heading={listHeading} rows={listed} onPick={pickExp} />
             : sheet.body?.kind === 'analysis' && analysis ? (
               <AnalysisPopover place={place} quote={analysis.quote} at={null} docked={{ close: closeAnalysis }}
                 onClose={() => { leavingAnalysis.current = true; setAnalysis(null); sheetDispatch({ type: 'close' }); }} onPinned={pinned} />
@@ -507,29 +535,6 @@ export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, bar
         <AnalysisPopover place={place} quote={analysis.quote} at={analysis.at} onClose={() => setAnalysis(null)} onPinned={pinned} />
       ) : null}
     </>
-  );
-}
-
-// ExplorationList is the lesson's explorations, in the order of the text,
-// as a narrow screen's half sheet lists them: each its title, concept and
-// how many nodes; a tap picks one.
-function ExplorationList({ exps, onPick }: { exps: Exploration[]; onPick: (id: number) => void }) {
-  const ordered = [...exps].sort((a, b) => (a.range?.start ?? Infinity) - (b.range?.start ?? Infinity));
-  return (
-    <div className="exp-list">
-      <h2 className="exp-list-head"><Telescope aria-hidden />本讲探索<span>{exps.length} 个</span></h2>
-      <ul>
-        {ordered.map((e) => (
-          <li key={e.id}>
-            <button type="button" onClick={() => onPick(e.id)}>
-              <b>{e.title}</b>
-              <span>{e.concept}</span>
-              {e.nodes > 0 ? <small>节点 {e.nodes}</small> : null}
-            </button>
-          </li>
-        ))}
-      </ul>
-    </div>
   );
 }
 

@@ -3,6 +3,7 @@ import { ChevronUp, Sparkles, Telescope, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Confirm } from '@/components/confirm';
 import { ExplorationDocument, ExplorationZoom } from '@/components/exploration-zoom';
+import { MathText } from '@/components/math-text';
 import { ApiError } from '@/lib/api';
 import { useContainScroll } from '@/lib/contain-scroll';
 import { dropExploration, getExploration, type Exploration, type ExplorationDetail } from '@/lib/explorations';
@@ -50,8 +51,8 @@ export function ExplorationCard({ e, active, open, anchor, onPick, onFold, onDel
       <div className={cn('exp-card', active && 'active')} data-exploration={e.id} role="button" tabIndex={0}
         aria-pressed={active} aria-expanded={open} aria-label={`探索：${e.title}`}
         onClick={onPick} onKeyDown={(ev) => { if (ev.key === 'Enter' && ev.target === ev.currentTarget) onPick(); }}>
-        <div className="exp-card-title"><Sparkles aria-hidden /><span>{e.title}</span>{e.nodes > 0 ? <span className="exp-card-nodes" title="节点数（不含主节点）">节点 {e.nodes}</span> : null}</div>
-        <p className="exp-card-concept">{e.concept}</p>
+        <div className="exp-card-title"><Sparkles aria-hidden /><span><MathText text={e.title} /></span>{e.nodes > 0 ? <span className="exp-card-nodes" title="节点数（不含主节点）">节点 {e.nodes}</span> : null}</div>
+        <p className="exp-card-concept"><MathText text={e.concept} /></p>
       </div>
       {open || folding ? (
         <OpenCard id={e.id} anchor={anchor} folding={!open} onFold={onFold} onFolded={() => setFolding(false)} onDeleted={onDeleted}
@@ -168,7 +169,7 @@ function OpenCard({ id, anchor, folding, onFold, onFolded, onDeleted, onAsking, 
         onAnimationEnd={(ev) => { if (ev.target === ev.currentTarget && ev.animationName === 'exp-card-fold') onFolded(); }}>
         <div className="exp-open-head">
           <button type="button" className="exp-open-fold" aria-expanded="true" onClick={onFold} title="收起">
-            <Sparkles aria-hidden /><span>{d.title}</span>
+            <Sparkles aria-hidden /><span><MathText text={d.title} /></span>
           </button>
           <button type="button" className="exp-open-expand" onClick={() => onZoom(d)}><Telescope aria-hidden />展开探索</button>
           <button type="button" className="exp-open-chevron" onClick={onFold} aria-label="收起" title="收起"><ChevronUp aria-hidden /></button>
