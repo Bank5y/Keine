@@ -43,6 +43,7 @@ export function PaperView({ id }: { id: number }) {
       {back}
       <div className="pc-id">arXiv:{p.arxivId}{kept ? <span>v{kept.n}</span> : null}</div>
       <h1>{p.title}</h1>
+      {p.translatedTitle ? <p className="pc-translated">{p.translatedTitle}</p> : null}
       <p className="pc-authors">{p.authors.join(', ')}</p>
       <div className="tags">
         {p.categories.map((c, i) => <span key={c.code} className={i === 0 ? 'tag primary' : 'tag'} title={c.name}>{c.name ? `${c.name} (${c.code})` : c.code}</span>)}

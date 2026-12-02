@@ -126,6 +126,9 @@ func (s *Server) setTurnModel(w http.ResponseWriter, r *http.Request) {
 	if !writeModelError(w, r, s.models.SetTurn(r.Context(), assistant.TurnKind(kind), in.ModelID, in.Thinking)) {
 		return
 	}
+	if kind == string(assistant.TurnTranslation) {
+		s.titleSoon() // the titles waiting for a model
+	}
 	s.listModels(w, r)
 }
 

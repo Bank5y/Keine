@@ -31,17 +31,19 @@ func NewService(db *pgxpool.Pool, source Source) *Service {
 
 // Summary is a paper as the library lists it.
 type Summary struct {
-	ID          int64     `json:"id"`
-	ArxivID     string    `json:"arxivId"`
-	Title       string    `json:"title"`
-	Authors     []string  `json:"authors"`
-	Category    Category  `json:"category"`
-	Licence     string    `json:"licence"`
-	LicenceName string    `json:"licenceName"`
-	Sharing     Sharing   `json:"sharing"`
-	Submitted   time.Time `json:"submittedAt"`
-	Added       time.Time `json:"addedAt"`
-	Withdrawn   bool      `json:"withdrawn"`
+	ID      int64  `json:"id"`
+	ArxivID string `json:"arxivId"`
+	Title   string `json:"title"`
+	// TranslatedTitle is the title in Simplified Chinese ('' until made)
+	TranslatedTitle string    `json:"translatedTitle"`
+	Authors         []string  `json:"authors"`
+	Category        Category  `json:"category"`
+	Licence         string    `json:"licence"`
+	LicenceName     string    `json:"licenceName"`
+	Sharing         Sharing   `json:"sharing"`
+	Submitted       time.Time `json:"submittedAt"`
+	Added           time.Time `json:"addedAt"`
+	Withdrawn       bool      `json:"withdrawn"`
 }
 
 // Detail is a paper as its card shows it.
@@ -131,7 +133,8 @@ func nonNil(s []string) []string {
 
 // Filter narrows the library; empty fields match everything.
 type Filter struct {
-	// Q matches the title, an author or the abstract, ignoring case.
+	// Q matches the title, the translated title, an author or the
+	// abstract, ignoring case.
 	Q string
 	// Category matches the primary category.
 	Category string
@@ -140,12 +143,12 @@ type Filter struct {
 	Sort string
 }
 
-const summaryColumns = "p.id, p.arxiv_id, p.title, p.authors, p.categories, p.licence, p.submitted_at, p.added_at, p.withdrawn"
+const summaryColumns = "p.id, p.arxiv_id, p.title, p.translated_title, p.authors, p.categories, p.licence, p.submitted_at, p.added_at, p.withdrawn"
 
 func scanSummary(row pgx.Row) (Summary, error) {
 	var x Summary
 	var categories []string
-	err := row.Scan(&x.ID, &x.ArxivID, &x.Title, &x.Authors, &categories, &x.Licence, &x.Submitted, &x.Added, &x.Withdrawn)
+	err := row.Scan(&x.ID, &x.ArxivID, &x.Title, &x.TranslatedTitle, &x.Authors, &categories, &x.Licence, &x.Submitted, &x.Added, &x.Withdrawn)
 	if len(categories) > 0 {
 		x.Category = categoriesOf(categories[:1])[0]
 	}
@@ -174,7 +177,7 @@ func (s *Service) List(ctx context.Context, f Filter) ([]Summary, error) {
 	}
 	return collect(s.db.Query(ctx, "SELECT "+summaryColumns+` FROM papers p
 		WHERE ($1 = '' OR p.categories[1] = $1)
-		  AND ($2 = '' OR p.title ILIKE '%' || $2 || '%' OR p.abstract ILIKE '%' || $2 || '%'
+		  AND ($2 = '' OR p.title ILIKE '%' || $2 || '%' OR p.translated_title ILIKE '%' || $2 || '%' OR p.abstract ILIKE '%' || $2 || '%'
 		       OR array_to_string(p.authors, ' ') ILIKE '%' || $2 || '%')
 		ORDER BY `+order, f.Category, q))
 }
@@ -231,12 +234,12 @@ func (s *Service) Get(ctx context.Context, userID, id int64) (Detail, error) {
 	var versions []byte
 	var licence string
 	err := s.db.QueryRow(ctx, `
-		SELECT p.id, p.arxiv_id, p.title, p.authors, p.categories, p.licence, p.submitted_at, p.added_at, p.withdrawn,
+		SELECT p.id, p.arxiv_id, p.title, p.translated_title, p.authors, p.categories, p.licence, p.submitted_at, p.added_at, p.withdrawn,
 		       p.abstract, p.comments, p.journal_ref, p.doi, p.report_no, p.versions, p.version,
 		       coalesce(r.added_at IS NOT NULL OR r.read_at IS NOT NULL, false), coalesce(r.read_at IS NOT NULL, false), coalesce(r.position, '')
 		FROM papers p LEFT JOIN paper_readers r ON r.paper_id = p.id AND r.user_id = $2
 		WHERE p.id = $1`, id, userID).Scan(
-		&d.ID, &d.ArxivID, &d.Title, &d.Authors, &categories, &licence, &d.Submitted, &d.Added, &d.Withdrawn,
+		&d.ID, &d.ArxivID, &d.Title, &d.TranslatedTitle, &d.Authors, &categories, &licence, &d.Submitted, &d.Added, &d.Withdrawn,
 		&d.Abstract, &d.Comments, &d.JournalRef, &d.DOI, &d.ReportNo, &versions, &d.Version, &d.Mine, &d.Reading.Read, &d.Reading.Position)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return d, ErrNotFound

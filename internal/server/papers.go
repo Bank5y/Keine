@@ -60,6 +60,7 @@ func (s *Server) addPaper(w http.ResponseWriter, r *http.Request) {
 	if created {
 		status = http.StatusCreated
 		s.fetchSoon()
+		s.titleSoon()
 	}
 	text, err := s.papers.TextStatus(r.Context(), u.ID, id)
 	if !writePaperError(w, r, err) {

@@ -135,6 +135,9 @@ type Server struct {
 	// translating asks the translators to run the translations in their
 	// queue
 	translating chan struct{}
+	// titling asks the title translator to translate the titles that
+	// want it
+	titling chan struct{}
 }
 
 // New connects to the database, migrates it and makes sure the deployment's
@@ -224,6 +227,7 @@ func New(ctx context.Context, opts Options) (*Server, error) {
 		return nil, err
 	}
 	s.translatePapersInBackground()
+	s.titlePapersInBackground()
 	s.routes()
 	s.sweepPeriodically()
 	return s, nil
