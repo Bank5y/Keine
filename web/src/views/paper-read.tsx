@@ -53,6 +53,10 @@ export function PaperReadView({ id }: { id: number }) {
   // the rendered text and the rail of notes, for the annotator
   const [textEl, setTextEl] = useState<HTMLDivElement | null>(null);
   const [rail, setRail] = useState<HTMLElement | null>(null);
+  // where the annotator puts the button of the paper's explorations (#286):
+  // the narrow top bar, or the dock
+  const [barSlot, setBarSlot] = useState<HTMLElement | null>(null);
+  const [dockSlot, setDockSlot] = useState<HTMLElement | null>(null);
   const asked = useRef(false);
   const tr = useTranslation(id, status?.state === 'ready');
   // the original, unless a link asks for the translation (an annotation made on it, from the notes page)
@@ -195,6 +199,7 @@ export function PaperReadView({ id }: { id: number }) {
         <header className={cn('lesson-bar', !barShown && 'away')} inert={!barShown}>
           <Link className="lesson-bar-btn" href={`/papers/${id}`} aria-label="返回论文"><ArrowLeft /></Link>
           <span className="lesson-bar-title">{p?.title ?? ''}</span>
+          <span className="lesson-bar-slot" ref={setBarSlot} />
           <button type="button" className="lesson-bar-btn" aria-label="目录" onClick={() => setDrawer(true)} disabled={!text}><List /></button>
         </header>,
         document.body,
@@ -216,7 +221,7 @@ export function PaperReadView({ id }: { id: number }) {
             </div>
           </article>
         ) : null}
-        {text ? <Annotator key={`annotations-${text.id}-${view}`} paperId={id} root={textEl} rail={rail} translation={view !== 'original'} original={view !== 'translated'}
+        {text ? <Annotator key={`annotations-${text.id}-${view}`} paperId={id} root={textEl} rail={rail} barSlot={narrow ? barSlot : null} dockSlot={narrow ? null : dockSlot} translation={view !== 'original'} original={view !== 'translated'}
           mapSelection={view === 'original' ? undefined : mapSelection} placeQuote={view === 'original' ? undefined : placeQuote} lookup={lookup} /> : null}
         {laid ? <div className="paper-text paper-original" ref={setOrig} hidden aria-hidden dangerouslySetInnerHTML={origHTML} /> : null}
         {!err && !status ? <ReaderSkeleton /> : null}
@@ -226,23 +231,24 @@ export function PaperReadView({ id }: { id: number }) {
       {/* over the page, out of its entrance animation's transform, which would hold them */}
       {text && wide && !narrow ? <TocTab label={activeLabel}>{outlineNav}</TocTab> : null}
       <Drawer open={drawer} onOpenChange={setDrawer} side="right" title="目录">{outlineNav}</Drawer>
-      {text ? createPortal(<Dock view={view} onChoose={choose} t={tr.view} onStart={tr.start} onUpdate={tr.update} wide={wide} onWide={narrow ? null : () => widen(!wide)} onToc={narrow ? null : () => setDrawer(true)} />, document.body) : null}
+      {text ? createPortal(<Dock view={view} onChoose={choose} t={tr.view} onStart={tr.start} onUpdate={tr.update} wide={wide} onWide={narrow ? null : () => widen(!wide)} onToc={narrow ? null : () => setDrawer(true)} slot={setDockSlot} />, document.body) : null}
       {lightbox ? <Lightbox picture={lightbox} onClose={() => setLightbox(null)} /> : null}
       {preview.shown ? <PreviewBox {...preview.shown} onEnter={preview.keep} onLeave={preview.hide} /> : null}
     </div>
   );
 }
 
-// Dock is the glass dock at the bottom right. 翻译 opens, above
+// Dock is the glass dock at the bottom right. At its top, slot, where
+// the annotator puts the button of the paper's explorations (#286). 翻译 opens, above
 // it, the translation in the original's place and both, one over the
 // other (picked again, back to the original); before the full translation
 // has started, 翻译全文 with what it is expected to cost; while it runs,
 // its progress; once through with units translated with an older
 // version of the prompt, 更新译文 with what that costs. Below, 宽屏 widens the text, and where the outline has no
 // column, 目录 opens it.
-function Dock({ view, onChoose, t, onStart, onUpdate, wide, onWide, onToc }: {
+function Dock({ view, onChoose, t, onStart, onUpdate, wide, onWide, onToc, slot }: {
   view: View; onChoose: (v: View) => void; t: TranslationView | null; onStart: () => void; onUpdate: () => void;
-  wide: boolean; onWide: (() => void) | null; onToc: (() => void) | null;
+  wide: boolean; onWide: (() => void) | null; onToc: (() => void) | null; slot: (el: HTMLElement | null) => void;
 }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -284,6 +290,7 @@ function Dock({ view, onChoose, t, onStart, onUpdate, wide, onWide, onToc }: {
         )}
       </div>
       <div className="dock-bar">
+        <span className="contents" ref={slot} />
         <button type="button" className={cn('dock-btn', (view !== 'original' || open) && 'on')} aria-expanded={open} aria-label="翻译" title="翻译" onClick={() => setOpen((o) => !o)}>
           <Languages />
           {t && translating(t.translation) ? <span className="dock-dot" /> : null}

@@ -50,6 +50,32 @@ export const placePath = (p: Place) => ('paperId' in p ? `/api/papers/${p.paperI
 export const listExplorations = (p: Place) =>
   api<{ explorations: Exploration[] }>('GET', placePath(p) + '/explorations').then((r) => r.explorations);
 
+// ---- the text's list of explorations (#286) ----
+
+// Why an exploration in the list is not on the page as it shows: its text
+// changed since (原文已变化), or it was made on the other text of a paper,
+// the translation or the original, which the view does not show.
+export type OffPage = '原文已变化' | '在译文上' | '在原文上';
+
+// A row of the list: the exploration, and why it is not on the page (null
+// when it is).
+export interface ListedExploration { e: Exploration; off: OffPage | null }
+
+// listedExplorations orders the text's explorations for its list: those on
+// the page in the order of the text, then those that are not, each saying
+// why. shows tells whether the view shows the text the exploration was
+// made on; placed, whether it was found in that text, null while the text
+// is not yet laid out (nothing is said to have changed until it is).
+export function listedExplorations(all: Exploration[], shows: (e: Exploration) => boolean, placed: ((id: number) => boolean) | null): ListedExploration[] {
+  const offOf = (e: Exploration): OffPage | null => {
+    if (!shows(e)) return e.translated ? '在译文上' : '在原文上';
+    return placed && !placed(e.id) ? '原文已变化' : null;
+  };
+  const rows = all.map((e) => ({ e, off: offOf(e) }));
+  const byText = (a: ListedExploration, b: ListedExploration) => (a.e.range?.start ?? Infinity) - (b.e.range?.start ?? Infinity);
+  return [...rows.filter((r) => !r.off).sort(byText), ...rows.filter((r) => r.off).sort(byText)];
+}
+
 // pinAnalysis keeps the reader's finished analysis, named by the ID its
 // done event gave, as an exploration.
 export const pinAnalysis = (p: Place, analysisId: string) =>

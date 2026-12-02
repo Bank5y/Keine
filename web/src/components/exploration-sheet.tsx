@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties, type Poin
 import { createPortal } from 'react-dom';
 import { Telescope } from 'lucide-react';
 import { ExplorationPage } from '@/components/exploration-page';
+import { MathText } from '@/components/math-text';
 import { useContainScroll, useScrollLock } from '@/lib/contain-scroll';
 import { closedSheet, DETENT_TOP, DRAG_COMMIT, nextSheet, type SheetEvent, type SheetState } from '@/lib/exploration-sheet';
 import type { Exploration, ExplorationDetail } from '@/lib/explorations';
@@ -13,6 +14,8 @@ const DRAG_START = 6;
 
 // the history entry the whole-screen exploration stands on
 export const ENTRY = { keineSheet: true };
+// whether the history stands on one of the sheet's entries (a copy of ENTRY once gone back to)
+const onSheetEntry = () => !!(history.state as { keineSheet?: boolean } | null)?.keineSheet;
 
 // useSheet keeps a narrow screen's sheet of explorations (see
 // exploration-sheet.ts) and does to the browser's history what each step
@@ -27,8 +30,19 @@ export function useSheet(heldBack?: () => boolean): [SheetState, (e: SheetEvent)
     const step = nextSheet(cur.current, e);
     cur.current = step.state;
     setSheet(step.state);
-    if (step.history === 'push') history.pushState(ENTRY, '');
-    else if (step.history === 'back') history.back();
+    if (step.history === 'push') {
+      // coming back to the page's entry would put the page back where it
+      // was when the sheet pushed its own, undoing a scroll made since (to
+      // the passage of an exploration picked in the list, #286): the
+      // page's entry restores nothing until the sheet's entries are gone
+      if (!onSheetEntry()) history.scrollRestoration = 'manual';
+      history.pushState(ENTRY, '');
+    } else if (step.history === 'back') history.back();
+  }, []);
+  useEffect(() => {
+    const onPop = () => { if (!onSheetEntry()) history.scrollRestoration = 'auto'; };
+    addEventListener('popstate', onPop);
+    return () => removeEventListener('popstate', onPop);
   }, []);
   const held = useRef(heldBack);
   held.current = heldBack;
@@ -126,10 +140,10 @@ export function ExplorationSheet({ sheet, exploration, half, send, onDismiss, on
           {shown ? (
             <div className="exp-sheet-body">
               <div className="exp-sheet-head">
-                <h2 className="exp-sheet-title"><Telescope aria-hidden /><span>{shown.title}</span></h2>
+                <h2 className="exp-sheet-title"><Telescope aria-hidden /><span><MathText text={shown.title} /></span></h2>
                 <button type="button" className="exp-sheet-expand" onClick={() => send({ type: 'expand' })}><Telescope aria-hidden />展开探索</button>
               </div>
-              <p className="exp-sheet-concept">{shown.concept}</p>
+              <p className="exp-sheet-concept"><MathText text={shown.concept} /></p>
             </div>
           ) : null}
         </>

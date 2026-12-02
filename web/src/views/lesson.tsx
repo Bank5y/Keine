@@ -72,6 +72,8 @@ export function LessonView({ courseId, lessonId }: { courseId: number; lessonId:
   const [prose, setProse] = useState<HTMLElement | null>(null);
   // the rail the notes sit in on wide screens, beside the text of a column
   const [rail, setRail] = useState<HTMLElement | null>(null);
+  // where the annotator puts the button of the lesson's explorations in the dock (#286)
+  const [dockSlot, setDockSlot] = useState<HTMLElement | null>(null);
   // where a narrow screen's top bar holds the count of the lesson's explorations
   const [barSlot, setBarSlot] = useState<HTMLElement | null>(null);
   const noted = course?.type === 'column';
@@ -174,7 +176,7 @@ export function LessonView({ courseId, lessonId }: { courseId: number; lessonId:
           </article>
         ) : null}
         {current && course?.type === 'column' && current.markdown
-          ? <Annotator key={`annotations-${current.id}`} courseId={courseId} lessonId={current.id} root={prose} rail={rail} barSlot={barSlot}
+          ? <Annotator key={`annotations-${current.id}`} courseId={courseId} lessonId={current.id} root={prose} rail={rail} barSlot={barSlot} dockSlot={dockSlot}
             onPending={(n) => setPending({ lesson: current.id, n })} /> : null}
         {current ? <DoneBar state={state} onToggle={() => setDone(state !== 'done')} /> : null}
         {!err && shown ? (
@@ -200,6 +202,7 @@ export function LessonView({ courseId, lessonId }: { courseId: number; lessonId:
       {narrow ? null : createPortal(
         <div className="paper-dock lesson-dock">
           <div className="dock-bar">
+            <span className="contents" ref={setDockSlot} />
             {wide ? <button type="button" className="dock-btn" aria-label="课程目录" title="课程目录" onClick={() => setDrawer('toc')}><PanelLeft /></button> : null}
             <button type="button" className={cn('dock-btn', wide && 'on')} aria-pressed={wide} aria-label={wide ? '退出宽屏' : '宽屏'} title={wide ? '退出宽屏' : '宽屏'} onClick={() => widen(!wide)}>{wide ? <Minimize2 /> : <Maximize2 />}</button>
           </div>
