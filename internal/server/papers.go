@@ -61,17 +61,22 @@ func (s *Server) addPaper(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusCreated
 		s.fetchSoon()
 		s.titleSoon()
+		s.assessSoon()
 	}
 	text, err := s.papers.TextStatus(r.Context(), u.ID, id)
 	if !writePaperError(w, r, err) {
 		return
 	}
-	writeJSON(w, status, map[string]any{"paper": d, "text": text, "created": created})
+	assessment, err := s.assessmentOf(r.Context(), u, id)
+	if !writePaperError(w, r, err) {
+		return
+	}
+	writeJSON(w, status, map[string]any{"paper": d, "text": text, "assessment": assessment, "created": created})
 }
 
 func (s *Server) listPapers(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	list, err := s.papers.List(r.Context(), paper.Filter{Q: q.Get("q"), Category: q.Get("category"), Sort: q.Get("sort")})
+	list, err := s.papers.List(r.Context(), currentUser(r).ID, paper.Filter{Q: q.Get("q"), Category: q.Get("category"), Sort: q.Get("sort")})
 	if !writePaperError(w, r, err) {
 		return
 	}
@@ -104,7 +109,11 @@ func (s *Server) getPaper(w http.ResponseWriter, r *http.Request) {
 	if !writePaperError(w, r, err) {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"paper": d, "text": text})
+	assessment, err := s.assessmentOf(r.Context(), u, id)
+	if !writePaperError(w, r, err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"paper": d, "text": text, "assessment": assessment})
 }
 
 // requestPaperText asks for the reader's text: their personal copy, or the

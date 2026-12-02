@@ -138,6 +138,8 @@ type Server struct {
 	// titling asks the title translator to translate the titles that
 	// want it
 	titling chan struct{}
+	// assessing asks the assessor to assess the papers that want it
+	assessing chan struct{}
 }
 
 // New connects to the database, migrates it and makes sure the deployment's
@@ -228,6 +230,7 @@ func New(ctx context.Context, opts Options) (*Server, error) {
 	}
 	s.translatePapersInBackground()
 	s.titlePapersInBackground()
+	s.assessPapersInBackground()
 	s.routes()
 	s.sweepPeriodically()
 	return s, nil
@@ -286,6 +289,7 @@ func (s *Server) fetchPapersInBackground() {
 					if err != nil && s.buildCtx.Err() == nil {
 						slog.Warn("paper fetch failed", "err", err)
 					}
+					s.assessSoon() // a shared text it fetched is assessed anew
 					if !more || s.buildCtx.Err() != nil {
 						break
 					}
@@ -467,6 +471,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/papers/{id}/explorations", s.signedIn(s.listPaperExplorations))
 	s.mux.HandleFunc("POST /api/papers/{id}/explorations", s.signedIn(s.pinPaperExploration))
 	s.mux.HandleFunc("GET /api/papers/{id}/texts/{text}/files/{name}", s.signedIn(s.paperFile))
+	s.mux.HandleFunc("POST /api/papers/{id}/assessment", s.signedIn(s.assessPaper))
 	s.mux.HandleFunc("GET /api/papers/{id}/translation", s.signedIn(s.showPaperTranslation))
 	s.mux.HandleFunc("POST /api/papers/{id}/translation", s.signedIn(s.startPaperTranslation))
 	s.mux.HandleFunc("GET /api/papers/{id}/translation/text", s.signedIn(s.readPaperTranslation))
