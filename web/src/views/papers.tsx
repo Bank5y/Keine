@@ -10,7 +10,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { api, ApiError } from '@/lib/api';
-import { authorLine, day, libraryQuery, readPaperFilter, type Category, type PaperDetail, type PaperSummary, type PaperTab } from '@/lib/papers';
+import { authorLine, day, libraryQuery, readPaperFilter, type Category, type PaperDetail, type PaperSort, type PaperSummary, type PaperTab } from '@/lib/papers';
 import { DifficultyBadge } from '@/components/difficulty';
 import { Link, navigate, setParam, useSearch } from '@/lib/router';
 import { useNarrow } from '@/lib/use-narrow';
@@ -19,6 +19,8 @@ const SORTS: [string, string][] = [['added', '最近添加'], ['submitted', '最
 // a page of the list: the next one loads once the reader scrolls near its end
 const PAGE = 10;
 type PaperPage = { papers: PaperSummary[]; total: number; categories?: Category[] };
+const fetchPage = (tab: PaperTab, f: { q: string; category: string; sort: PaperSort }, offset: number) =>
+  api<PaperPage>('GET', (tab === 'mine' ? '/api/my/papers?' : '/api/papers?' + libraryQuery(f) + '&') + `limit=${PAGE}&offset=${offset}`);
 
 // PapersView is the 论文 tab: the paper library everyone shares, and the
 // reader's own papers.
@@ -37,13 +39,11 @@ export function PapersView() {
   const list = useRef(0);
 
   useEffect(() => { const t = setTimeout(() => setQ(text.trim()), 250); return () => clearTimeout(t); }, [text]);
-  const fetchPage = (offset: number) => api<PaperPage>('GET', (tab === 'mine' ? '/api/my/papers?' : '/api/papers?' + libraryQuery({ q, category, sort }) + '&')
-    + `limit=${PAGE}&offset=${offset}`);
   useEffect(() => {
     const id = ++list.current;
     setPapers(null);
     setMore(false);
-    fetchPage(0).then((r) => {
+    fetchPage(tab, { q, category, sort }, 0).then((r) => {
       if (id !== list.current) return;
       setPapers(r.papers); setTotal(r.total); if (r.categories) setCategories(r.categories); setErr('');
     }).catch((e) => { if (id === list.current) setErr(e.message); });
@@ -60,7 +60,7 @@ export function PapersView() {
       io.disconnect();
       const id = list.current;
       setMore(true);
-      fetchPage(papers.length).then((r) => {
+      fetchPage(tab, { q, category, sort }, papers.length).then((r) => {
         if (id !== list.current) return;
         // a paper added meanwhile shifts the pages: keep each paper once
         setPapers((ps) => { const seen = new Set(ps?.map((p) => p.id)); return [...(ps ?? []), ...r.papers.filter((p) => !seen.has(p.id))]; });
@@ -69,7 +69,7 @@ export function PapersView() {
     }, { rootMargin: '0px 0px 100% 0px' });
     io.observe(end);
     return () => io.disconnect();
-  }, [end, papers, hasMore, more, err]);
+  }, [end, papers, hasMore, more, err, tab, q, category, sort]);
 
   const library = tab === 'library';
   const filtered = library && !!(q || category);
