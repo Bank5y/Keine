@@ -44,6 +44,9 @@ type Summary struct {
 	Submitted       time.Time `json:"submittedAt"`
 	Added           time.Time `json:"addedAt"`
 	Withdrawn       bool      `json:"withdrawn"`
+	// Difficulty is the overall difficulty of the assessment the reader
+	// sees (#289), 0 before there is one
+	Difficulty int `json:"difficulty"`
 }
 
 // Detail is a paper as its card shows it.
@@ -143,12 +146,13 @@ type Filter struct {
 	Sort string
 }
 
-const summaryColumns = "p.id, p.arxiv_id, p.title, p.translated_title, p.authors, p.categories, p.licence, p.submitted_at, p.added_at, p.withdrawn"
+// summaryColumns are a summary's of the paper p, for the reader $1.
+const summaryColumns = "p.id, p.arxiv_id, p.title, p.translated_title, p.authors, p.categories, p.licence, p.submitted_at, p.added_at, p.withdrawn, coalesce(" + difficultyColumn + ", 0)"
 
 func scanSummary(row pgx.Row) (Summary, error) {
 	var x Summary
 	var categories []string
-	err := row.Scan(&x.ID, &x.ArxivID, &x.Title, &x.TranslatedTitle, &x.Authors, &categories, &x.Licence, &x.Submitted, &x.Added, &x.Withdrawn)
+	err := row.Scan(&x.ID, &x.ArxivID, &x.Title, &x.TranslatedTitle, &x.Authors, &categories, &x.Licence, &x.Submitted, &x.Added, &x.Withdrawn, &x.Difficulty)
 	if len(categories) > 0 {
 		x.Category = categoriesOf(categories[:1])[0]
 	}
@@ -168,18 +172,18 @@ func collect(rows pgx.Rows, err error) ([]Summary, error) {
 	return list, err
 }
 
-// List lists the library.
-func (s *Service) List(ctx context.Context, f Filter) ([]Summary, error) {
+// List lists the library for the reader.
+func (s *Service) List(ctx context.Context, userID int64, f Filter) ([]Summary, error) {
 	q := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(strings.TrimSpace(f.Q))
 	order := "p.added_at DESC, p.id DESC"
 	if f.Sort == "submitted" {
 		order = "p.submitted_at DESC, p.id DESC"
 	}
 	return collect(s.db.Query(ctx, "SELECT "+summaryColumns+` FROM papers p
-		WHERE ($1 = '' OR p.categories[1] = $1)
-		  AND ($2 = '' OR p.title ILIKE '%' || $2 || '%' OR p.translated_title ILIKE '%' || $2 || '%' OR p.abstract ILIKE '%' || $2 || '%'
-		       OR array_to_string(p.authors, ' ') ILIKE '%' || $2 || '%')
-		ORDER BY `+order, f.Category, q))
+		WHERE ($2 = '' OR p.categories[1] = $2)
+		  AND ($3 = '' OR p.title ILIKE '%' || $3 || '%' OR p.translated_title ILIKE '%' || $3 || '%' OR p.abstract ILIKE '%' || $3 || '%'
+		       OR array_to_string(p.authors, ' ') ILIKE '%' || $3 || '%')
+		ORDER BY `+order, userID, f.Category, q))
 }
 
 // Mine lists the reader's papers: the ones they added or marked read,

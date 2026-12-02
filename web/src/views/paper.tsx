@@ -10,22 +10,26 @@ import { Link, navigate } from '@/lib/router';
 import { useUser } from '@/lib/session';
 import { estimateText, failureText, progress, statusText, translating, type TranslationView } from '@/lib/translation';
 import { Confirm } from '@/components/confirm';
+import { AssessmentPanel } from '@/components/difficulty';
+import type { AssessmentView } from '@/lib/assessment';
 
 // PaperView is a paper's card: what arXiv says of it (as its abstract page
 // does), its licence and what Keine may share of it.
 export function PaperView({ id }: { id: number }) {
   const [p, setP] = useState<PaperDetail | null>(null);
   const [text, setText] = useState<TextStatus | null>(null);
+  const [assessment, setAssessment] = useState<AssessmentView | null>(null);
   const [err, setErr] = useState('');
   useEffect(() => {
     setP(null);
-    api<{ paper: PaperDetail; text: TextStatus }>('GET', `/api/papers/${id}`).then((r) => { setP(r.paper); setText(r.text); setErr(''); }).catch((e) => setErr(e.message));
+    api<{ paper: PaperDetail; text: TextStatus; assessment: AssessmentView }>('GET', `/api/papers/${id}`)
+      .then((r) => { setP(r.paper); setText(r.text); setAssessment(r.assessment); setErr(''); }).catch((e) => setErr(e.message));
   }, [id]);
   // while the text is on its way, ask again every few seconds
   useEffect(() => {
     if (!text || !fetchingText(text)) return;
     const t = setTimeout(() => {
-      api<{ text: TextStatus }>('GET', `/api/papers/${id}`).then((r) => setText(r.text)).catch(() => {});
+      api<{ text: TextStatus; assessment: AssessmentView }>('GET', `/api/papers/${id}`).then((r) => { setText(r.text); setAssessment(r.assessment); }).catch(() => {});
     }, 3000);
     return () => clearTimeout(t);
   }, [id, text]);
@@ -39,7 +43,7 @@ export function PaperView({ id }: { id: number }) {
 
   const kept = p.versions.find((v) => v.n === p.version);
   return (
-    <div className="page enter paper-card">
+    <div className="page enter paper-card with-side">
       {back}
       <div className="pc-id">arXiv:{p.arxivId}{kept ? <span>v{kept.n}</span> : null}</div>
       <h1>{p.title}</h1>
@@ -49,6 +53,7 @@ export function PaperView({ id }: { id: number }) {
         {p.categories.map((c, i) => <span key={c.code} className={i === 0 ? 'tag primary' : 'tag'} title={c.name}>{c.name ? `${c.name} (${c.code})` : c.code}</span>)}
         {p.withdrawn ? <span className="tag rejected">作者已撤回</span> : null}
       </div>
+      {assessment ? <AssessmentPanel id={p.id} view={assessment} onChange={setAssessment} personal={p.sharing === 'personal'} textReady={text?.state === 'ready'} /> : null}
       {text ? <TextLine p={p} text={text} onAsk={ask} /> : null}
       {text && text.state !== 'none' ? (
         <div className="pc-actions">

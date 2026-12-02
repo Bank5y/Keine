@@ -38,7 +38,8 @@ type step struct {
 // concept index's summaries (#225) take a step: they answer summary (by
 // default "摘要。" and the request's title line) and are kept apart; nor
 // do papers' titles (#288): they answer title (by default 译： and the
-// title) and are kept apart.
+// title) and are kept apart; nor do papers' assessments (#289): they
+// answer assess (by default every score 3) and are kept apart.
 type scriptedModel struct {
 	mu        sync.Mutex
 	steps     []step
@@ -48,6 +49,8 @@ type scriptedModel struct {
 	summaries []assistant.Request
 	title     func(title string) (string, error)
 	titles    []string
+	assess    func(req assistant.Request) (string, error)
+	assessed  []assistant.Request
 }
 
 func newScriptedModel(steps ...step) *scriptedModel {
@@ -63,6 +66,9 @@ func (m *scriptedModel) Stream(ctx context.Context, req assistant.Request, emit 
 	}
 	if len(req.Messages) > 0 && req.Messages[0].Content == assistant.TitlePrompt.System {
 		return m.translateTitle(req, emit)
+	}
+	if len(req.Messages) > 0 && req.Messages[0].Content == assistant.AssessmentPrompt.System {
+		return m.assessPaper(req, emit)
 	}
 	m.mu.Lock()
 	m.requests = append(m.requests, req)
@@ -140,6 +146,40 @@ func (m *scriptedModel) translateTitle(req assistant.Request, emit func(assistan
 		return assistant.Result{}, err
 	}
 	return assistant.Result{Finish: assistant.FinishStop}, nil
+}
+
+// threes is an assessment that scores everything 3.
+const threes = `{"overall": {"score": 3, "reason": "中等"}, "math": {"score": 3, "reason": "有推导"}, "prerequisites": {"score": 3, "reason": "要懂前作"},
+	"abstraction": {"score": 3, "reason": "概念不多"}, "experiments": {"score": 3, "reason": "实验常规"}, "length": {"score": 3, "reason": "篇幅中等"}}`
+
+func (m *scriptedModel) assessPaper(req assistant.Request, emit func(assistant.Event) error) (assistant.Result, error) {
+	m.mu.Lock()
+	m.assessed = append(m.assessed, req)
+	write := m.assess
+	m.mu.Unlock()
+	text, err := threes, error(nil)
+	if write != nil {
+		text, err = write(req)
+	}
+	if err != nil {
+		return assistant.Result{}, err
+	}
+	if err := emit(assistant.Event{Kind: assistant.EventText, Text: text}); err != nil {
+		return assistant.Result{}, err
+	}
+	return assistant.Result{Finish: assistant.FinishStop}, nil
+}
+
+// assessCalls are the assessments the model was asked for, each the
+// request's last message.
+func (m *scriptedModel) assessCalls() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []string
+	for _, r := range m.assessed {
+		out = append(out, r.Messages[len(r.Messages)-1].Content)
+	}
+	return out
 }
 
 // titleCalls are the titles the model was sent to translate.

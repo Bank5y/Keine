@@ -18,6 +18,8 @@ export interface PaperSummary {
   submittedAt: string;
   addedAt: string;
   withdrawn: boolean;
+  // the overall difficulty of the assessment the reader sees (#289), 0 before there is one
+  difficulty: number;
 }
 
 export interface PaperDetail extends PaperSummary {

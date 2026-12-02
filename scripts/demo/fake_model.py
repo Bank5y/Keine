@@ -170,6 +170,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if "请把它译成简体中文" in (req["messages"][0].get("content") or ""):
             self.plain(req, "（演示译文）我们表明，大 N 极限下这些共形场论包含超引力的一个扇区。")
             return
+        # a paper's difficulty assessment (#289)
+        if "难度评估员" in (req["messages"][0].get("content") or ""):
+            self.assess(req)
+            return
         # a paper's translated title (#288); its prompt is also a 论文翻译's
         if "原标题的下方" in (req["messages"][0].get("content") or ""):
             self.title(req)
@@ -258,6 +262,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
             out = {"kind": "word", "phonetics": [{"region": "uk", "symbol": "dɪˈmɑːnstreɪt"}], "senses": [{"pos": "v.", "means": ["证明", "演示", "表明"]}, {"pos": "n.", "means": ["（演示用的）示例"]}],
                    "forms": [{"name": "过去式", "words": ["demonstrated"]}], "relations": [{"type": "synonym", "words": ["show", "prove"]}, {"type": "hypernym", "words": ["inform"]}],
                    "contextual": f"演示：「{sel}」在本句中指作者用实验表明某个结论成立。"}
+        self.plain(req, json.dumps(out, ensure_ascii=False))
+
+    def assess(self, req):
+        """A paper's difficulty assessment: Maldacena's hard, any other middling; from the text one higher in length."""
+        asked = req["messages"][-1]["content"]
+        hard = "Large N" in asked
+        text = "## 正文" in asked
+        def s(n, reason):
+            return {"score": n, "reason": reason}
+        out = {
+            "overall": s(5, "需要弦论与共形场论的扎实背景，推导密集") if hard else s(3, "思路直观，但要熟悉大模型提示方法和几类基准任务"),
+            "math": s(5, "大量超引力与共形场论的推导") if hard else s(1, "几乎没有公式"),
+            "prerequisites": s(5, "要先懂 D 膜、AdS 空间与 N=4 超杨-米尔斯理论") if hard else s(3, "要了解思维链提示和强化学习式的决策任务"),
+            "abstraction": s(5, "对偶的核心思想高度反直觉") if hard else s(2, "推理与行动交替，概念直观"),
+            "experiments": s(1, "纯理论，没有实验") if hard else s(3, "四个基准、多种提示设置，复现要调用大模型 API"),
+            "length": s(4 if text else 3, "正文约两万词，公式密集" if text else "据附注约二十页") if hard else s(3 if text else 2, "正文约九千词，附录有大量提示示例" if text else "篇幅中等"),
+        }
         self.plain(req, json.dumps(out, ensure_ascii=False))
 
     def title(self, req):

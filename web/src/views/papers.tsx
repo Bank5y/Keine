@@ -10,6 +10,7 @@ import { Dialog } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { api, ApiError } from '@/lib/api';
 import { authorLine, day, libraryQuery, readPaperFilter, type Category, type PaperDetail, type PaperSummary, type PaperTab } from '@/lib/papers';
+import { DifficultyBadge } from '@/components/difficulty';
 import { Link, navigate, setParam, useSearch } from '@/lib/router';
 import { useNarrow } from '@/lib/use-narrow';
 
@@ -84,8 +85,13 @@ export function PapersView() {
 function PaperRow({ p, mark }: { p: PaperSummary; mark: string }) {
   return (
     <Link href={`/papers/${p.id}`} className="paper-row">
-      <h3 className="pr-title"><Hit text={p.title} q={mark} /></h3>
-      {p.translatedTitle ? <div className="pr-translated"><Hit text={p.translatedTitle} q={mark} /></div> : null}
+      <div className="pr-head">
+        <div className="pr-titles">
+          <h3 className="pr-title"><Hit text={p.title} q={mark} /></h3>
+          {p.translatedTitle ? <div className="pr-translated"><Hit text={p.translatedTitle} q={mark} /></div> : null}
+        </div>
+        <DifficultyBadge score={p.difficulty} />
+      </div>
       <div className="pr-authors"><Hit text={authorLine(p.authors)} q={mark} /></div>
       <div className="pr-facts">
         <span className="pr-id">arXiv:{p.arxivId}</span>
@@ -95,6 +101,7 @@ function PaperRow({ p, mark }: { p: PaperSummary; mark: string }) {
         <span className="dot" />
         <span className={p.sharing === 'personal' ? 'pr-licence personal' : 'pr-licence'}>{p.licenceName}</span>
         {p.withdrawn ? <span className="tag rejected">已撤回</span> : null}
+        <DifficultyBadge score={p.difficulty} />
       </div>
     </Link>
   );
