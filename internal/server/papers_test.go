@@ -195,6 +195,17 @@ func TestLibrarySearchFilterAndSort(t *testing.T) {
 	if ids := paperIDs(t, bob, "/api/my/papers"); len(ids) != 0 {
 		t.Errorf("bob added none: %v", ids)
 	}
+	for path, want := range map[string]string{
+		"/api/papers?limit=1":                 "[2210.03629] 2",
+		"/api/papers?limit=1&offset=1":        "[hep-th/9711200] 2",
+		"/api/papers?limit=1&offset=2":        "[] 2",
+		"/api/papers?limit=1&category=hep-th": "[hep-th/9711200] 1",
+	} {
+		r := bob.mustOK(bob.do("GET", path, nil))
+		if got := fmt.Sprint(paperIDs(t, bob, path), " ", r.json()["total"]); got != want {
+			t.Errorf("%s: %s, want %s", path, got, want)
+		}
+	}
 	cats := bob.mustOK(bob.do("GET", "/api/papers", nil)).list("categories")
 	if len(cats) != 2 {
 		t.Errorf("categories = %v", cats)

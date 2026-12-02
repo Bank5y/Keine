@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -172,27 +173,52 @@ func collect(rows pgx.Rows, err error) ([]Summary, error) {
 	return list, err
 }
 
-// List lists the library for the reader.
-func (s *Service) List(ctx context.Context, userID int64, f Filter) ([]Summary, error) {
+// Window is a page of a list: Limit papers after the first Offset; a
+// Limit of 0 or less is all of them.
+type Window struct{ Limit, Offset int }
+
+// MaxLimit bounds a page of a list.
+const MaxLimit = 100
+
+func (w Window) clause() string {
+	if w.Limit <= 0 {
+		return fmt.Sprintf(" OFFSET %d", max(w.Offset, 0))
+	}
+	return fmt.Sprintf(" LIMIT %d OFFSET %d", min(w.Limit, MaxLimit), max(w.Offset, 0))
+}
+
+// page lists the summaries a query's FROM and WHERE pick, in order, in
+// the window, and how many there are in all.
+func (s *Service) page(ctx context.Context, from, order string, w Window, args ...any) ([]Summary, int, error) {
+	var total int
+	if err := s.db.QueryRow(ctx, "SELECT count(*) "+from, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	list, err := collect(s.db.Query(ctx, "SELECT "+summaryColumns+" "+from+" ORDER BY "+order+w.clause(), args...))
+	return list, total, err
+}
+
+// List lists the library for the reader, a window of it, and how many
+// papers match in all.
+func (s *Service) List(ctx context.Context, userID int64, f Filter, w Window) ([]Summary, int, error) {
 	q := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(strings.TrimSpace(f.Q))
 	order := "p.added_at DESC, p.id DESC"
 	if f.Sort == "submitted" {
 		order = "p.submitted_at DESC, p.id DESC"
 	}
-	return collect(s.db.Query(ctx, "SELECT "+summaryColumns+` FROM papers p
-		WHERE ($2 = '' OR p.categories[1] = $2)
+	// $1, the reader, is for the difficulty in summaryColumns
+	return s.page(ctx, `FROM papers p
+		WHERE ($1::bigint IS NOT NULL) AND ($2 = '' OR p.categories[1] = $2)
 		  AND ($3 = '' OR p.title ILIKE '%' || $3 || '%' OR p.translated_title ILIKE '%' || $3 || '%' OR p.abstract ILIKE '%' || $3 || '%'
-		       OR array_to_string(p.authors, ' ') ILIKE '%' || $3 || '%')
-		ORDER BY `+order, userID, f.Category, q))
+		       OR array_to_string(p.authors, ' ') ILIKE '%' || $3 || '%')`, order, w, userID, f.Category, q)
 }
 
 // Mine lists the reader's papers: the ones they added or marked read,
-// the latest they touched first.
-func (s *Service) Mine(ctx context.Context, userID int64) ([]Summary, error) {
-	return collect(s.db.Query(ctx, "SELECT "+summaryColumns+` FROM papers p
+// the latest they touched first; a window of them, and how many in all.
+func (s *Service) Mine(ctx context.Context, userID int64, w Window) ([]Summary, int, error) {
+	return s.page(ctx, `FROM papers p
 		JOIN paper_readers r ON r.paper_id = p.id AND r.user_id = $1
-		WHERE r.added_at IS NOT NULL OR r.read_at IS NOT NULL
-		ORDER BY greatest(r.added_at, r.read_at, r.position_at) DESC, p.id DESC`, userID))
+		WHERE r.added_at IS NOT NULL OR r.read_at IS NOT NULL`, "greatest(r.added_at, r.read_at, r.position_at) DESC, p.id DESC", w, userID)
 }
 
 // SetPosition keeps the sentence the reader got to.
