@@ -4,6 +4,7 @@
 - **Frontend tests** (pure logic in `web/src/lib`): `npm test` (vitest), next to the code as `*.test.ts`.
 - **Server test helpers** (`newApp`, `uploadCourse`, `publishedCourse`, `addOp`, `putFile`…): `internal/server/helpers_test.go`, `import_test.go` (sample course packages), `draft_test.go`.
 - **Course manifest format** (`course.json`): the validator in `internal/course/manifest.go` is the source of truth.
+- **A paper reads wrong** (a table, a formula, the outline): `docs/paper-rendering.md` says which layer to fix and how to look at the paper in the demo; add each new problem there, cause and fix.
 - **Draft operation format** (what a recorded operation carries, before claiming what the draft API returns): `Op` in `internal/course/draft_ops.go`.
 
 ## Agent skills

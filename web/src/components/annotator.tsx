@@ -30,7 +30,10 @@ export const supported = highlightsSupported;
 // Wide screens keep notes in a rail beside the text (see .docs-notes in
 // styles.css, which shows the rail at the same width); narrower ones show a
 // note in the bar that opens on its annotation.
-export const NOTE_RAIL_MEDIA = '(min-width: 1440px)';
+export const NOTE_RAIL_MEDIA = '(min-width: 1181px)';
+// Where the rail takes the on-page toc's column: the toc is in a tab at the
+// right edge (TocTab) instead. It matches the same range in styles.css.
+export const TOC_TAB_MEDIA = '(min-width: 1181px) and (max-width: 1439.98px)';
 // the gap between stacked cards in the rail
 const CARD_GAP = 8;
 // how far a pinned passage's card reaches past its text, each side

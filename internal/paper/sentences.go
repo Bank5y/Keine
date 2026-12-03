@@ -18,7 +18,7 @@ import (
 // formula, a citation or any other inline element is one unit that a
 // sentence never ends inside; footnotes are left out of the split. The
 // split is UAX #29, with the abbreviations of academic English held
-// together. A sentence becomes <span class="ltx_s" data-s="{paragraph}.s{n}">.
+// together and the source's line breaks read as spaces. A sentence becomes <span class="ltx_s" data-s="{paragraph}.s{n}">.
 
 // abbreviations end a UAX #29 sentence that academic English does not end.
 var abbreviations = []string{
@@ -31,10 +31,15 @@ var abbreviations = []string{
 // enumeration starts a piece that continues the sentence before: "(b)", "(3)".
 var enumeration = regexp.MustCompile(`^\s*\((?:[a-z]|[ivx]{1,4}|\d{1,2})\)`)
 
+// lineBreaks are the source's line breaks in a paragraph's text, which
+// LaTeXML keeps as the author wrapped their lines: UAX #29 ends a sentence
+// at each, so they are split as spaces, byte for byte (the offsets hold).
+var lineBreaks = strings.NewReplacer("\r", " ", "\n", " ")
+
 // splitSentences splits s into sentences, as their end offsets.
 func splitSentences(s string) []int {
 	var ends []int
-	it := sentences.FromString(s)
+	it := sentences.FromString(lineBreaks.Replace(s))
 	for it.Next() {
 		ends = append(ends, it.End())
 	}

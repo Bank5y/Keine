@@ -27,6 +27,9 @@ describe('translated titles', () => {
   it('leaves out the number and the markup', () => {
     expect(plainTitle('<span class="ltx_tag ltx_tag_section">1 </span>引言 &amp; 背景')).toBe('引言 & 背景');
     expect(headingTitles(units)).toEqual({ S1: '引言 & 背景' });
+    // a formula as its TeX, which the outline draws
+    expect(plainTitle('<span class="ltx_tag ltx_tag_subsection">4.1 </span><math id="S4.SS1.m1" class="ltx_Math" alttext="\\mathcal{I}" display="inline"><semantics><mi class="ltx_font_mathcaligraphic">ℐ</mi><annotation encoding="application/x-tex">\\mathcal{I}</annotation></semantics></math>-汇合性：判据定义'))
+      .toBe('$\\mathcal{I}$-汇合性：判据定义');
   });
 });
 

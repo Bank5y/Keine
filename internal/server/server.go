@@ -80,6 +80,10 @@ type Options struct {
 	// TranslationBackoff is how long a full translation waits before it
 	// sends a failed batch again, times the attempt (default 2 seconds).
 	TranslationBackoff time.Duration
+	// RecleanRetry is how long the paper fetcher waits to clean texts
+	// again (paper.Cleaning) after arXiv could not be reached (default a
+	// minute).
+	RecleanRetry time.Duration
 	// DictionaryURL is where ECDICT's ecdict.csv and lemma.en.txt are
 	// downloaded from (default: its GitHub repository at release 1.0.28).
 	DictionaryURL string
@@ -218,6 +222,9 @@ func New(ctx context.Context, opts Options) (*Server, error) {
 		pool.Close()
 		return nil, err
 	}
+	// made before the fetcher, which asks the translators too (a text
+	// cleaned again)
+	s.translating = make(chan struct{}, translatingAtOnce)
 	s.fetchPapersInBackground()
 	// texts and translations made by older rules, before the translations go on
 	if err := s.papers.RefreshTranslations(ctx); err != nil {
@@ -272,7 +279,8 @@ func (s *Server) cutPassagesInBackground() {
 
 // fetchPapersInBackground starts the paper fetcher: it fetches the texts
 // in the queue, one at a time (every request to arXiv goes through one
-// gate anyway), once now and again each time fetchSoon asks.
+// gate anyway), then cleans again those cleaned by an older cleaning, once
+// now and again each time fetchSoon asks.
 func (s *Server) fetchPapersInBackground() {
 	s.fetching = make(chan struct{}, 1)
 	s.fetching <- struct{}{}
@@ -293,6 +301,24 @@ func (s *Server) fetchPapersInBackground() {
 					if !more || s.buildCtx.Err() != nil {
 						break
 					}
+				}
+				// then the texts cleaned by an older cleaning, cleaned again
+				for s.buildCtx.Err() == nil {
+					more, err := s.papers.RecleanNext(s.buildCtx)
+					if err != nil && s.buildCtx.Err() == nil {
+						slog.Warn("paper text not cleaned again", "err", err)
+						// arXiv out of reach a moment: the pass goes on in a minute
+						retry := s.opts.RecleanRetry
+						if retry <= 0 {
+							retry = time.Minute
+						}
+						time.AfterFunc(retry, s.fetchSoon)
+					}
+					if !more || err != nil {
+						break
+					}
+					// its translation may have units to translate again
+					s.translateSoon()
 				}
 			}
 		}

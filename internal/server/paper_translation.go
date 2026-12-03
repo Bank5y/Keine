@@ -289,9 +289,11 @@ func (s *Server) redoPaperTranslation(w http.ResponseWriter, r *http.Request) {
 // translation in the queue and runs it through, once now and again each
 // time translateSoon asks.
 func (s *Server) translatePapersInBackground() {
-	s.translating = make(chan struct{}, translatingAtOnce)
 	for range translatingAtOnce {
-		s.translating <- struct{}{}
+		select { // once now, unless asked already
+		case s.translating <- struct{}{}:
+		default:
+		}
 		s.building.Add(1)
 		go func() {
 			defer s.building.Done()

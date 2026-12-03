@@ -266,7 +266,7 @@ func (s *Service) fetch(ctx context.Context, files storage.Store, textID, paperI
 		v = &version
 	}
 	_, err = s.db.Exec(ctx, `UPDATE paper_texts SET state = 'ready', source = $2, version = $3, html = $4, outline = $5,
-		sentences = $6, marking = $8, error = '', updated_at = $7 WHERE id = $1`,
-		textID, page.From, v, doc.HTML, outline, doc.Sentences, time.Now(), Marking)
+		sentences = $6, marking = $8, cleaning = $9, error = '', updated_at = $7 WHERE id = $1`,
+		textID, page.From, v, doc.HTML, outline, doc.Sentences, time.Now(), Marking, Cleaning)
 	return err
 }

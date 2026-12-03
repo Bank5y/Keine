@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowDown, ArrowLeft, ArrowUp, Check, ChevronLeft, ChevronRight, List, ListTree, Maximize2, Minimize2, PanelLeft } from 'lucide-react';
-import { Annotator } from '@/components/annotator';
+import { Annotator, TOC_TAB_MEDIA } from '@/components/annotator';
 import { Button } from '@/components/ui/button';
 import { Empty } from '@/components/common';
 import { Drawer } from '@/components/drawer';
@@ -16,11 +16,12 @@ import { api } from '@/lib/api';
 import { migrateURL } from '@/lib/annotations';
 import { lessonURL, pad2, readable, type CourseDetail, type LessonItem, type LessonState, type LessonText } from '@/lib/courses';
 import { useReadingProgress } from '@/lib/use-reading-progress';
-import { Link, navigate } from '@/lib/router';
+import { Link } from '@/lib/router';
 import { useHeadings, type Heading } from '@/lib/use-headings';
 import { useScrollFade } from '@/lib/use-scroll-fade';
 import { OnPageSide, OnPageToc, TocTab } from '@/components/on-page-toc';
 import { useLessonBar } from '@/lib/use-lesson-bar';
+import { useMedia } from '@/lib/use-media';
 import { useNarrow } from '@/lib/use-narrow';
 import { cn } from '@/lib/utils';
 import { SubscribeButton } from '@/components/peek';
@@ -44,9 +45,6 @@ const STALE_MS = 300;
 
 
 const WIDE_KEY = 'keine:lesson-wide';
-
-const isField = (t: EventTarget | null) => t instanceof HTMLElement && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName);
-
 
 // one empty list for every render without a lesson, so effects on it stay put
 const NO_HEADINGS: Heading[] = [];
@@ -77,6 +75,7 @@ export function LessonView({ courseId, lessonId }: { courseId: number; lessonId:
   // where a narrow screen's top bar holds the count of the lesson's explorations
   const [barSlot, setBarSlot] = useState<HTMLElement | null>(null);
   const noted = course?.type === 'column';
+  const tocTab = useMedia(TOC_TAB_MEDIA) && noted;
   // how many of the reader's annotations on the current lesson await migration
   const [pending, setPending] = useState<{ lesson: number; n: number } | null>(null);
   const current = lesson?.id === lessonId ? lesson : null;
@@ -113,16 +112,6 @@ export function LessonView({ courseId, lessonId }: { courseId: number; lessonId:
     }).catch((e) => { if (alive) setErr(e.message); }).finally(() => clearTimeout(t));
     return () => { alive = false; clearTimeout(t); document.title = 'Keine'; };
   }, [courseId, lessonId]);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.altKey || e.ctrlKey || e.metaKey || isField(e.target)) return;
-      const to = e.key === 'ArrowLeft' ? prev : (e.key === 'ArrowRight' ? next : null);
-      if (to) navigate(lessonURL(courseId, to.id));
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [courseId, prev, next]);
 
   const onClick = (e: MouseEvent) => {
     const t = e.target as HTMLElement;
@@ -198,7 +187,7 @@ export function LessonView({ courseId, lessonId }: { courseId: number; lessonId:
           ? (headings.length ? onThisPage : <p className="text-ink-3">这一讲没有小标题。</p>)
           : toc}
       </Drawer>
-      {wide && !narrow && headings.length ? <TocTab label={headings.find((h) => h.id === active)?.text ?? '本讲'}>{onThisPage}</TocTab> : null}
+      {(wide || tocTab) && !narrow && headings.length ? <TocTab slim={tocTab} label={headings.find((h) => h.id === active)?.text ?? '本讲'}>{onThisPage}</TocTab> : null}
       {narrow ? null : createPortal(
         <div className="paper-dock lesson-dock">
           <div className="dock-bar">

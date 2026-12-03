@@ -1347,10 +1347,18 @@ a.nb-quote:hover .nq-text { color: var(--ink-accent); }
 .lesson-sheet .op-item.active { background: var(--brand-soft); font-weight: 600; }
 /* a column's notes take a rail between the text and the on-page toc once
    there is room for it (NOTE_RAIL_MEDIA in annotator.tsx) */
-@media (min-width: 1440px) {
-  .main:has(> .contents > .docs.with-notes) { max-width: 1720px; }
+@media (min-width: 1181px) {
+  /* the columns, their gaps and gutters with the text at its full 720: no
+     wider, so the cards stay beside the text */
+  .main:has(> .contents > .docs.with-notes) { max-width: 1536px; }
   .docs.with-notes { --toc-w: 190px; grid-template-columns: 230px minmax(0, 1fr) 220px var(--toc-w); gap: 32px; }
   .docs.with-notes .docs-notes { display: block; position: relative; align-self: stretch; }
+}
+/* with room for the rail but not the toc's column too, the toc goes in the
+   tab at the right edge (TOC_TAB_MEDIA in annotator.tsx) */
+@media (min-width: 1181px) and (max-width: 1439.98px) {
+  .docs.with-notes { --toc-w: 0px; }
+  .docs.with-notes .docs-right { opacity: 0; pointer-events: none; visibility: hidden; }
 }
 
 .side-title { font-family: var(--serif); font-weight: 600; font-size: 17px; line-height: 1.35; padding-bottom: 12px; }
@@ -2477,6 +2485,8 @@ a.rn:hover .t { color: var(--ink-accent); }
    the outline at the right; wide, the text takes the outline's room and
    the outline tucks into a tab at the right edge */
 .main:has(> .contents > .paper-docs) { transition: max-width .4s ease; }
+/* as a lesson's with notes, for a paper's columns and its text at 760 */
+.main:has(> .contents > .paper-docs.with-notes) { max-width: 1526px; }
 .main:has(> .contents > .paper-docs.wide) { max-width: 1720px; }
 .docs.paper-docs { grid-template-columns: 200px minmax(0, 1fr) var(--toc-w); transition: grid-template-columns .4s ease, gap .4s ease; }
 .paper-docs .docs-main { max-width: 760px; transition: max-width .4s ease; }
@@ -2526,7 +2536,7 @@ a.rn:hover .t { color: var(--ink-accent); }
 .paper-text a.ltx_ref { color: var(--ink-accent); }
 .paper-text .ltx_cite a.ltx_ref { text-decoration: none; }
 .paper-text a[href^="http"] { color: var(--ink-accent); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--rule); }
-.paper-text .ltx_figure, .paper-text .ltx_table, .paper-text .ltx_float { margin: 28px 0; text-align: center; overflow-x: auto; }
+.paper-text .ltx_figure, .paper-text .ltx_table, .paper-text .ltx_float { margin: 28px 0; text-align: center; overflow-x: auto; overflow-y: hidden; padding-bottom: 4px; }
 .paper-text img { display: inline-block; max-width: 100%; height: auto; }
 .paper-doc .paper-text img { cursor: zoom-in; }
 .paper-text .ltx_flex_figure { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 12px; }
@@ -2539,8 +2549,16 @@ a.rn:hover .t { color: var(--ink-accent); }
    :where, so a th that is ltx_font_bold stays bold */
 .paper-text :where(th) { font-weight: inherit; }
 /* the one style the cleaner keeps: a colour with a hue the paper gives its
-   text (Reflexion's green ✓, red ✗) */
+   text (Reflexion's green ✓, red ✗), and the background it sets (a
+   \rowcolor, Coordination Avoidance's ℐ-confluent rows): a grey as a shade
+   of the text's colour, so a dark page shades it lighter; a colour as
+   itself, a dark page's a quarter of it */
 .paper-text [style*="--ltx-fg-color"] { color: var(--ltx-fg-color); }
+.paper-text [style*="--ltx-bg-shade"] { background-color: color-mix(in srgb, var(--text) var(--ltx-bg-shade), transparent); }
+.paper-text [style*="--ltx-bg-color"] { background-color: light-dark(var(--ltx-bg-color), color-mix(in srgb, var(--ltx-bg-color) 25%, transparent)); }
+/* a box the paper frames (\fbox: Coordination Avoidance's 6.2 profile) */
+.paper-text .ltx_framed_rectangle { border: 1px solid var(--text-2); padding: 4px; }
+.paper-text .ltx_framed_underline { border-bottom: 1px solid var(--text-2); }
 /* a table LaTeXML lays out in spans (one set in a minipage, as ReAct's prompts) */
 .paper-text span.ltx_tabular { display: table; text-align: left; }
 .paper-text span.ltx_tr { display: table-row; }
@@ -2560,10 +2578,24 @@ a.rn:hover .t { color: var(--ink-accent); }
 .paper-text .ltx_eqn_cell { padding: 2px 0; }
 .paper-text .ltx_eqn_center_padleft, .paper-text .ltx_eqn_center_padright { width: 50%; }
 .paper-text .ltx_eqn_eqno { width: 0; white-space: nowrap; text-align: right; color: var(--text-3); padding-left: 12px; }
-.paper-text .ltx_equation, .paper-text .ltx_equationgroup { display: block; overflow-x: auto; }
+/* an equation stays a table across the column (its padding cells centre
+   it, its number at the right, an align's columns lined up); the box the
+   cleaner wraps it in scrolls it sideways when it is wider than the
+   column, as on a phone, and never up and down: overflow-x alone would
+   make y auto too, and the ink of a tall brace past the formula's box (a
+   few px) would give it a scrollbar */
+.paper-text .ltx_eqn_scroll { margin: 16px 0; overflow-x: auto; overflow-y: hidden; padding-block: 4px; }
+.paper-text .ltx_eqn_scroll > table { margin: 0; }
 .paper-text math, .prose math, .math math { font-size: 1.05em; }
 /* block math, not block: block drops MathML's own layout, which centres it */
 .paper-text math[display="block"], .prose math[display="block"], .math math[display="block"] { display: block math; margin: 12px auto; overflow-x: auto; }
+/* in a paper, a formula set out in an equation's cell is drawn whole, as
+   arXiv draws it: a scroll container's min-content width is none, so the
+   cell, between its two padding cells, squeezed it into a scrolling strip
+   (Coordination Avoidance's appendix). The equation scrolls instead; a
+   block formula on its own scrolls sideways only, as an equation does */
+.paper-text .ltx_eqn_cell > math[display="block"] { overflow: visible; margin: 0 auto; }
+.paper-text :not(.ltx_eqn_cell) > math[display="block"] { overflow-y: hidden; padding-block: 4px; }
 .paper-text .ltx_theorem { margin: 20px 0; padding-left: 14px; border-left: 2px solid var(--rule); }
 .paper-text .ltx_title_theorem { font-size: inherit; margin: 0 0 4px; }
 .paper-text .ltx_proof { margin: 16px 0; }
@@ -2608,7 +2640,7 @@ a.rn:hover .t { color: var(--ink-accent); }
 .paper-preview .paper-text .ltx_figure, .paper-preview .paper-text .ltx_table { margin: 0; }
 .paper-preview .paper-text .ltx_bibblock { display: inline; }
 .paper-preview .ltx_title { margin: 0; font-size: 15px; }
-@media (min-width: 1440px) {
+@media (min-width: 1181px) {
   .docs.paper-docs.with-notes { grid-template-columns: 180px minmax(0, 1fr) 220px var(--toc-w); gap: 32px; }
   .docs.paper-docs.with-notes.wide { grid-template-columns: 100px minmax(0, 1fr) 220px 0px; }
 }
@@ -2644,6 +2676,9 @@ a.rn:hover .t { color: var(--ink-accent); }
 }
 .outline-tab:hover .outline-tab-panel, .outline-tab:focus-within .outline-tab-panel { opacity: 1; transition-delay: 0s; }
 .outline-tab:hover .outline-tab-face, .outline-tab:focus-within .outline-tab-face { opacity: 0; transition-delay: 0s; }
+/* beside the rail only its icon shows, in the margin, clear of the cards */
+.outline-tab.slim .outline-tab-face { padding: 8px 10px; }
+.outline-tab.slim .outline-tab-face > span { display: none; }
 @keyframes outline-tab-in { from { opacity: 0; transform: translateX(100%); } }
 @media (max-width: 1180px) { .outline-tab { display: none; } }
 
@@ -2660,7 +2695,7 @@ a.rn:hover .t { color: var(--ink-accent); }
   .lesson-docs.wide .docs-left > :not(.back) { display: none; }
   .lesson-docs.wide .docs-right { opacity: 0; pointer-events: none; visibility: hidden; }
 }
-@media (min-width: 1440px) { .docs.lesson-docs.with-notes.wide { grid-template-columns: 100px minmax(0, 1fr) 220px 0px; } }
+@media (min-width: 1181px) { .docs.lesson-docs.with-notes.wide { grid-template-columns: 100px minmax(0, 1fr) 220px 0px; } }
 @media (max-width: 1180px) { .lesson-dock { display: none; } }
 
 /* the glass dock at the bottom right of a paper */

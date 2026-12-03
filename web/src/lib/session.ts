@@ -56,8 +56,11 @@ export async function readNotice() {
   if (current) set({ ...current, aiNoticeRead: true });
 }
 
+// login signs in, then loads the reader as a page load does: the sign-in's
+// answer is the bare account, without what only /api/me says (aiAvailable…).
 export async function login(username: string, password: string) {
-  set(await api<User>('POST', '/api/session', { provider: 'password', username, password }));
+  await api('POST', '/api/session', { provider: 'password', username, password });
+  await loadUser();
 }
 
 export async function logout() {

@@ -1,5 +1,6 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import { TextQuote } from 'lucide-react';
+import { MathText } from '@/components/math-text';
 import type { Attachment, Question } from '@/lib/explorations';
 import { quoteTag, readQuestion, toQuestion, type Piece, type Quote } from '@/lib/quotes';
 import { cn } from '@/lib/utils';
@@ -130,15 +131,17 @@ export function QuoteField({ handle, placeholder, label, turnNo, onChange, onEnt
   );
 }
 
-// QuoteTag is a quote as a question shows it, its whole text on hover.
+// QuoteTag is a quote as a question shows it, its whole text on hover, its
+// formulas drawn.
 export function QuoteTag({ a, turnNo }: { a: Attachment; turnNo: TurnNo }) {
   const tag = quoteTag(a, turnNo);
-  return <span className={cn('dlg-quote', tag.short ? 'short' : 'long')} title={a.text}>{tag.short ? null : <TextQuote aria-hidden />}<span>{tag.label}</span></span>;
+  return <span className={cn('dlg-quote', tag.short ? 'short' : 'long')} title={a.text}>{tag.short ? null : <TextQuote aria-hidden />}<span><MathText text={tag.label} /></span></span>;
 }
 
 // QuotedWords are a question's words with its quotes back where they were
-// put; the selections it carried unquoted are shown apart (readQuestion).
+// put, their formulas drawn; the selections it carried unquoted are shown
+// apart (readQuestion).
 export function QuotedWords({ question, turnNo }: { question: Question; turnNo: TurnNo }) {
   const { pieces } = readQuestion(question);
-  return <>{pieces.map((p, i) => (typeof p === 'string' ? <span key={i}>{p}</span> : <QuoteTag key={i} a={p} turnNo={turnNo} />))}</>;
+  return <>{pieces.map((p, i) => (typeof p === 'string' ? <span key={i}><MathText text={p} /></span> : <QuoteTag key={i} a={p} turnNo={turnNo} />))}</>;
 }

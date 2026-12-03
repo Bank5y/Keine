@@ -59,6 +59,7 @@ func Clean(page []byte, src func(name string) string) (Doc, error) {
 	article.Attr = []html.Attribute{{Key: "class", Val: ltxClasses(attr(article, "class"))}}
 	sanitize(article)
 	markConversionErrors(article)
+	wrapEquations(article)
 	doc.Assets = renameAssets(article, src)
 	wrapLooseParagraphs(article)
 	doc.Sentences = markSentences(article)
@@ -233,9 +234,14 @@ func sanitizeElement(parent, c *html.Node) {
 		case k == "src" && tag == "img":
 			attrs = append(attrs, a)
 		case k == "style" && c.Namespace == "":
-			if col := textColour(a.Val); col != "" {
-				attrs = append(attrs, html.Attribute{Key: "style", Val: "--ltx-fg-color:" + col})
+			if st := keptStyle(a.Val, inheritedBackground(parent)); st != "" {
+				attrs = append(attrs, html.Attribute{Key: "style", Val: st})
 			}
+		case c.Namespace == "math" && k == "mathsize":
+			// the paper's size (\footnotesize in an appendix): gone, as the
+			// text's own font-size is, or a formula would be smaller than the
+			// words around it
+		case c.Namespace == "math" && (k == "minsize" || k == "maxsize") && belowOne(a.Val):
 		case keep[k]:
 			attrs = append(attrs, a)
 		}
@@ -245,14 +251,20 @@ func sanitizeElement(parent, c *html.Node) {
 }
 
 // markConversionErrors shows what LaTeXML could not convert for what it
-// is: a formula it could not parse as its TeX, a macro it did not know with
-// a note saying so.
+// is: a formula it could not draw as its TeX, a macro it did not know with
+// a note saying so. A formula LaTeXML only could not parse (an unbalanced
+// bracket, as Coordination Avoidance's appendix has) is drawn all the
+// same, as LaTeXML set it; one holding an error (a macro it did not know)
+// shows its TeX. In any formula drawn, the OPEN and CLOSE LaTeXML puts for
+// a bracket its TeX does not balance go.
 func markConversionErrors(n *html.Node) {
 	for c := n.FirstChild; c != nil; {
 		next := c.NextSibling
 		if c.Type == html.ElementNode {
 			switch {
-			case c.Data == "math" && hasClass(c, "ltx_math_unparsed"):
+			case c.Data == "math" && (!hasClass(c, "ltx_math_unparsed") || !holdsError(c)):
+				dropFencePlaceholders(c)
+			case c.Data == "math":
 				code := &html.Node{Type: html.ElementNode, Data: "code", DataAtom: atom.Code,
 					Attr: []html.Attribute{{Key: "class", Val: "ltx_tex"}, {Key: "title", Val: "此处公式转换失败，显示 TeX 原文"}}}
 				code.AppendChild(&html.Node{Type: html.TextNode, Data: "$" + attr(c, "alttext") + "$"})
@@ -262,6 +274,52 @@ func markConversionErrors(n *html.Node) {
 				setAttr(c, "title", "此处转换失败")
 			default:
 				markConversionErrors(c)
+			}
+		}
+		c = next
+	}
+}
+
+// wrapEquations puts each equation LaTeXML sets as a table (a numbered
+// one, an align) in a box of its own, div.ltx_eqn_scroll: the table stays
+// as wide as the column, centring the formula and its number at the right,
+// and the box scrolls it sideways when it is wider (a phone). A table
+// scrolling itself would have to be a block, and its rows would shrink to
+// a table of their own at the left.
+func wrapEquations(n *html.Node) {
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type != html.ElementNode {
+			continue
+		}
+		if c.DataAtom == atom.Table && (hasClass(c, "ltx_equation") || hasClass(c, "ltx_equationgroup")) &&
+			n.DataAtom != atom.P && n.DataAtom != atom.Span && !hasClass(n, "ltx_eqn_scroll") {
+			box := &html.Node{Type: html.ElementNode, Data: "div", DataAtom: atom.Div, Attr: []html.Attribute{{Key: "class", Val: "ltx_eqn_scroll"}}}
+			n.InsertBefore(box, c)
+			n.RemoveChild(c)
+			box.AppendChild(c)
+			c = box
+			continue
+		}
+		wrapEquations(c)
+	}
+}
+
+// holdsError tells whether a formula holds what LaTeXML could not convert.
+func holdsError(m *html.Node) bool {
+	return find(m, func(n *html.Node) bool { return n.Data == "merror" || hasClass(n, "ltx_ERROR") }) != nil
+}
+
+// dropFencePlaceholders takes out of a formula the OPEN and CLOSE LaTeXML
+// writes for a bracket its TeX does not balance: the paper shows none.
+func dropFencePlaceholders(n *html.Node) {
+	for c := n.FirstChild; c != nil; {
+		next := c.NextSibling
+		if c.Type == html.ElementNode {
+			if t := c.FirstChild; c.Data == "mo" && attr(c, "fence") == "true" && t != nil && t == c.LastChild &&
+				t.Type == html.TextNode && (t.Data == "OPEN" || t.Data == "CLOSE") {
+				n.RemoveChild(c)
+			} else {
+				dropFencePlaceholders(c)
 			}
 		}
 		c = next
@@ -554,13 +612,22 @@ func TextOf(stored string) string {
 	return PlainText(root)
 }
 
-// textColour is the colour a style gives its text (LaTeXML's
-// --ltx-fg-color, or color), as #rrggbb, when it is a hex colour with a
-// hue: the one inline style kept, as a paper's green ✓ and red ✗ say
-// something. A grey goes (black in the paper, it would vanish on a dark
-// page), as does anything else the style holds.
-func textColour(style string) string {
-	col := ""
+// keptStyle is what Keine keeps of an element's style (the one inline
+// style it keeps), in LaTeXML's own custom properties, which the reader's
+// style sheet draws:
+//   - the colour the paper gives its text (--ltx-fg-color, or color), when
+//     it has a hue: a paper's green ✓ and red ✗ say something (Reflexion).
+//     A grey goes: black in the paper, it would vanish on a dark page;
+//   - the colour it puts behind it (--ltx-bg-color, or background-color:
+//     a \rowcolor, a \colorbox), unless the element is inside one of the
+//     same (LaTeXML sets a row's on its cells' text too). A grey is kept as
+//     a shade (--ltx-bg-shade, how much darker than white, at most 30%), so
+//     a dark page shades it lighter, as Coordination Avoidance's tables
+//     mark their ℐ-confluent rows; a colour as itself.
+//
+// inherited is the background the element is inside, as keptStyle gave it.
+func keptStyle(style, inherited string) string {
+	fg, bg := "", ""
 	for _, decl := range strings.Split(style, ";") {
 		k, v, ok := strings.Cut(decl, ":")
 		if !ok {
@@ -568,26 +635,89 @@ func textColour(style string) string {
 		}
 		switch strings.ToLower(strings.TrimSpace(k)) {
 		case "--ltx-fg-color", "color":
-			col = strings.ToLower(strings.TrimSpace(v))
+			fg = strings.ToLower(strings.TrimSpace(v))
+		case "--ltx-bg-color", "background-color":
+			bg = strings.ToLower(strings.TrimSpace(v))
 		}
 	}
-	if len(col) == 4 && col[0] == '#' { // #rgb
+	var out []string
+	if rgb, ok := hexColour(fg); ok && hasHue(rgb) {
+		out = append(out, "--ltx-fg-color:"+hex6(rgb))
+	}
+	if b := background(bg); b != "" && b != inherited {
+		out = append(out, b)
+	}
+	return strings.Join(out, ";")
+}
+
+// background is a background colour as keptStyle keeps it, or "": white
+// (the page's), or not a hex colour.
+func background(col string) string {
+	rgb, ok := hexColour(col)
+	if !ok {
+		return ""
+	}
+	if hasHue(rgb) {
+		return "--ltx-bg-color:" + hex6(rgb)
+	}
+	shade := min((255-(rgb[0]+rgb[1]+rgb[2])/3)*100/255, 30)
+	if shade == 0 {
+		return ""
+	}
+	return "--ltx-bg-shade:" + strconv.Itoa(shade) + "%"
+}
+
+// inheritedBackground is the background n is inside, as keptStyle kept
+// it: n and its ancestors are cleaned before what they hold.
+func inheritedBackground(n *html.Node) string {
+	for ; n != nil; n = n.Parent {
+		if n.Type != html.ElementNode {
+			continue
+		}
+		for _, decl := range strings.Split(attr(n, "style"), ";") {
+			if strings.HasPrefix(decl, "--ltx-bg-") {
+				return decl
+			}
+		}
+	}
+	return ""
+}
+
+// hexColour reads #rgb or #rrggbb.
+func hexColour(col string) ([3]int, bool) {
+	var rgb [3]int
+	if len(col) == 4 && col[0] == '#' {
 		col = string([]byte{'#', col[1], col[1], col[2], col[2], col[3], col[3]})
 	}
 	if len(col) != 7 || col[0] != '#' {
-		return ""
+		return rgb, false
 	}
-	var rgb [3]int
 	for i := range rgb {
 		v, err := strconv.ParseUint(col[1+2*i:3+2*i], 16, 8)
 		if err != nil {
-			return ""
+			return rgb, false
 		}
 		rgb[i] = int(v)
 	}
-	lo, hi := min(rgb[0], rgb[1], rgb[2]), max(rgb[0], rgb[1], rgb[2])
-	if hi-lo < 48 {
-		return ""
+	return rgb, true
+}
+
+func hasHue(rgb [3]int) bool {
+	return max(rgb[0], rgb[1], rgb[2])-min(rgb[0], rgb[1], rgb[2]) >= 48
+}
+
+func hex6(rgb [3]int) string { return fmt.Sprintf("#%02x%02x%02x", rgb[0], rgb[1], rgb[2]) }
+
+// belowOne tells whether a MathML size is a relative one under 1 (0.7em,
+// 70%): the paper's smaller face, not a \big bracket.
+func belowOne(v string) bool {
+	v = strings.TrimSpace(v)
+	num, scale := strings.TrimSuffix(v, "em"), 1.0
+	if strings.HasSuffix(v, "%") {
+		num, scale = strings.TrimSuffix(v, "%"), 100
+	} else if num == v {
+		return false
 	}
-	return col
+	f, err := strconv.ParseFloat(num, 64)
+	return err == nil && f/scale < 1
 }

@@ -13,6 +13,25 @@ describe('formulas in an assistant reply', () => {
     expect(splitMath('$ x $ 不算')).toEqual(['$ x $ 不算']);
   });
 
+  it('writes a math alphabet in Unicode\'s letters, as a paper has them', () => {
+    expect(texToMathML('\\mathcal{I}', false)).toContain('<mi>ℐ</mi>');
+    expect(texToMathML('\\mathcal{A}', false)).toContain('<mi>𝒜</mi>');
+    expect(texToMathML('\\mathbb{R}^n', false)).toContain('<mi>ℝ</mi>');
+    expect(texToMathML('\\mathbf{x1}', false)).toMatch(/<mi>𝐱<\/mi><mn>𝟏<\/mn>/);
+    // a letter with no Unicode form in its alphabet is left to mathvariant
+    expect(texToMathML('\\mathcal{1}', false)).toContain('mathvariant="script"');
+    expect(texToMathML('\\mathrm{d}', false)).toContain('mathvariant="normal"');
+  });
+
+  it('writes \\hat\'s and \\tilde\'s mark as an accent, not ASCII\'s ^ and ~', () => {
+    expect(texToMathML('\\hat{A}', false)).toContain('<mo>\u02c6</mo></mover>');
+    expect(texToMathML('\\mathcal{\\hat{A}}', false)).toContain('<mi>𝒜</mi><mo>\u02c6</mo></mover>');
+    expect(texToMathML('\\tilde{x}', false)).toContain('<mo>\u02dc</mo></mover>');
+    expect(texToMathML('x^2 \\sim y', false)).not.toMatch(/\u02c6|\u02dc/);
+    // an accent before another mark set over (not an accent) leaves that one be
+    expect(texToMathML('\\bar{x}\\overset{\\wedge}{y}', false)).not.toMatch(/\u02c6/);
+  });
+
   it('writes TeX as MathML, inline or as a block', () => {
     expect(texToMathML('x^2', false)).toMatch(/^<math[^>]*><semantics>/);
     expect(texToMathML('x^2', true)).toContain('display="block"');
