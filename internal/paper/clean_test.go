@@ -142,7 +142,7 @@ func TestCleanKeepsNothingThatRuns(t *testing.T) {
 <math alttext="h_t" display="inline" onmouseover="x()"><semantics><mi>h</mi><annotation-xml><svg onload="x()"></svg></annotation-xml><annotation encoding="application/x-tex">h_t</annotation></semantics></math></p></div>
 <svg><script>alert(1)</script><use href="#x"/><g onclick="x()"><path d="M0 0"/></g></svg>
 <custom-el>kept text</custom-el><object data="x.swf"></object>
-<p class="ltx_p"><math class="ltx_Math ltx_math_unparsed" alttext="\\setmathfont{x}"><mi>x</mi></math> and <span class="ltx_ERROR undefined">\\foo</span>.</p>
+<p class="ltx_p"><math class="ltx_Math ltx_math_unparsed" alttext="\\setmathfont{x}"><merror class="ltx_ERROR undefined"><mtext>\\setmathfont</mtext></merror><mi>x</mi></math> and <span class="ltx_ERROR undefined">\\foo</span>.</p>
 </section></article></body></html>`
 	d, err := Clean([]byte(evil), func(n string) string { return "/files/" + n })
 	if err != nil {
@@ -173,6 +173,10 @@ func TestSplitSentences(t *testing.T) {
 		"Tools, data, etc. They help.":              {"Tools, data, etc. ", "They help."},
 		"Tools, data, etc. are kept.":               {"Tools, data, etc. are kept."},
 		"It is final. Not al. done.":                {"It is final. ", "Not al. done."},
+		// a line break in the paper's source is no sentence end (HAT's appendix)
+		"For the reader\nfamiliar with it, it is easy. Next one.": {"For the reader\nfamiliar with it, it is easy. ", "Next one."},
+		"It ends here.\nThe next one starts.":                     {"It ends here.\n", "The next one starts."},
+		"Over two\r\nlines.":                                      {"Over two\r\nlines."},
 	}
 	for in, want := range cases {
 		var got []string
@@ -263,5 +267,78 @@ func TestCleanKeepsTextColour(t *testing.T) {
 		if strings.Contains(d.HTML, bad) {
 			t.Errorf("kept %q:\n%s", bad, d.HTML)
 		}
+	}
+}
+
+// A background the paper sets (Coordination Avoidance's \rowcolor on its
+// ℐ-confluent rows) is kept once, on the row, not again on each cell's
+// text: a grey as a shade a dark page can draw lighter, a colour as
+// itself; white, or a colour not in hex, goes.
+func TestCleanKeepsBackground(t *testing.T) {
+	page := `<html><body><article class="ltx_document"><section id="S1" class="ltx_section">
+<table class="ltx_tabular">
+<tr class="ltx_tr" id="r1" style="--ltx-bg-color:#EBEBEB;"><td class="ltx_td" id="c1"><span class="ltx_text" id="t1" style="font-size:70%;--ltx-bg-color:#EBEBEB;">Yes</span></td></tr>
+<tr class="ltx_tr" id="r2"><td class="ltx_td" id="c2" style="background-color:#FFFF99"><span class="ltx_text" id="t2" style="--ltx-bg-color:#ffff99">hi</span></td></tr>
+<tr class="ltx_tr" id="r3"><td class="ltx_td"><span class="ltx_text" id="t3" style="--ltx-bg-color:#000000;--ltx-fg-color:#FFFFFF">inverse</span></td>
+<td class="ltx_td"><span class="ltx_text" id="t4" style="--ltx-bg-color:#FFFFFF">white</span></td>
+<td class="ltx_td"><span class="ltx_text" id="t5" style="--ltx-bg-color:gray">named</span></td></tr>
+</table></section></article></body></html>`
+	d, err := Clean([]byte(page), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, good := range []string{`id="r1" style="--ltx-bg-shade:7%"`, `id="c2" style="--ltx-bg-color:#ffff99"`, `id="t3" style="--ltx-bg-shade:30%"`} {
+		if !strings.Contains(d.HTML, good) {
+			t.Errorf("lost %q:\n%s", good, d.HTML)
+		}
+	}
+	if n := strings.Count(d.HTML, "style="); n != 3 {
+		t.Errorf("%d styles kept, want 3 (r1, c2, t3):\n%s", n, d.HTML)
+	}
+}
+
+// A formula LaTeXML could not parse but set all the same (an unbalanced
+// bracket in Coordination Avoidance's appendix) is drawn, the OPEN it puts
+// for the missing bracket left out (from a parsed one's too); its size, the paper's \footnotesize,
+// goes with the text's, a \big bracket's stays.
+func TestCleanDrawsAnUnparsedFormula(t *testing.T) {
+	page := `<html><body><article class="ltx_document"><section id="S1" class="ltx_section"><div class="ltx_para"><p class="ltx_p">
+<span style="font-size:70%;">but </span><math id="m1" class="ltx_math_unparsed" alttext="I(S_{1})\sqcup S_{2})" display="inline"><semantics><mrow><mo fence="true" rspace="0em">OPEN</mo><mi mathsize="0.700em">I</mi><mo maxsize="0.700em" minsize="0.700em">(</mo><mo maxsize="1.200em" minsize="1.200em">)</mo><mo>OPEN</mo></mrow><annotation encoding="application/x-tex">x</annotation></semantics></math>
+<math id="m2" class="ltx_Math" alttext="a)" display="inline"><mrow><mi>a</mi><mo fence="true" lspace="0em">CLOSE</mo></mrow></math>.</p></div></section></article></body></html>`
+	d, err := Clean([]byte(page), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, good := range []string{`<math id="m1" class="ltx_math_unparsed"`, `<mi>I</mi>`, `<mo>(</mo>`, `<mo maxsize="1.200em" minsize="1.200em">)</mo>`, `<mo>OPEN</mo>`} {
+		if !strings.Contains(d.HTML, good) {
+			t.Errorf("lost %q:\n%s", good, d.HTML)
+		}
+	}
+	for _, bad := range []string{`fence="true"`, "0.700em", "ltx_tex", "CLOSE"} {
+		if strings.Contains(d.HTML, bad) {
+			t.Errorf("kept %q:\n%s", bad, d.HTML)
+		}
+	}
+}
+
+// An equation set as a table is put in a box of its own, which scrolls it
+// when it is wider than the column; a group's rows, also ltx_equation,
+// stay in their table.
+func TestCleanBoxesEquations(t *testing.T) {
+	page := `<html><body><article class="ltx_document"><section id="S1" class="ltx_section"><div class="ltx_para" id="S1.p1"><p class="ltx_p" id="S1.p1.1">Consider:</p>
+<table id="E1" class="ltx_equation ltx_eqn_table"><tbody><tr class="ltx_equation ltx_eqn_row"><td class="ltx_eqn_cell"><math alttext="x"><mi>x</mi></math></td></tr></tbody></table>
+<table id="EG1" class="ltx_equationgroup ltx_eqn_align ltx_eqn_table"><tbody id="E2"><tr class="ltx_equation ltx_eqn_row"><td class="ltx_eqn_cell"><math alttext="y"><mi>y</mi></math></td></tr></tbody></table>
+</div></section></article></body></html>`
+	d, err := Clean([]byte(page), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, good := range []string{`<div class="ltx_eqn_scroll"><table id="E1"`, `<div class="ltx_eqn_scroll"><table id="EG1"`, `<tbody id="E2"><tr class="ltx_equation ltx_eqn_row">`} {
+		if !strings.Contains(d.HTML, good) {
+			t.Errorf("lost %q:\n%s", good, d.HTML)
+		}
+	}
+	if n := strings.Count(d.HTML, "ltx_eqn_scroll"); n != 2 {
+		t.Errorf("%d boxes, want 2:\n%s", n, d.HTML)
 	}
 }

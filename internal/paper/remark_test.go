@@ -1,6 +1,7 @@
 package paper
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -47,6 +48,31 @@ func TestRemarkingAnOldTextTakesATableOutOfItsSentence(t *testing.T) {
 	}
 }
 
+// TestRemarkingAnOldTextJoinsTheLinesOfASentence: a text marked when a
+// line break in the paper's source ended a sentence (HAT's appendix: "Our"
+// a sentence of its own) is marked as now: the lines of a sentence one.
+func TestRemarkingAnOldTextJoinsTheLinesOfASentence(t *testing.T) {
+	old := `<article class="ltx_document"><section id="A1" class="ltx_appendix"><p id="A1.p1" class="ltx_p"><span class="ltx_s" data-s="A1.p1.s1">We define it. </span><span class="ltx_s" data-s="A1.p1.s2">Our
+</span><span class="ltx_s" data-s="A1.p1.s3">formalism is Adya’s. </span><span class="ltx_s" data-s="A1.p1.s4">It ends.</span></p></section></article>`
+	got, n, err := Remark(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ss := sentencesOf(t, Doc{HTML: got})
+	want := map[string]string{"A1.p1.s1": "We define it.", "A1.p1.s2": "Our formalism is Adya’s.", "A1.p1.s3": "It ends."}
+	if n != len(want) || len(ss) != len(want) {
+		t.Errorf("%d sentences: %q", n, ss)
+	}
+	for id, text := range want {
+		if ss[id] != text {
+			t.Errorf("%s = %q, want %q", id, ss[id], text)
+		}
+	}
+	if TextOf(got) != TextOf(old) {
+		t.Errorf("the text changed: %q", TextOf(got))
+	}
+}
+
 // TestUnitsKeptAcrossARemarking: a unit sent as before keeps what it has;
 // one that changed or is new is to translate, at the site's cost.
 func TestUnitsKeptAcrossARemarking(t *testing.T) {
@@ -69,5 +95,25 @@ func TestUnitsKeptAcrossARemarking(t *testing.T) {
 		if u.State != "pending" || u.Payer != nil || u.Result != nil || u.Round != 2 {
 			t.Errorf("%s: %+v", u.Unit.ID, u)
 		}
+	}
+}
+
+// TestATranslationKeptAcrossACleaning: a unit whose text is sent as before
+// but whose formula is cleaned otherwise keeps its translation, the new
+// formula in it, at no cost.
+func TestATranslationKeptAcrossACleaning(t *testing.T) {
+	was, now := `<math alttext="x"><mi mathsize="0.700em">x</mi></math>`, `<math alttext="x"><mi>x</mi></math>`
+	sentences := []SourceSentence{{ID: "A1.p1.s1", Text: "Let ⟦m1⟧ be it."}}
+	old := map[string]StoredUnit{"A1.p1": {
+		Unit:  TranslationUnit{ID: "A1.p1", Kind: UnitParagraph, Sentences: sentences, Marks: map[string]string{"⟦m1⟧": was}},
+		State: "done", Result: []byte(`{"sentences":[{"id":"A1.p1.s1","html":"设` + strings.ReplaceAll(was, `"`, `\"`) + `为它。"}]}`), Round: 1}}
+	unit := TranslationUnit{ID: "A1.p1", Kind: UnitParagraph, Sentences: sentences, Marks: map[string]string{"⟦m1⟧": now}}
+	got := KeepUnits(old, []TranslationUnit{unit}, 1)
+	if got[0].State != "done" || got[0].Unit.Marks["⟦m1⟧"] != now {
+		t.Fatalf("not kept: %+v", got[0])
+	}
+	var tr TranslatedUnit
+	if err := json.Unmarshal(got[0].Result, &tr); err != nil || tr.Sentences[0].HTML != "设"+now+"为它。" {
+		t.Errorf("translation: %s, %v", got[0].Result, err)
 	}
 }

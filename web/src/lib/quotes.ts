@@ -4,6 +4,7 @@
 // in order, its text marking where each sits with MARK.
 
 import type { Attachment, Question } from '@/lib/explorations';
+import { splitMath } from '@/lib/math';
 
 // MARK is where a quote sits in a question's text: the object replacement
 // character, which nobody types
@@ -57,5 +58,25 @@ export function quoteTag(a: Attachment, turnNo: (turn: number) => number | null)
   if ([...text].length <= SHORT && !/\n/.test(text)) return { short: true, label: text };
   const n = a.turn == null ? null : turnNo(a.turn);
   if (n != null && a.start != null && a.end != null) return { short: false, label: `R${n} #${a.start + 1}–${a.end}` };
-  return { short: false, label: `「${[...text].slice(0, 7).join('')}…」` };
+  return { short: false, label: `「${startOf(text, 7)}…」` };
+}
+
+// startOf is the start of a text, about n characters of it, a formula
+// ($…$) never cut: whole, as so many characters as it is drawn wide
+// (FORMULA_WIDTH), so the tag draws it and not a piece of its TeX.
+const FORMULA_WIDTH = 3;
+function startOf(text: string, n: number): string {
+  let out = '';
+  for (const p of splitMath(text)) {
+    if (n <= 0) break;
+    if (typeof p === 'string') {
+      const cs = [...p].slice(0, n);
+      out += cs.join('');
+      n -= cs.length;
+    } else {
+      out += p.display ? `$$${p.tex}$$` : `$${p.tex}$`;
+      n -= FORMULA_WIDTH;
+    }
+  }
+  return out;
 }

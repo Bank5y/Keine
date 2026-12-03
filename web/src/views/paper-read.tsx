@@ -4,7 +4,7 @@ import { ArrowLeft, Check, Languages, List, Maximize2, Minimize2, Replace, Rows2
 import { OnPageSide, OnPageToc, TocTab, type TocItem } from '@/components/on-page-toc';
 import { Lightbox, openPicture, type Picture } from '@/components/zoom';
 import { toast } from 'sonner';
-import { Annotator, type LookupArgs, type Mapped, type Placeable } from '@/components/annotator';
+import { Annotator, TOC_TAB_MEDIA, type LookupArgs, type Mapped, type Placeable } from '@/components/annotator';
 import { LookupCard } from '@/components/lookup-card';
 import { Empty } from '@/components/common';
 import { Drawer } from '@/components/drawer';
@@ -15,6 +15,7 @@ import { activeSection, entryLabel, flatOutline, previewKind, type OutlineEntry,
 import { arxivURL, fetchingText, SECTION_DELAY, SECTION_EVENT, textSource, type PaperDetail, type TextStatus } from '@/lib/papers';
 import { Link } from '@/lib/router';
 import { useLessonBar } from '@/lib/use-lesson-bar';
+import { useMedia } from '@/lib/use-media';
 import { useNarrow } from '@/lib/use-narrow';
 import { nearest } from '@/lib/hover-near';
 import { cn } from '@/lib/utils';
@@ -62,6 +63,7 @@ export function PaperReadView({ id }: { id: number }) {
   // the original, unless a link asks for the translation (an annotation made on it, from the notes page)
   const [chosen, setChosen] = useState<View>(() => (new URLSearchParams(location.search).get('view') === 'translated' ? 'translated' : 'original'));
   const [wide, setWide] = useState(() => localStorage.getItem(WIDE_KEY) === '1');
+  const tocTab = useMedia(TOC_TAB_MEDIA);
   // the translated views need a translation that has started
   const view: View = tr.units ? chosen : 'original';
   const align = useMemo(() => alignment(tr.units ?? []), [tr.units]);
@@ -229,7 +231,7 @@ export function PaperReadView({ id }: { id: number }) {
       <aside className="docs-notes" ref={setRail} aria-label="笔记" />
       <OnPageSide label="目录">{text ? outlineNav : null}</OnPageSide>
       {/* over the page, out of its entrance animation's transform, which would hold them */}
-      {text && wide && !narrow ? <TocTab label={activeLabel}>{outlineNav}</TocTab> : null}
+      {text && (wide || tocTab) && !narrow ? <TocTab slim={tocTab} label={activeLabel}>{outlineNav}</TocTab> : null}
       <Drawer open={drawer} onOpenChange={setDrawer} side="right" title="目录">{outlineNav}</Drawer>
       {text ? createPortal(<Dock view={view} onChoose={choose} t={tr.view} onStart={tr.start} onUpdate={tr.update} wide={wide} onWide={narrow ? null : () => widen(!wide)} onToc={narrow ? null : () => setDrawer(true)} slot={setDockSlot} />, document.body) : null}
       {lightbox ? <Lightbox picture={lightbox} onClose={() => setLightbox(null)} /> : null}

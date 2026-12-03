@@ -54,6 +54,11 @@ describe('quoteTag', () => {
     expect(quoteTag({ kind: 'selection', text: '第一行\n第二行', turn: 7, start: 0, end: 7 }, turnNo)).toMatchObject({ short: false });
   });
 
+  it('never cuts a formula in a passage\'s start', () => {
+    const text = '$\\mathcal{\\hat{A}}=\\mathcal{A}\\cup\\mathcal{L}$ 是扩展后的动作空间，包含语言';
+    expect(quoteTag({ kind: 'selection', text }, turnNo).label).toBe('「$\\mathcal{\\hat{A}}=\\mathcal{A}\\cup\\mathcal{L}$ 是扩展…」');
+  });
+
   it('shortens a passage to its start when where it came from is unknown', () => {
     expect(quoteTag({ kind: 'selection', text: '这是一段很长的回复内容，超过了直接显示的长度' }, turnNo)).toEqual({ short: false, label: '「这是一段很长的…」' });
     expect(quoteTag({ kind: 'selection', text: '这是一段很长的回复内容，超过了直接显示的长度', turn: 99, start: 0, end: 22 }, turnNo).label).toBe('「这是一段很长的…」');

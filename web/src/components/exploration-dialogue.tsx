@@ -498,13 +498,14 @@ function TurnView({ d, node, turn: t, first, last, busy, full, forking, turnNo, 
 }
 
 // Asked is a question as asked: the selections it carried unquoted above
-// it, the passages it quoted as tags among its words.
+// it, the passages it quoted as tags among its words; formulas drawn (a
+// paper's selection holds its formulas as $TeX$).
 function Asked({ question: q, kind, turnNo }: { question: Question; kind: NodeKind; turnNo: TurnNo }) {
   const { above } = readQuestion(q);
   return (
     <div className="dlg-asked">
       <div className="dlg-asked-bubble">
-        {above.map((a, i) => <div key={i} className={cn('dlg-fragment', `kind-${kind}`)}><small>选中片段</small>「{a.text}」</div>)}
+        {above.map((a, i) => <div key={i} className={cn('dlg-fragment', `kind-${kind}`)}><small>选中片段</small>「<MathText text={a.text} />」</div>)}
         {q.text ? <span><QuotedWords question={q} turnNo={turnNo} /></span> : null}
       </div>
     </div>

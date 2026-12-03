@@ -27,8 +27,9 @@ import (
 // by. A text is frozen once fetched (ADR 0018), but its sentences are
 // marked again when the marking changes, so it reads and translates as one
 // fetched now: 2 keeps a table set in a paragraph out of its sentences and
-// marks its cells' own paragraphs (ReAct's C.1 prompts).
-const Marking = 2
+// marks its cells' own paragraphs (ReAct's C.1 prompts); 3 ends no
+// sentence at a line break of the paper's source (HAT's appendix).
+const Marking = 3
 
 // Remark marks a stored text's sentences again, as Clean marks them now:
 // the old marks undone, the text left as it was. It tells how many
@@ -86,20 +87,58 @@ type StoredUnit struct {
 	Prompt string
 }
 
-// KeepUnits are a translation's units after its text is marked again:
-// units, each keeping what the old one of its id has when it is sent as
-// before; one that changed, or is new, is to translate at the site's cost,
-// in the round.
+// KeepUnits are a translation's units after its text is marked or cleaned
+// again: units, each keeping what the old one of its id has when it is
+// sent as before. One whose text is sent as before but whose placeholders
+// stand for other markup (a formula cleaned again) keeps its translation,
+// the new markup in it. One that changed, or is new, is to translate at
+// the site's cost, in the round.
 func KeepUnits(old map[string]StoredUnit, units []TranslationUnit, round int) []StoredUnit {
 	out := make([]StoredUnit, len(units))
 	for i, u := range units {
-		if o, ok := old[u.ID]; ok && sameUnit(o.Unit, u) {
+		o, ok := old[u.ID]
+		if ok && sameUnit(o.Unit, u) {
 			out[i] = o
 			continue
+		}
+		if ok && sameText(o.Unit, u) {
+			if res, ok := remarkResult(o.Result, o.Unit.Marks, u.Marks); ok {
+				o.Unit, o.Result = u, res
+				out[i] = o
+				continue
+			}
 		}
 		out[i] = StoredUnit{Unit: u, State: "pending", Round: round}
 	}
 	return out
+}
+
+// sameText tells whether two units send the model the same: all but the
+// markup their placeholders stand for.
+func sameText(a, b TranslationUnit) bool {
+	a.Marks, b.Marks = nil, nil
+	return sameUnit(a, b)
+}
+
+// remarkResult is a translation with the markup of its placeholders as
+// marks has it, where it had was's. One not translated yet has none.
+func remarkResult(result []byte, was, marks map[string]string) ([]byte, bool) {
+	if result == nil {
+		return nil, true
+	}
+	var t TranslatedUnit
+	if err := json.Unmarshal(result, &t); err != nil {
+		return nil, false
+	}
+	for i := range t.Sentences {
+		for p, m := range marks {
+			if w := was[p]; w != "" && w != m {
+				t.Sentences[i].HTML = strings.ReplaceAll(t.Sentences[i].HTML, w, m)
+			}
+		}
+	}
+	b, err := json.Marshal(t)
+	return b, err == nil
 }
 
 // sameUnit tells whether two units are sent alike: as their JSON, which a
@@ -206,12 +245,24 @@ func (s *Service) remarkText(ctx context.Context, id int64, stored string, rawOu
 	if err := json.Unmarshal(rawOutline, &outline); err != nil {
 		return err
 	}
+	return s.replaceText(ctx, id, Doc{HTML: marked, Outline: outline, Sentences: n}, false)
+}
+
+// replaceText puts doc in the place of a text's markup, marked by the
+// marking now (and, cleaned, cleaned by the cleaning now), and puts the
+// text's translations in step.
+func (s *Service) replaceText(ctx context.Context, id int64, doc Doc, cleaned bool) error {
+	outline, err := json.Marshal(doc.Outline)
+	if err != nil {
+		return err
+	}
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, "UPDATE paper_texts SET html = $2, sentences = $3, marking = $4 WHERE id = $1", id, marked, n, Marking); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE paper_texts SET html = $2, outline = $3, sentences = $4, marking = $5,
+		cleaning = CASE WHEN $6 THEN $7 ELSE cleaning END WHERE id = $1`, id, doc.HTML, outline, doc.Sentences, Marking, cleaned, Cleaning); err != nil {
 		return err
 	}
 	var translations []int64
@@ -231,7 +282,7 @@ func (s *Service) remarkText(ctx context.Context, id int64, stored string, rawOu
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	units := TranslationUnits(marked, outline)
+	units := TranslationUnits(doc.HTML, doc.Outline)
 	for _, tr := range translations {
 		if err := keepTranslation(ctx, tx, tr, units); err != nil {
 			return err

@@ -39,10 +39,13 @@ export function alignment(units: UnitView[]): Map<string, Linked> {
 export const linkedOf = (a: Map<string, Linked>, id: string): Linked => a.get(id) ?? { orig: [id], trans: [id] };
 
 // plainTitle is a heading's translation as plain text, for the outline:
-// its number tag and markup left out.
+// its number tag and markup left out, a formula as its TeX in $…$ (as the
+// original's outline has it, which the outline draws): its MathML's text
+// would read ℐ\mathcal{I}, its symbols run into its TeX annotation.
 export function plainTitle(html: string): string {
   return html
     .replace(/<span class="ltx_tag[^"]*">[\s\S]*?<\/span>/, '')
+    .replace(/<math\b[^>]*?\balttext="([^"]*)"[^>]*>[\s\S]*?<\/math>/g, (_, tex: string) => `$${tex}$`)
     .replace(/<[^>]+>/g, '')
     .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#34;|&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
     .trim();
