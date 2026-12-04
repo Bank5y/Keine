@@ -418,6 +418,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/admin/usage/users", s.adminOnly(s.readersUsage))
 	s.mux.HandleFunc("GET /api/admin/usage/users/{id}", s.adminOnly(s.readerUsage))
 	s.mux.HandleFunc("PUT /api/admin/users/{id}/password", s.adminOnly(s.resetPassword))
+	s.mux.HandleFunc("PUT /api/admin/users/{id}/exploration-quota", s.adminOnly(s.setUserExplorationQuota))
+	s.mux.HandleFunc("DELETE /api/admin/users/{id}/exploration-files", s.adminOnly(s.clearUserExplorationFiles))
 	s.mux.HandleFunc("POST /api/courses", s.signedIn(s.uploadCourse))
 	s.mux.HandleFunc("GET /api/courses/{id}", s.signedIn(s.getCourse))
 	s.mux.HandleFunc("DELETE /api/courses/{id}", s.signedIn(s.deleteCourse))

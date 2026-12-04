@@ -51,11 +51,64 @@ type WorkspaceChange struct {
 // the assistant loop runs, and records every file created or modified during
 // that turn. It is safe for concurrent tool execution (MaxParallel).
 type Workspace struct {
-	mu       sync.Mutex
-	initial  map[string]bool
-	allPaths map[string]bool
-	files    map[string]string
-	dirty    map[string]bool
+	mu         sync.Mutex
+	initial    map[string]bool
+	allPaths   map[string]bool
+	files      map[string]string
+	dirty      map[string]bool
+	hasQuota   bool
+	usedBytes  int64
+	quotaBytes int64
+}
+
+// WithQuota configures per-user exploration file storage quota enforcement
+// for write_file and edit_file (#299). usedBytes is the user's persisted
+// snapshot byte total before this turn; quotaBytes is the user's effective
+// limit (0 blocks all file writes while leaving read_file and plain text intact).
+func (w *Workspace) WithQuota(usedBytes, quotaBytes int64) *Workspace {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.hasQuota = true
+	w.usedBytes = usedBytes
+	w.quotaBytes = quotaBytes
+	return w
+}
+
+func (w *Workspace) checkQuotaLocked(p string, nextBytes int) error {
+	if !w.hasQuota {
+		return nil
+	}
+	var dirtyBytes int64
+	for dp := range w.dirty {
+		dirtyBytes += int64(len(w.files[dp]))
+	}
+	current := w.usedBytes + dirtyBytes
+	projected := current + int64(nextBytes)
+	if w.dirty[p] {
+		projected -= int64(len(w.files[p]))
+	}
+	if projected > w.quotaBytes {
+		return Invalid(ErrInvalidRequest, fmt.Sprintf(
+			"探索文件存储空间不足：当前已用 %s，本次写入后将达到 %s，超过配额上限 %s。请清理旧探索或联系管理员调整配额后再写入文件；普通纯文本对话不受影响。",
+			formatByteSize(current), formatByteSize(projected), formatByteSize(w.quotaBytes),
+		))
+	}
+	return nil
+}
+
+func formatByteSize(n int64) string {
+	const (
+		kb = 1024
+		mb = 1024 * 1024
+	)
+	switch {
+	case n >= mb:
+		return fmt.Sprintf("%.2f MB", float64(n)/float64(mb))
+	case n >= kb:
+		return fmt.Sprintf("%.1f KB", float64(n)/float64(kb))
+	default:
+		return fmt.Sprintf("%d B", n)
+	}
 }
 
 // NewWorkspace builds a turn's virtual workspace from the snapshots resolved
@@ -207,6 +260,9 @@ func (w *Workspace) writeFileTool() Tool {
 			if len(next) > MaxWorkspaceFileBytes {
 				return "", Invalid(ErrInvalidRequest, fmt.Sprintf("文件「%s」写入后大小为 %d 字节，超过单文件 %d 字节（200KB）上限，本次未写入。", p, len(next), MaxWorkspaceFileBytes))
 			}
+			if err := w.checkQuotaLocked(p, len(next)); err != nil {
+				return "", err
+			}
 			w.files[p] = next
 			w.allPaths[p] = true
 			w.dirty[p] = true
@@ -255,6 +311,9 @@ func (w *Workspace) editFileTool() Tool {
 			next := strings.Replace(content, a.OldText, a.NewText, 1)
 			if len(next) > MaxWorkspaceFileBytes {
 				return "", Invalid(ErrInvalidRequest, fmt.Sprintf("文件「%s」修改后大小为 %d 字节，超过单文件 %d 字节（200KB）上限，本次未修改。", p, len(next), MaxWorkspaceFileBytes))
+			}
+			if err := w.checkQuotaLocked(p, len(next)); err != nil {
+				return "", err
 			}
 			w.files[p] = next
 			w.dirty[p] = true
