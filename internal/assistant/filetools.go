@@ -51,23 +51,33 @@ type WorkspaceChange struct {
 // the assistant loop runs, and records every file created or modified during
 // that turn. It is safe for concurrent tool execution (MaxParallel).
 type Workspace struct {
-	mu      sync.Mutex
-	initial map[string]bool
-	files   map[string]string
-	dirty   map[string]bool
+	mu       sync.Mutex
+	initial  map[string]bool
+	allPaths map[string]bool
+	files    map[string]string
+	dirty    map[string]bool
 }
 
 // NewWorkspace builds a turn's virtual workspace from the snapshots resolved
-// along the node's ancestor chain.
-func NewWorkspace(initial []WorkspaceFile) *Workspace {
+// along the node's ancestor chain. explorationPaths lists all distinct paths
+// already stored across the exploration so MaxWorkspaceFiles is enforced
+// exploration-wide even across sibling branches.
+func NewWorkspace(initial []WorkspaceFile, explorationPaths ...string) *Workspace {
 	w := &Workspace{
-		initial: make(map[string]bool, len(initial)),
-		files:   make(map[string]string, len(initial)),
-		dirty:   make(map[string]bool),
+		initial:  make(map[string]bool, len(initial)),
+		allPaths: make(map[string]bool, len(initial)+len(explorationPaths)),
+		files:    make(map[string]string, len(initial)),
+		dirty:    make(map[string]bool),
+	}
+	for _, p := range explorationPaths {
+		if cleaned, err := cleanWorkspacePath(p); err == nil {
+			w.allPaths[cleaned] = true
+		}
 	}
 	for _, f := range initial {
 		if p, err := cleanWorkspacePath(f.Path); err == nil {
 			w.initial[p] = true
+			w.allPaths[p] = true
 			w.files[p] = f.Content
 		}
 	}
@@ -187,7 +197,7 @@ func (w *Workspace) writeFileTool() Tool {
 			w.mu.Lock()
 			defer w.mu.Unlock()
 			existing, exists := w.files[p]
-			if !exists && len(w.files) >= MaxWorkspaceFiles {
+			if !w.allPaths[p] && len(w.allPaths) >= MaxWorkspaceFiles {
 				return "", Invalid(ErrInvalidRequest, fmt.Sprintf("当前探索工作区最多只能保存 %d 个文件，请修改已有文件而不是继续新建。", MaxWorkspaceFiles))
 			}
 			next := a.Content
@@ -198,6 +208,7 @@ func (w *Workspace) writeFileTool() Tool {
 				return "", Invalid(ErrInvalidRequest, fmt.Sprintf("文件「%s」写入后大小为 %d 字节，超过单文件 %d 字节（200KB）上限，本次未写入。", p, len(next), MaxWorkspaceFileBytes))
 			}
 			w.files[p] = next
+			w.allPaths[p] = true
 			w.dirty[p] = true
 			action := "已写入"
 			if a.Append && exists {

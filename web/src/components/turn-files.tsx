@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { Code2, Copy, Download, FileCode2, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Dialog } from '@/components/ui/dialog';
+import { ApiError } from '@/lib/api';
 import { fileBaseName, formatFileSize, getExplorationFile, type ExplorationFile, type TurnFile } from '@/lib/explorations';
 
 // TurnFiles renders compact cards for virtual workspace files created or
@@ -21,8 +22,8 @@ export function TurnFiles({ expId, files }: { expId: number; files?: TurnFile[] 
       const full = await getExplorationFile(expId, f.id);
       cache.current.set(f.id, full);
       return full;
-    } catch {
-      toast.error('读取文件内容失败');
+    } catch (ex: unknown) {
+      toast.error(ex instanceof ApiError ? ex.message : '读取文件内容失败');
       return null;
     } finally {
       setLoadingId((cur) => (cur === f.id ? null : cur));
@@ -34,15 +35,18 @@ export function TurnFiles({ expId, files }: { expId: number; files?: TurnFile[] 
     if (full) setViewing(full);
   };
 
-  const copyFile = async (f: TurnFile) => {
-    const full = await load(f);
-    if (!full) return;
+  const copyContent = async (path: string, content: string) => {
     try {
-      await navigator.clipboard?.writeText(full.content);
-      toast.success(`已复制 ${f.path}`);
+      await navigator.clipboard?.writeText(content);
+      toast.success(`已复制 ${path}`);
     } catch {
       toast.error('复制失败');
     }
+  };
+
+  const copyFile = async (f: TurnFile) => {
+    const full = await load(f);
+    if (full) await copyContent(f.path, full.content);
   };
 
   const downloadFile = async (f: TurnFile) => {
@@ -99,7 +103,7 @@ export function TurnFiles({ expId, files }: { expId: number; files?: TurnFile[] 
         {viewing ? (
           <div className="dlg-file-dialog">
             <div className="dlg-file-dialog-acts">
-              <button type="button" onClick={() => { void navigator.clipboard?.writeText(viewing.content); toast.success('已复制'); }}>
+              <button type="button" onClick={() => void copyContent(viewing.path, viewing.content)}>
                 <Copy aria-hidden />复制
               </button>
               <button type="button" onClick={() => void downloadFile(viewing)}>

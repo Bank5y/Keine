@@ -100,7 +100,7 @@ export interface TurnFile {
   path: string;
   byteSize: number;
   lines: number;
-  op: 'create' | 'update' | string;
+  op: 'create' | 'update';
   createdAt: string;
 }
 

@@ -220,11 +220,16 @@ func (s *Server) converse(w http.ResponseWriter, r *http.Request, d course.Explo
 	if !writeOwnModelError(w, r, err) {
 		return false
 	}
-	ws, err := s.workspaceAt(ctx, user, d, after)
+	chain, ok := d.Chain(after)
+	if !ok || len(chain) == 0 {
+		writeDialogueError(w, r, course.ErrTurnNotFound)
+		return false
+	}
+	ws, err := s.workspaceAt(ctx, user, d.ID, chain)
 	if !writeDialogueError(w, r, err) {
 		return false
 	}
-	msgs, err := s.followupMessages(ctx, user, d, after, q, ws.Manifest())
+	msgs, err := s.followupMessages(ctx, user, d, chain, q, ws.Manifest())
 	if !writeDialogueError(w, r, err) {
 		return false
 	}
@@ -277,12 +282,16 @@ func (s *Server) converse(w http.ResponseWriter, r *http.Request, d course.Explo
 
 	runCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
+	deadline := assistant.FollowupDeadline
+	if s.opts.RunDeadline > 0 && s.opts.RunDeadline != assistant.DefaultDeadline {
+		deadline = s.opts.RunDeadline
+	}
 	run := assistant.Run{
 		Turn:        turn,
 		Tools:       append(append(tools, ws.Tools()...), s.opts.ExtraTools...),
 		Web:         turn.Web,
 		Now:         s.opts.Now,
-		Deadline:    s.opts.RunDeadline,
+		Deadline:    deadline,
 		IdleTimeout: s.opts.IdleTimeout,
 		// the whole exploration shares its citation numbers (ADR 0013)
 		Cite: assistant.NewCitations(treeSources(d)),
@@ -395,18 +404,13 @@ func (l *answerLinks) chosen(picked []assistant.CourseLink) ([]course.CourseLink
 	return nil, nil
 }
 
-// workspaceAt loads the virtual workspace files visible at turn `after` along
-// its ancestor chain (#295).
-func (s *Server) workspaceAt(ctx context.Context, viewer auth.User, d course.ExplorationDetail, after int64) (*assistant.Workspace, error) {
-	chain, ok := d.Chain(after)
-	if !ok || len(chain) == 0 {
-		return nil, course.ErrTurnNotFound
-	}
+// workspaceAt loads the virtual workspace files visible along chain (#295).
+func (s *Server) workspaceAt(ctx context.Context, viewer auth.User, explorationID int64, chain []course.Turn) (*assistant.Workspace, error) {
 	ids := make([]int64, len(chain))
 	for i, t := range chain {
 		ids[i] = t.ID
 	}
-	snaps, err := s.courses.WorkspaceAt(ctx, viewer, d.ID, ids)
+	snaps, allPaths, err := s.courses.WorkspaceAt(ctx, viewer, explorationID, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -414,7 +418,7 @@ func (s *Server) workspaceAt(ctx context.Context, viewer auth.User, d course.Exp
 	for i, sn := range snaps {
 		initial[i] = assistant.WorkspaceFile{Path: sn.Path, Content: sn.Content}
 	}
-	return assistant.NewWorkspace(initial), nil
+	return assistant.NewWorkspace(initial, allPaths...), nil
 }
 
 func toNewTurnFiles(changes []assistant.WorkspaceChange) []course.NewTurnFile {
@@ -431,11 +435,7 @@ func toNewTurnFiles(changes []assistant.WorkspaceChange) []course.NewTurnFile {
 // followupMessages assembles a question's context (ADR 0011): the
 // background from the analysis's snapshot, the first exchange, and the
 // dialogue along the question's chain after the analysis.
-func (s *Server) followupMessages(ctx context.Context, viewer auth.User, d course.ExplorationDetail, after int64, q assistant.Asked, files []assistant.WorkspaceFileSummary) ([]assistant.Message, error) {
-	chain, ok := d.Chain(after)
-	if !ok || len(chain) == 0 {
-		return nil, course.ErrTurnNotFound
-	}
+func (s *Server) followupMessages(ctx context.Context, viewer auth.User, d course.ExplorationDetail, chain []course.Turn, q assistant.Asked, files []assistant.WorkspaceFileSummary) ([]assistant.Message, error) {
 	raw, err := s.courses.Snapshot(ctx, viewer, d.ID)
 	if err != nil {
 		return nil, err

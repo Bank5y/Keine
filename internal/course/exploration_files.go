@@ -46,9 +46,11 @@ type WorkspaceSnapshot struct {
 // WorkspaceAt resolves the visible virtual workspace files at the end of
 // chainTurnIDs (ordered from the exploration's root turn down to the current
 // turn), taking the latest snapshot for each path along the chain (#295).
-func (s *Service) WorkspaceAt(ctx context.Context, viewer auth.User, explorationID int64, chainTurnIDs []int64) ([]WorkspaceSnapshot, error) {
+// It also returns all distinct paths stored across the exploration so the
+// per-exploration file limit holds across forked branches.
+func (s *Service) WorkspaceAt(ctx context.Context, viewer auth.User, explorationID int64, chainTurnIDs []int64) ([]WorkspaceSnapshot, []string, error) {
 	if len(chainTurnIDs) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	order := make(map[int64]int, len(chainTurnIDs))
 	for i, id := range chainTurnIDs {
@@ -57,10 +59,10 @@ func (s *Service) WorkspaceAt(ctx context.Context, viewer auth.User, exploration
 	rows, err := s.db.Query(ctx, `SELECT f.turn_id, f.path, f.content
 		FROM exploration_files f
 		JOIN explorations e ON e.id = f.exploration_id
-		WHERE f.exploration_id = $1 AND e.user_id = $2 AND f.turn_id = ANY($3)
-		ORDER BY f.turn_id ASC`, explorationID, viewer.ID, chainTurnIDs)
+		WHERE f.exploration_id = $1 AND e.user_id = $2
+		ORDER BY f.turn_id ASC`, explorationID, viewer.ID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
 	type entry struct {
@@ -68,12 +70,14 @@ func (s *Service) WorkspaceAt(ctx context.Context, viewer auth.User, exploration
 		content string
 	}
 	latest := map[string]entry{}
+	seenPaths := map[string]bool{}
 	for rows.Next() {
 		var turnID int64
 		var p, content string
 		if err := rows.Scan(&turnID, &p, &content); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
+		seenPaths[p] = true
 		pos, ok := order[turnID]
 		if !ok {
 			continue
@@ -83,13 +87,17 @@ func (s *Service) WorkspaceAt(ctx context.Context, viewer auth.User, exploration
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	out := make([]WorkspaceSnapshot, 0, len(latest))
 	for p, e := range latest {
 		out = append(out, WorkspaceSnapshot{Path: p, Content: e.content})
 	}
-	return out, nil
+	allPaths := make([]string, 0, len(seenPaths))
+	for p := range seenPaths {
+		allPaths = append(allPaths, p)
+	}
+	return out, allPaths, nil
 }
 
 // ExplorationFile returns one persisted file snapshot of the viewer's exploration.

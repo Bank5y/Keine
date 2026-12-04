@@ -113,6 +113,8 @@ func TestFollowupAllowsFifteenToolStepsAndWrapsUpAtSixtySecondsLeft(t *testing.T
 	)
 	aClock := aiAppWith(t, mClock, false, func(o *server.Options) {
 		o.Now = func() time.Time { return now }
+		// Production sets RunDeadline = 120s (DefaultDeadline); Followup must still use 600s.
+		o.RunDeadline = assistant.DefaultDeadline
 	})
 	bobClock := aClock.user("bob")
 	_, _, expClock := pinnedExploration(t, bobClock)

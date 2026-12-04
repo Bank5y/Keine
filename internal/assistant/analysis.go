@@ -376,7 +376,7 @@ func (r *analysisRun) loop(ctx context.Context, msgs []Message) (called, error) 
 			}
 			continue
 		}
-		if c.result.Finish == FinishLength && strings.TrimSpace(c.raw) == "" {
+		if c.result.Finish == FinishLength && strings.TrimSpace(c.raw) == "" && run.Turn.Thinking {
 			if req.Thinking && !thinkingOff {
 				// thinking exhausted the output cap with zero text: retry once without thinking (#294)
 				thinkingOff = true
