@@ -497,7 +497,8 @@ func (l *answerLinks) chosen(picked []assistant.CourseLink) ([]course.CourseLink
 	return nil, nil
 }
 
-// workspaceAt loads the virtual workspace files visible along chain (#295).
+// workspaceAt loads the virtual workspace files visible along chain (#295)
+// and binds the user's exploration file storage quota (#299).
 func (s *Server) workspaceAt(ctx context.Context, viewer auth.User, explorationID int64, chain []course.Turn) (*assistant.Workspace, error) {
 	ids := make([]int64, len(chain))
 	for i, t := range chain {
@@ -507,11 +508,15 @@ func (s *Server) workspaceAt(ctx context.Context, viewer auth.User, explorationI
 	if err != nil {
 		return nil, err
 	}
+	storage, err := s.courses.UserExplorationStorage(ctx, viewer.ID)
+	if err != nil {
+		return nil, err
+	}
 	initial := make([]assistant.WorkspaceFile, len(snaps))
 	for i, sn := range snaps {
 		initial[i] = assistant.WorkspaceFile{Path: sn.Path, Content: sn.Content}
 	}
-	return assistant.NewWorkspace(initial, allPaths...), nil
+	return assistant.NewWorkspace(initial, allPaths...).WithQuota(storage.UsedBytes, storage.QuotaBytes), nil
 }
 
 func toNewTurnFiles(changes []assistant.WorkspaceChange) []course.NewTurnFile {

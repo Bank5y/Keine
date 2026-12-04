@@ -9,6 +9,7 @@ import { MathText } from '@/components/math-text';
 import { LazyMarkdown } from '@/components/lazy-markdown';
 import { QuotedWords, QuoteField, type FieldHandle, type TurnNo } from '@/components/quote-field';
 import { SelectionBar } from '@/components/selection-bar';
+import { FilePreviewPane } from '@/components/file-preview-pane';
 import { TurnFiles } from '@/components/turn-files';
 import { ApiError } from '@/lib/api';
 import { citationTable, type Cited } from '@/lib/citations';
@@ -20,7 +21,8 @@ import {
   getExplorationRun, initialReconnect, layerForRun, reconnectDelayMs, stepReconnect, stopExplorationRun, subscribeExplorationRun,
   type DialogueRunSummary, type ReconnectState,
 } from '@/lib/dialogue-runs';
-import { deleteNode, getExploration, type DialogueNode, type ExplorationDetail, type NodeKind, type Question, type Turn } from '@/lib/explorations';
+import { deleteNode, getExploration, type DialogueNode, type ExplorationDetail, type ExplorationFile, type NodeKind, type Question, type Turn, type TurnFile } from '@/lib/explorations';
+import { latestFileForPath, selectPreviewFile, syncPreviewSelection, type PreviewSelection } from '@/lib/file-preview';
 import { goToSection } from '@/lib/papers';
 import { readQuestion } from '@/lib/quotes';
 import { Link } from '@/lib/router';
@@ -239,6 +241,10 @@ export function ExplorationDialogue({ detail: d, onDetail, onClose, escTaken }: 
   const [deleting, setDeleting] = useState<DialogueNode | null>(null);
   // the report's drawer is open over the node (#160)
   const [reporting, setReporting] = useState(false);
+  // side preview pane for workspace files (#296)
+  const fileCache = useRef<Map<number, ExplorationFile>>(new Map());
+  const [preview, setPreview] = useState<PreviewSelection | null>(null);
+  const [previewFull, setPreviewFull] = useState(false);
   // a node being opened: its drawer is on top while its first reply runs;
   // the last one stays drawn as its drawer leaves (refused), and whether
   // the reader stayed at the reply's end, for where the node opens
@@ -282,6 +288,13 @@ export function ExplorationDialogue({ detail: d, onDetail, onClose, escTaken }: 
 
   // the node shown may be gone (deleted with its parent)
   const node = d.nodes.find((n) => n.id === current) ?? main;
+  useEffect(() => {
+    setPreview((cur) => syncPreviewSelection(cur, d.nodes, node.id));
+  }, [d.nodes, node.id]);
+  const openFile = (f: TurnFile) => { setPreview(selectPreviewFile(d.nodes, node.id, f)); };
+  const closePreview = () => { setPreview(null); setPreviewFull(false); };
+  const latestPreview = preview ? latestFileForPath(d.nodes, node.id, preview.file.path) : null;
+  const previewIsHistorical = !!(preview && latestPreview && latestPreview.id !== preview.file.id);
   const want = [...pathTo(d.nodes, node.id).map((n) => String(n.id)), ...(opening ? [OPENING] : []), ...(reporting ? [REPORT] : [])];
   const [layers, setLayers] = useState<Layer[]>(() => want.map((key) => ({ key, phase: 'in' })));
   const key = want.join('/');
@@ -297,6 +310,8 @@ export function ExplorationDialogue({ detail: d, onDetail, onClose, escTaken }: 
   // top until its first reply is kept (or refused, back where it was asked)
   const open = (id: number) => { if (opening) return; setReporting(false); setRefused(null); setCurrent(id); };
   const pop = () => {
+    if (previewFull) { setPreviewFull(false); return true; }
+    if (preview) { setPreview(null); return true; }
     if (reporting) { setReporting(false); return true; }
     // a node being opened stays until its first reply is kept
     if (opening) return true;
@@ -383,8 +398,9 @@ export function ExplorationDialogue({ detail: d, onDetail, onClose, escTaken }: 
                       lastOpening.current ? <OpeningView d={d} opening={lastOpening.current} pending={pending?.layer === OPENING ? pending : null} stopping={stopping} onStop={() => void stop()} follow={openingFollow} /> : null
                     ) : n ? (
                       <NodeView d={d} node={n} pending={pending?.layer === l.key ? pending : null} refused={refused?.layer === l.key ? refused : null}
-                        busy={!!pending} stopping={stopping} atEndFirst={kept?.id === n.id && kept.atEnd} onOpen={open} onSend={(next) => void send(n, next)} onStop={() => void stop()} onRetry={retry}
-                        onBack={pop} onDelete={() => setDeleting(n)} />
+                        busy={!!pending} stopping={stopping} atEndFirst={kept?.id === n.id && kept.atEnd} activeFileId={preview?.file.id ?? null} fileCache={fileCache}
+                        onOpen={open} onSend={(next) => void send(n, next)} onStop={() => void stop()} onRetry={retry}
+                        onBack={pop} onDelete={() => setDeleting(n)} onOpenFile={openFile} />
                     ) : null}
                   </div>
                 </section>
@@ -393,6 +409,19 @@ export function ExplorationDialogue({ detail: d, onDetail, onClose, escTaken }: 
             );
           })}
         </div>
+        {preview ? (
+          <FilePreviewPane
+            expId={d.id}
+            file={preview.file}
+            isHistorical={previewIsHistorical}
+            onJumpLatest={latestPreview ? () => setPreview({ file: latestPreview, followLatest: true }) : undefined}
+            mode="side"
+            fullscreen={previewFull}
+            onFullscreenChange={setPreviewFull}
+            onClose={closePreview}
+            cache={fileCache}
+          />
+        ) : null}
         <NodeMap nodes={d.nodes} current={node.id} />
       </div>
       <Confirm open={!!deleting} title={deleting ? `删除节点「${deleting.name}」？` : ''} confirm="删除" onConfirm={removeNode} onClose={() => setDeleting(null)}>
@@ -529,12 +558,14 @@ export function useFollow(scroller: RefObject<HTMLDivElement | null>, pending: P
 // ask the next question. The box is the node's own, kept while the reader
 // is in a node above it: what is typed (the passages quoted from replies
 // among the words), the kind of node to open with it and the turn marked.
-function NodeView({ d, node, pending, refused, busy, stopping, atEndFirst, onOpen, onSend, onStop, onRetry, onBack, onDelete }: {
+function NodeView({ d, node, pending, refused, busy, stopping, atEndFirst, activeFileId, fileCache, onOpen, onSend, onStop, onRetry, onBack, onDelete, onOpenFile }: {
   d: ExplorationDetail; node: DialogueNode; pending: Pending | null; refused: Refused | null; busy: boolean; stopping: boolean;
   // a node just opened from a reply the reader followed to its end opens at its end
   atEndFirst: boolean;
+  activeFileId: number | null;
+  fileCache: MutableRefObject<Map<number, ExplorationFile>>;
   onOpen: (id: number) => void; onSend: (next: Next) => void; onStop: () => void; onRetry: (t: Turn) => void;
-  onBack: () => boolean; onDelete: () => void;
+  onBack: () => boolean; onDelete: () => void; onOpenFile: (f: TurnFile) => void;
 }) {
   const hint = carried(node);
   const parent = node.parentId == null ? null : d.nodes.find((n) => n.id === node.parentId) ?? null;
@@ -582,7 +613,8 @@ function NodeView({ d, node, pending, refused, busy, stopping, atEndFirst, onOpe
           {node.turns.map((t, i) => (
             pending?.retry === t.id ? <Asking paper={!!d.paperId} key={t.id} question={pending.question} run={pending.run} kind={node.kind} turnNo={turnNo} /> : (
               <TurnView key={t.id} d={d} node={node} turn={t} first={node.kind === 'main' && i === 0} last={i === node.turns.length - 1}
-                busy={busy} full={full} forking={forkAt === t.id} turnNo={turnNo} onOpen={onOpen} onRetry={onRetry}
+                busy={busy} full={full} forking={forkAt === t.id} turnNo={turnNo} activeFileId={activeFileId} fileCache={fileCache}
+                onOpen={onOpen} onRetry={onRetry} onOpenFile={onOpenFile}
                 onFork={() => { carryDo({ type: 'fork', turn: t.id }); setMenu(true); }} />
             )
           ))}
@@ -639,9 +671,10 @@ const plain = (md: string) => md.replace(/<[^>]+>/g, ' ').replace(/[#*`>|_-]+/g,
 // copy, the icon to fork a node from the turn (greyed out once the
 // dialogue is full), try again when it failed, and a chip for each node
 // opened on it. forking: the turn is marked as where a new node forks from.
-function TurnView({ d, node, turn: t, first, last, busy, full, forking, turnNo, onOpen, onFork, onRetry }: {
+function TurnView({ d, node, turn: t, first, last, busy, full, forking, turnNo, activeFileId, fileCache, onOpen, onFork, onRetry, onOpenFile }: {
   d: ExplorationDetail; node: DialogueNode; turn: Turn; first: boolean; last: boolean; busy: boolean; full: boolean; forking: boolean;
-  turnNo: TurnNo; onOpen: (id: number) => void; onFork: () => void; onRetry: (t: Turn) => void;
+  turnNo: TurnNo; activeFileId: number | null; fileCache: MutableRefObject<Map<number, ExplorationFile>>;
+  onOpen: (id: number) => void; onFork: () => void; onRetry: (t: Turn) => void; onOpenFile: (f: TurnFile) => void;
 }) {
   const forks = forksAt(d.nodes, t.id);
   // what the reply may cite: the sources of its chain (ADR 0013)
@@ -666,7 +699,7 @@ function TurnView({ d, node, turn: t, first, last, busy, full, forking, turnNo, 
               <CitedMarkdown text={t.reply} table={table} components={documentParts} />
             </div>
           ) : null}
-          <TurnFiles expId={d.id} files={t.files} />
+          <TurnFiles expId={d.id} files={t.files} activeFileId={activeFileId} onOpenFile={onOpenFile} cache={fileCache} />
           <AnswerLinks d={d} turn={t} />
           {stop ? (
             <div className={cn('dlg-stop', t.meta.interrupted === 'failed' && 'failed')} role="status">
