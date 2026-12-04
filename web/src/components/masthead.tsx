@@ -1,6 +1,7 @@
 import { useEffect, useRef, type FormEvent } from 'react';
 import { ArrowLeft, LogOut, Moon, Search, Settings, Sun, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { BackgroundTasksButton } from '@/components/background-tasks-button';
 import { NotificationBell } from '@/components/notification-bell';
 import { NavLink } from '@/components/bottom-nav';
 import { libraryHref } from '@/lib/library-filter';
@@ -36,6 +37,7 @@ export function Masthead({ user, path }: { user: User | null | undefined; path: 
           {nav.map((item) => <NavLink key={item.href} item={item} current={item === current} />)}
         </nav>
         <div className="mast-tools">
+          {user ? <BackgroundTasksButton path={path} /> : null}
           {user ? <NotificationBell path={path} /> : null}
           {user ? <Link className="mast-user" href="/account" title="我的">{user.username}</Link> : null}
           <ThemeToggle />
@@ -75,6 +77,7 @@ export function TopBar({ path, entered }: { path: string; entered: Entered }) {
           <button type="button" className="topbar-back" aria-label="返回" onClick={() => { const b = backFrom(path, entered); if ('back' in b) history.back(); else navigate(b.to, { replace: b.replace }); }}><ArrowLeft /></button>
           <b className="topbar-title">{bar.title}</b>
           <div className="mast-tools">
+            <BackgroundTasksButton path={path} />
             <NotificationBell path={path} />
             <ThemeToggle />
           </div>
@@ -92,6 +95,7 @@ export function TopBar({ path, entered }: { path: string; entered: Entered }) {
           <button type="button" className="topbar-cancel" onClick={() => cancel(bar.scope)}>取消</button>
         ) : (
           <div className="mast-tools">
+            <BackgroundTasksButton path={path} />
             <NotificationBell path={path} />
             <ThemeToggle />
           </div>

@@ -12,6 +12,7 @@ import { TurnFiles } from '@/components/turn-files';
 import { MathText } from '@/components/math-text';
 import { LazyMarkdown } from '@/components/lazy-markdown';
 import { ApiError } from '@/lib/api';
+import { setViewingExploration } from '@/lib/background-tasks-store';
 import { citationTable } from '@/lib/citations';
 import {
   askTurn, carried, forksAt, FULL_TEXT, INTERRUPTED, KINDS, MAX_NODES, nextQuestion, noCarry, OPENING, openingName, openNode, pathTo, retryTurn, stepCarry, turnNoIn, withoutNode,
@@ -37,11 +38,15 @@ import { cn, highlightsSupported } from '@/lib/utils';
 // pushed in from the right (report), and deletes the exploration. send
 // hears what the reader does to the sheet (see exploration-sheet.ts);
 // onDetail hears every change to the exploration, onDeleted that it went.
-export function ExplorationPage({ id, tree, report, send, onDetail, onDeleted }: {
-  id: number; tree: boolean; report: boolean; send: (e: SheetEvent) => void; onDetail: (d: ExplorationDetail) => void; onDeleted: (id: number) => void;
+export function ExplorationPage({ id, initialNodeId, tree, report, send, onDetail, onDeleted }: {
+  id: number; initialNodeId?: number; tree: boolean; report: boolean; send: (e: SheetEvent) => void; onDetail: (d: ExplorationDetail) => void; onDeleted: (id: number) => void;
 }) {
   const onClose = () => send({ type: 'close' });
   const [d, setD] = useState<ExplorationDetail | null>(null);
+  useEffect(() => {
+    setViewingExploration(id);
+    return () => { setViewingExploration(null); };
+  }, [id]);
   useEffect(() => {
     let alive = true;
     getExploration(id).then((x) => { if (alive) setD(x); }).catch((ex: unknown) => {
@@ -67,7 +72,7 @@ export function ExplorationPage({ id, tree, report, send, onDetail, onDeleted }:
 
   return (
     <div className="exp-page" onClickCapture={onLink}>
-      {d ? <Dialogue d={d} tree={tree} send={send} onDetail={change} onDeleted={() => onDeleted(d.id)} /> : (
+      {d ? <Dialogue d={d} initialNodeId={initialNodeId} tree={tree} send={send} onDetail={change} onDeleted={() => onDeleted(d.id)} /> : (
         <>
           <header className="exp-page-head">
             <Telescope className="exp-page-mark" aria-hidden />
@@ -147,12 +152,12 @@ const CARRIED = 'exp-carried';
 // version kept), or stopped (why)
 type ReportRun = { status: 'idle' } | { status: 'running' } | { status: 'done'; version: number } | { status: 'refused'; code: string; message: string };
 
-function Dialogue({ d, tree, send, onDetail, onDeleted }: {
-  d: ExplorationDetail; tree: boolean; send: (e: SheetEvent) => void; onDetail: (d: ExplorationDetail) => void; onDeleted: () => void;
+function Dialogue({ d, initialNodeId, tree, send, onDetail, onDeleted }: {
+  d: ExplorationDetail; initialNodeId?: number; tree: boolean; send: (e: SheetEvent) => void; onDetail: (d: ExplorationDetail) => void; onDeleted: () => void;
 }) {
   const onClose = () => send({ type: 'close' });
   const main = d.nodes.find((n) => n.kind === 'main')!;
-  const [current, setCurrent] = useState(main.id);
+  const [current, setCurrent] = useState(() => (initialNodeId && d.nodes.some((n) => n.id === initialNodeId) ? initialNodeId : main.id));
   const detailRef = useRef(d);
   detailRef.current = d;
   // a node being opened shows in the node's place while its first reply

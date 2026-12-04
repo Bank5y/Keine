@@ -71,6 +71,16 @@ describe('the whole-screen exploration on a narrow screen', () => {
     expect(step.history).toBe('push');
   });
 
+  it('opens directly to full screen from closed or replaces the current full exploration on deep link', () => {
+    const fromClosed = nextSheet(closedSheet, { type: 'openFull', id: 42, y: 0 });
+    expect(fromClosed.state).toMatchObject({ detent: 'full', body: { kind: 'exploration', id: 42 } });
+    expect(fromClosed.history).toBe('push');
+
+    const switched = nextSheet(fromClosed.state, { type: 'openFull', id: 99, y: 0 });
+    expect(switched.state).toMatchObject({ detent: 'full', body: { kind: 'exploration', id: 99 }, tree: false, report: false });
+    expect(switched.history).toBeNull();
+  });
+
   it('opens straight from the card pulled up far enough; a short pull settles back', () => {
     const up = nextSheet(after(pinned(7)), { type: 'release', dy: -61 });
     expect(up.state).toMatchObject({ detent: 'full', body: { id: 7 } });

@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { ErrorBox, PageHead } from '@/components/common';
 import { ThemeToggle } from '@/components/masthead';
+import { BackgroundTasksButton } from '@/components/background-tasks-button';
 import { NotificationBell } from '@/components/notification-bell';
 import { api, ApiError } from '@/lib/api';
 import { TabPane, useTabFade } from '@/components/tabs';
@@ -86,6 +87,7 @@ function AdminConsole({ current, path, user, children }: { current: AdminSection
         </Link>
         <div className="console-crumb">管理<span>/</span>{group}<span>/</span><b>{current.label}</b></div>
         <div className="mast-tools">
+          <BackgroundTasksButton path={path} />
           <NotificationBell path={path} />
           <ThemeToggle />
           <span className="console-user">{user.username}</span>

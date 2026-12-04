@@ -34,8 +34,8 @@ function flip(el: HTMLElement, from: DOMRect) {
 // of the screen, the page darkened and still under it (#181). Esc or a
 // press on the backdrop closes it, back to the card, still open. With
 // reduced motion nothing moves.
-export function ExplorationZoom({ detail, onClose, onDetail }: {
-  detail: ExplorationDetail; onClose: () => void; onDetail: (d: ExplorationDetail) => void;
+export function ExplorationZoom({ detail, initialNodeId, onClose, onDetail }: {
+  detail: ExplorationDetail; initialNodeId?: number; onClose: () => void; onDetail: (d: ExplorationDetail) => void;
 }) {
   const [d, setD] = useState(detail);
   const [closing, setClosing] = useState(false);
@@ -82,7 +82,7 @@ export function ExplorationZoom({ detail, onClose, onDetail }: {
     <div ref={root} className={cn('exp-zoom', closing && 'closing')} role="dialog" aria-modal="true" aria-label={`探索：${d.title}`}>
       <div className="exp-zoom-backdrop" onClick={close} />
       <div ref={card} className="exp-zoom-card">
-        <ExplorationDialogue detail={d} onDetail={(x) => { setD(x); onDetail(x); }} onClose={close} escTaken={escTaken} />
+        <ExplorationDialogue detail={d} initialNodeId={initialNodeId} onDetail={(x) => { setD(x); onDetail(x); }} onClose={close} escTaken={escTaken} />
       </div>
     </div>,
     document.body,

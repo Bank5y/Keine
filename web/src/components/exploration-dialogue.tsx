@@ -12,6 +12,7 @@ import { SelectionBar } from '@/components/selection-bar';
 import { FilePreviewPane } from '@/components/file-preview-pane';
 import { TurnFiles } from '@/components/turn-files';
 import { ApiError } from '@/lib/api';
+import { notifyBackgroundRunActivity, setViewingExploration } from '@/lib/background-tasks-store';
 import { citationTable, type Cited } from '@/lib/citations';
 import {
   askTurn, atEnd, carried, courseLinkItems, paperLinkItems, forksAt, FULL_TEXT, INTERRUPTED, KINDS, mapLayout, MAX_NODES, nextQuestion, noCarry, openNode, pathTo, prune, restack, retryTurn,
@@ -165,8 +166,10 @@ export function useRuns(expId: number, hooks: {
     const ac = new AbortController();
     abort.current = ac;
     dispatch({ type: 'start_local', layer, question, retry });
+    notifyBackgroundRunActivity();
     const end = await start((e) => dispatch({ type: 'stream_event', event: e }), ac.signal);
     if (ac.signal.aborted) return null;
+    notifyBackgroundRunActivity();
     if (end.ok) {
       dispatch({ type: 'stream_done', result: end.result });
       dispatch({ type: 'reset' });
@@ -188,6 +191,7 @@ export function useRuns(expId: number, hooks: {
     dispatch({ type: 'stop_requested' });
     try {
       await stopExplorationRun(expId);
+      notifyBackgroundRunActivity();
     } catch (e) {
       if (e instanceof ApiError && e.code === 'run_not_found') return;
       toast.error(e instanceof ApiError ? e.message : '停止失败，请稍后再试');
@@ -230,12 +234,16 @@ const reduced = () => window.matchMedia('(prefers-reduced-motion: reduce)').matc
 // is the node's once it is kept. Covered layers keep a spine on the left,
 // three at most, older ones sliding off; the header's path reaches every
 // one. A read-only map of the whole tree sits on the right.
-export function ExplorationDialogue({ detail: d, onDetail, onClose, escTaken }: {
-  detail: ExplorationDetail; onDetail: (d: ExplorationDetail) => void; onClose: () => void;
+export function ExplorationDialogue({ detail: d, initialNodeId, onDetail, onClose, escTaken }: {
+  detail: ExplorationDetail; initialNodeId?: number; onDetail: (d: ExplorationDetail) => void; onClose: () => void;
   escTaken: MutableRefObject<() => boolean>;
 }) {
   const main = d.nodes.find((n) => n.kind === 'main')!;
-  const [current, setCurrent] = useState(main.id);
+  const [current, setCurrent] = useState(() => (initialNodeId && d.nodes.some((n) => n.id === initialNodeId) ? initialNodeId : main.id));
+  useEffect(() => {
+    setViewingExploration(d.id);
+    return () => { setViewingExploration(null); };
+  }, [d.id]);
   const detailRef = useRef(d);
   detailRef.current = d;
   const [deleting, setDeleting] = useState<DialogueNode | null>(null);
