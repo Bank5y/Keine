@@ -57,7 +57,8 @@ export type SheetEvent =
   | { type: 'analyze' }
   | { type: 'openList' }
   | { type: 'pinned'; id: number; y: number }
-  | { type: 'pickExploration'; id: number; y: number };
+  | { type: 'pickExploration'; id: number; y: number }
+  | { type: 'openFull'; id: number; y: number };
 // the next state, and what the step does to the browser's history: push
 // an entry (so the system's back undoes the step), go back one (the back
 // that follows takes the step), or nothing
@@ -91,6 +92,7 @@ export function nextSheet(s: SheetState, e: SheetEvent): SheetStep {
         return stay(s);
       case 'tapBeside':
       case 'pickNode': return tree(false);
+      case 'openFull': return stay({ ...closedSheet, detent: 'full', body: { kind: 'exploration', id: e.id }, top: e.y });
       // nothing under the page can be reached while it is up
       default: return stay(s);
     }
@@ -107,6 +109,7 @@ export function nextSheet(s: SheetState, e: SheetEvent): SheetStep {
       case 'release': return e.dy > DRAG_COMMIT ? leave : stay(s);
       case 'pinned':
       case 'pickExploration': return { state: card(e.id, e.y).state, history: 'back' };
+      case 'openFull': return stay({ ...closedSheet, detent: 'full', body: { kind: 'exploration', id: e.id }, top: e.y });
       // nothing under it can be reached while it is up
       default: return stay(s);
     }
@@ -115,6 +118,7 @@ export function nextSheet(s: SheetState, e: SheetEvent): SheetStep {
     case 'tapPassage':
     case 'pinned':
     case 'pickExploration': return card(e.id, e.y);
+    case 'openFull': return { state: { ...closedSheet, detent: 'full', body: { kind: 'exploration', id: e.id }, top: e.y }, history: 'push' };
     case 'analyze': return { state: { ...closedSheet, detent: 'half', body: { kind: 'analysis' } }, history: 'push' };
     case 'openList': return { state: { ...closedSheet, detent: 'half', body: { kind: 'list' } }, history: 'push' };
     case 'tapText': return stay(closedSheet);

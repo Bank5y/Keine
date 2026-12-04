@@ -71,7 +71,11 @@ func (s *Server) askTurn(w http.ResponseWriter, r *http.Request) {
 	if !writeDialogueError(w, r, err) {
 		return
 	}
-	if !s.converse(w, r, d, in.After, asked(in.Question), nil, func(ctx context.Context, reply string, meta turnMeta, files []course.NewTurnFile) (any, error) {
+	if !s.converse(w, r, d, in.After, asked(in.Question), nil, runDescriptor{
+		Kind:     runKindTurn,
+		NodeID:   nodeIDOfTurn(d, in.After),
+		Question: in.Question,
+	}, func(ctx context.Context, reply string, meta turnMeta, files []course.NewTurnFile) (any, error) {
 		return s.courses.AddTurn(ctx, user, id, in.After, course.NewTurn{Question: in.Question, Reply: reply, Meta: meta, Files: files})
 	}, func() error {
 		// checked before the run too, so a question after a turn that is not
@@ -105,7 +109,12 @@ func (s *Server) openNode(w http.ResponseWriter, r *http.Request) {
 	if !writeDialogueError(w, r, err) {
 		return
 	}
-	s.converse(w, r, d, in.Fork, forked(in.Kind, in.Question), s.linksFor(user, d), func(ctx context.Context, reply string, meta turnMeta, files []course.NewTurnFile) (any, error) {
+	s.converse(w, r, d, in.Fork, forked(in.Kind, in.Question), s.linksFor(user, d), runDescriptor{
+		Kind:       runKindNode,
+		ForkTurnID: in.Fork,
+		NodeKind:   in.Kind,
+		Question:   in.Question,
+	}, func(ctx context.Context, reply string, meta turnMeta, files []course.NewTurnFile) (any, error) {
 		return s.courses.OpenNode(ctx, user, id, in.Fork, in.Kind, course.NewTurn{Question: in.Question, Reply: reply, Meta: meta, Files: files})
 	}, func() error {
 		if _, ok := d.Chain(in.Fork); !ok {
@@ -156,7 +165,12 @@ func (s *Server) retryTurn(w http.ResponseWriter, r *http.Request) {
 	if target.Turn.ParentID == nil {
 		links = s.linksFor(user, d)
 	}
-	s.converse(w, r, d, before, askedIn(target.Turn), links, func(ctx context.Context, reply string, meta turnMeta, files []course.NewTurnFile) (any, error) {
+	s.converse(w, r, d, before, askedIn(target.Turn), links, runDescriptor{
+		Kind:        runKindRetry,
+		NodeID:      target.Node.ID,
+		RetryTurnID: turnID,
+		Question:    target.Turn.Question,
+	}, func(ctx context.Context, reply string, meta turnMeta, files []course.NewTurnFile) (any, error) {
 		return s.courses.ReplaceTurn(ctx, user, id, turnID, reply, meta, files)
 	}, nil)
 }
@@ -200,17 +214,40 @@ func (s *Server) getExplorationFile(w http.ResponseWriter, r *http.Request) {
 // or the new node).
 type keep func(ctx context.Context, reply string, meta turnMeta, files []course.NewTurnFile) (any, error)
 
+func nodeIDOfTurn(d course.ExplorationDetail, turnID int64) int64 {
+	for _, n := range d.Nodes {
+		for _, t := range n.Turns {
+			if t.ID == turnID {
+				return n.ID
+			}
+		}
+	}
+	return 0
+}
+
+func lessonIDOfKey(c course.Detail, key string) int64 {
+	if key == "" {
+		return 0
+	}
+	for _, ch := range c.Chapters {
+		for _, l := range ch.Lessons {
+			if l.Key == key {
+				return l.ID
+			}
+		}
+	}
+	return 0
+}
+
 // converse runs a turn of the dialogue after turn `after` (ADR 0008,
-// #136): the follow-up skill on the follow-up turn's model, with the
+// #136, #297): the follow-up skill on the follow-up turn's model, with the
 // analysis's tools and limits, its context assembled from the
 // exploration (FollowupContext). It is checked before it starts (check,
-// then the context's size and the reader's credits); once it starts, the
-// reply streams as Server-Sent Events and is kept by keep however it
-// ends: done carries what was kept, error says why the reply stops short
-// and carries it too. A run that spends the reader's last credits is
-// cancelled and kept as interrupted. With links (the turn a node forks
-// with), the answer is linked to the course after it is written (ADR 0011).
-func (s *Server) converse(w http.ResponseWriter, r *http.Request, d course.ExplorationDetail, after int64, q assistant.Asked, links *answerLinks, save keep, check func() error) bool {
+// then the context's size and the reader's credits); once it starts, it
+// executes in a background goroutine decoupled from the HTTP connection,
+// buffering SSE events for replay/reconnect, and streams to w until done
+// or the client disconnects.
+func (s *Server) converse(w http.ResponseWriter, r *http.Request, d course.ExplorationDetail, after int64, q assistant.Asked, links *answerLinks, desc runDescriptor, save keep, check func() error) bool {
 	ctx := r.Context()
 	user := currentUser(r)
 	if check != nil && !writeDialogueError(w, r, check()) {
@@ -255,6 +292,7 @@ func (s *Server) converse(w http.ResponseWriter, r *http.Request, d course.Explo
 	// answer there
 	var tools []assistant.Tool
 	var linker assistant.Linker
+	var lessonID int64
 	if d.PaperID != 0 {
 		_, _, reading, err := s.paperReading(ctx, user, d.PaperID)
 		if !writePaperError(w, r, err) {
@@ -269,19 +307,34 @@ func (s *Server) converse(w http.ResponseWriter, r *http.Request, d course.Explo
 		if !writeAnnotationError(w, r, err) {
 			return false
 		}
+		lessonID = lessonIDOfKey(c, d.LessonKey)
 		tools = assistant.CourseTools(lessonctx.NewLibrary(s.courses, user, c))
 		if links != nil {
 			linker = links.onCourse(ctx, c)
 		}
 	}
-	sse, leave, ok := s.streamRun(w, r, user.ID)
-	if !ok {
+	gateLeave, err := s.runs.EnterDialogue(user.ID, d.ID)
+	if !writeRunError(w, r, err) {
 		return false
 	}
-	defer leave()
 
-	runCtx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
+	runCtx, cancel := context.WithCancelCause(s.runCtx)
+	bgRun := &dialogueRun{
+		id:               newRunID(),
+		userID:           user.ID,
+		explorationID:    d.ID,
+		explorationTitle: d.Title,
+		courseID:         d.CourseID,
+		lessonID:         lessonID,
+		paperID:          d.PaperID,
+		desc:             desc,
+		startedAt:        s.opts.Now(),
+		cancel:           cancel,
+		status:           runStatusRunning,
+		subs:             map[chan struct{}]struct{}{},
+	}
+	s.dialogueRuns.start(bgRun)
+
 	deadline := assistant.FollowupDeadline
 	if s.opts.RunDeadline > 0 && s.opts.RunDeadline != assistant.DefaultDeadline {
 		deadline = s.opts.RunDeadline
@@ -301,55 +354,80 @@ func (s *Server) converse(w http.ResponseWriter, r *http.Request, d course.Explo
 			}
 		},
 	}
-	out, meta, err := assistant.Followup(runCtx, run, msgs, assistant.Sink{
-		Delta:    func(d assistant.Delta) error { return sse.send("delta", d) },
-		Activity: func(a assistant.Activity) error { return sse.send("activity", a) },
-	}, linker)
-	reply := out.Text
-	s.recordRun(ctx, user.ID, assistant.TurnFollowup, turn, meta)
-	keepCtx := context.WithoutCancel(ctx)
-	tm := newTurnMeta(turn, assistant.FollowupPromptOf(d.PaperID != 0), meta)
-	tm.NodeNote = q.Note
-	if links != nil {
-		tm.CourseLinks, tm.PaperLinks = links.chosen(out.Links)
-	}
-	code := ""
-	switch {
-	case err == nil:
-		// a reply that finished as the credits ran out is whole
-	case errors.Is(context.Cause(runCtx), errCreditsOut):
-		tm.Interrupted, code = course.InterruptedCredits, string(course.InterruptedCredits)
-	default:
-		// the reader going away or the server failing keeps the question too
-		code, _ = runFailure(ctx, "follow-up turn", err)
-		code = ownFailure(turn, code)
-		switch code {
-		case assistant.CodeTimeout:
-			tm.Interrupted = course.InterruptedTimeout
-		case assistant.CodeOutputTruncated:
-			tm.Interrupted = course.InterruptedTruncated
-		default:
-			tm.Interrupted = course.InterruptedFailed
+
+	s.runningBG.Add(1)
+	go func() {
+		defer s.runningBG.Done()
+		defer gateLeave()
+		defer cancel(nil)
+
+		out, meta, err := assistant.Followup(runCtx, run, msgs, assistant.Sink{
+			Delta:    func(d assistant.Delta) error { return bgRun.publish("delta", d) },
+			Activity: func(a assistant.Activity) error { return bgRun.publish("activity", a) },
+		}, linker)
+		reply := out.Text
+		keepCtx := context.WithoutCancel(s.runCtx)
+		s.recordRun(keepCtx, user.ID, assistant.TurnFollowup, turn, meta)
+		tm := newTurnMeta(turn, assistant.FollowupPromptOf(d.PaperID != 0), meta)
+		tm.NodeNote = q.Note
+		if links != nil {
+			tm.CourseLinks, tm.PaperLinks = links.chosen(out.Links)
 		}
-	}
-	kept, kerr := save(keepCtx, reply, tm, toNewTurnFiles(ws.Changes()))
-	if kerr != nil {
-		slog.Error("turn not kept", "user", user.ID, "err", kerr)
-		_ = sse.send("error", runError(assistant.CodeProviderError, false))
-		return true
-	}
-	if code == "" {
-		_ = sse.send("done", map[string]any{"result": kept})
-		return true
-	}
-	ev := runError(code, reply != "")
-	ownDetail(ev, turn, err)
-	if code == string(course.InterruptedCredits) {
-		ev["message"] = "今天的积分已经用完，回复在这里中断了。积分在每天 0 点重置。"
-	}
-	ev["result"] = kept
-	_ = sse.send("error", ev)
-	return true
+		code := ""
+		status := runStatusDone
+		switch {
+		case err == nil:
+			// a reply that finished as the credits ran out is whole
+		case errors.Is(context.Cause(runCtx), errCreditsOut):
+			tm.Interrupted, code, status = course.InterruptedCredits, string(course.InterruptedCredits), runStatusError
+		case errors.Is(context.Cause(runCtx), errStoppedByUser):
+			tm.Interrupted, code, status = course.InterruptedStopped, string(course.InterruptedStopped), runStatusStopped
+		default:
+			code, _ = runFailure(runCtx, "follow-up turn", err)
+			code = ownFailure(turn, code)
+			status = runStatusError
+			switch code {
+			case assistant.CodeTimeout:
+				tm.Interrupted = course.InterruptedTimeout
+			case assistant.CodeOutputTruncated:
+				tm.Interrupted = course.InterruptedTruncated
+			default:
+				tm.Interrupted = course.InterruptedFailed
+			}
+		}
+		kept, kerr := save(keepCtx, reply, tm, toNewTurnFiles(ws.Changes()))
+		if kerr != nil {
+			slog.Error("turn not kept", "user", user.ID, "err", kerr)
+			ev := runError(assistant.CodeProviderError, false)
+			_ = bgRun.publish("error", ev)
+			msg, _ := ev["message"].(string)
+			bgRun.finish(runStatusError, assistant.CodeProviderError, msg, 0, s.opts.Now())
+			s.dialogueRuns.complete(bgRun)
+			return
+		}
+		var savedNodeID int64
+		if n, ok := kept.(course.Node); ok {
+			savedNodeID = n.ID
+		}
+		if code == "" {
+			_ = bgRun.publish("done", map[string]any{"result": kept})
+			bgRun.finish(runStatusDone, "", "", savedNodeID, s.opts.Now())
+			s.dialogueRuns.complete(bgRun)
+			return
+		}
+		ev := runError(code, reply != "")
+		ownDetail(ev, turn, err)
+		if code == string(course.InterruptedCredits) {
+			ev["message"] = "今天的积分已经用完，回复在这里中断了。积分在每天 0 点重置。"
+		}
+		ev["result"] = kept
+		_ = bgRun.publish("error", ev)
+		msg, _ := ev["message"].(string)
+		bgRun.finish(status, code, msg, savedNodeID, s.opts.Now())
+		s.dialogueRuns.complete(bgRun)
+	}()
+
+	return bgRun.streamTo(w, r, s.opts.SSEHeartbeat)
 }
 
 // answerLinks links the answer of the turn a node forks with (ADR 0011):
@@ -404,7 +482,8 @@ func (l *answerLinks) chosen(picked []assistant.CourseLink) ([]course.CourseLink
 	return nil, nil
 }
 
-// workspaceAt loads the virtual workspace files visible along chain (#295).
+// workspaceAt loads the virtual workspace files visible along chain (#295)
+// and binds the user's exploration file storage quota (#299).
 func (s *Server) workspaceAt(ctx context.Context, viewer auth.User, explorationID int64, chain []course.Turn) (*assistant.Workspace, error) {
 	ids := make([]int64, len(chain))
 	for i, t := range chain {
@@ -418,7 +497,13 @@ func (s *Server) workspaceAt(ctx context.Context, viewer auth.User, explorationI
 	for i, sn := range snaps {
 		initial[i] = assistant.WorkspaceFile{Path: sn.Path, Content: sn.Content}
 	}
-	return assistant.NewWorkspace(initial, allPaths...), nil
+	return assistant.NewWorkspace(initial, allPaths...).WithQuotaProvider(func(qctx context.Context) (int64, int64, error) {
+		st, err := s.courses.UserExplorationStorage(qctx, viewer.ID)
+		if err != nil {
+			return 0, 0, err
+		}
+		return st.UsedBytes, st.QuotaBytes, nil
+	}), nil
 }
 
 func toNewTurnFiles(changes []assistant.WorkspaceChange) []course.NewTurnFile {

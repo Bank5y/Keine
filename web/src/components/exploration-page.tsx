@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type MutableRefObject, type PointerEvent, type ReactNode } from 'react';
 import { ArrowUp, ChevronLeft, Copy, FileText, GitBranch, Plus, RotateCcw, Square, Telescope, TextQuote, Trash2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { documentParts } from '@/components/analysis-popover';
@@ -7,17 +7,21 @@ import { Confirm } from '@/components/confirm';
 import { AnswerLinks, Asking, CreditLine, deleteText, Dot, ForkHead, KindMenu, nameOf, OpeningHead, Refusal, Tag, TakeSelection, useFollow, useRuns, withTurn } from '@/components/exploration-dialogue';
 import { QuotedWords, type TurnNo } from '@/components/quote-field';
 import { ReportView } from '@/components/exploration-report';
+import { FilePreviewPane } from '@/components/file-preview-pane';
 import { TurnFiles } from '@/components/turn-files';
 import { MathText } from '@/components/math-text';
 import { LazyMarkdown } from '@/components/lazy-markdown';
 import { ApiError } from '@/lib/api';
+import { setViewingExploration } from '@/lib/background-tasks-store';
 import { citationTable } from '@/lib/citations';
 import {
   askTurn, carried, forksAt, FULL_TEXT, INTERRUPTED, KINDS, MAX_NODES, nextQuestion, noCarry, OPENING, openingName, openNode, pathTo, retryTurn, stepCarry, turnNoIn, withoutNode,
   type Carry, type CarryEvent, type NewKind, type Opening,
 } from '@/lib/dialogue';
+import { layerForRun } from '@/lib/dialogue-runs';
 import { swipeAxis, swipeStarts, type SheetEvent, type SwipeOn } from '@/lib/exploration-sheet';
-import { deleteNode, dropExploration, getExploration, type DialogueNode, type ExplorationDetail, type Question, type Turn } from '@/lib/explorations';
+import { deleteNode, dropExploration, getExploration, type DialogueNode, type ExplorationDetail, type ExplorationFile, type Question, type Turn, type TurnFile } from '@/lib/explorations';
+import { latestFileForPath, selectPreviewFile, syncPreviewSelection, type PreviewSelection } from '@/lib/file-preview';
 import { readQuestion } from '@/lib/quotes';
 import { generateReport, refusalTitle } from '@/lib/reports';
 import { navigate } from '@/lib/router';
@@ -34,11 +38,15 @@ import { cn, highlightsSupported } from '@/lib/utils';
 // pushed in from the right (report), and deletes the exploration. send
 // hears what the reader does to the sheet (see exploration-sheet.ts);
 // onDetail hears every change to the exploration, onDeleted that it went.
-export function ExplorationPage({ id, tree, report, send, onDetail, onDeleted }: {
-  id: number; tree: boolean; report: boolean; send: (e: SheetEvent) => void; onDetail: (d: ExplorationDetail) => void; onDeleted: (id: number) => void;
+export function ExplorationPage({ id, initialNodeId, tree, report, send, onDetail, onDeleted }: {
+  id: number; initialNodeId?: number; tree: boolean; report: boolean; send: (e: SheetEvent) => void; onDetail: (d: ExplorationDetail) => void; onDeleted: (id: number) => void;
 }) {
   const onClose = () => send({ type: 'close' });
   const [d, setD] = useState<ExplorationDetail | null>(null);
+  useEffect(() => {
+    setViewingExploration(id);
+    return () => { setViewingExploration(null); };
+  }, [id]);
   useEffect(() => {
     let alive = true;
     getExploration(id).then((x) => { if (alive) setD(x); }).catch((ex: unknown) => {
@@ -64,7 +72,7 @@ export function ExplorationPage({ id, tree, report, send, onDetail, onDeleted }:
 
   return (
     <div className="exp-page" onClickCapture={onLink}>
-      {d ? <Dialogue d={d} tree={tree} send={send} onDetail={change} onDeleted={() => onDeleted(d.id)} /> : (
+      {d ? <Dialogue d={d} initialNodeId={initialNodeId} tree={tree} send={send} onDetail={change} onDeleted={() => onDeleted(d.id)} /> : (
         <>
           <header className="exp-page-head">
             <Telescope className="exp-page-mark" aria-hidden />
@@ -144,16 +152,59 @@ const CARRIED = 'exp-carried';
 // version kept), or stopped (why)
 type ReportRun = { status: 'idle' } | { status: 'running' } | { status: 'done'; version: number } | { status: 'refused'; code: string; message: string };
 
-function Dialogue({ d, tree, send, onDetail, onDeleted }: {
-  d: ExplorationDetail; tree: boolean; send: (e: SheetEvent) => void; onDetail: (d: ExplorationDetail) => void; onDeleted: () => void;
+function Dialogue({ d, initialNodeId, tree, send, onDetail, onDeleted }: {
+  d: ExplorationDetail; initialNodeId?: number; tree: boolean; send: (e: SheetEvent) => void; onDetail: (d: ExplorationDetail) => void; onDeleted: () => void;
 }) {
   const onClose = () => send({ type: 'close' });
   const main = d.nodes.find((n) => n.kind === 'main')!;
-  const [current, setCurrent] = useState(main.id);
-  const { pending, refused, setRefused, go } = useRuns();
+  const [current, setCurrent] = useState(() => (initialNodeId && d.nodes.some((n) => n.id === initialNodeId) ? initialNodeId : main.id));
+  const detailRef = useRef(d);
+  detailRef.current = d;
+  // a node being opened shows in the node's place while its first reply
+  // runs, and is the node once it is kept; no going elsewhere meanwhile
+  const [opening, setOpening] = useState<Opening | null>(null);
+  const justOpened = useRef<number | null>(null);
+  const { pending, refused, stopping, setRefused, go, stop } = useRuns(d.id, {
+    onAttach: (summary) => {
+      const target = layerForRun(summary);
+      if (target.opening) {
+        setOpening(target.opening);
+      } else if (summary.nodeId && detailRef.current.nodes.some((n) => n.id === summary.nodeId)) {
+        setCurrent(summary.nodeId);
+      }
+    },
+    onSettled: (summary, result) => {
+      if (summary.kind === 'node') {
+        setOpening(null);
+        if (result) {
+          const n = result as DialogueNode;
+          justOpened.current = n.id;
+          onDetail({ ...detailRef.current, nodes: [...detailRef.current.nodes, n] });
+          setCurrent(n.id);
+        }
+        return;
+      }
+      if (result && summary.nodeId) {
+        onDetail(withTurn(detailRef.current, summary.nodeId, result as Turn));
+      }
+    },
+    onReload: (fresh) => {
+      setOpening(null);
+      onDetail(fresh);
+    },
+  });
   // the node shown may be gone (deleted with its parent)
   const node = d.nodes.find((n) => n.id === current) ?? main;
   const path = pathTo(d.nodes, node.id);
+  // full-screen file preview overlay on narrow screens (#296)
+  const fileCache = useRef<Map<number, ExplorationFile>>(new Map());
+  const [preview, setPreview] = useState<PreviewSelection | null>(null);
+  useEffect(() => {
+    setPreview((cur) => syncPreviewSelection(cur, d.nodes, node.id));
+  }, [d.nodes, node.id]);
+  const openFile = (f: TurnFile) => { setPreview(selectPreviewFile(d.nodes, node.id, f)); };
+  const latestPreview = preview ? latestFileForPath(d.nodes, node.id, preview.file.path) : null;
+  const previewIsHistorical = !!(preview && latestPreview && latestPreview.id !== preview.file.id);
   // what the next question carries, the words in the box, and whether the
   // kinds of node are offered over it
   const [carry, setCarry] = useState<Carry>(noCarry);
@@ -164,10 +215,6 @@ function Dialogue({ d, tree, send, onDetail, onDeleted }: {
     setCarry((c) => stepCarry(c, e));
     if (e.type === 'unselect' || e.type === 'sent') setCarriedRange(null);
   };
-  // a node being opened shows in the node's place while its first reply
-  // runs, and is the node once it is kept; no going elsewhere meanwhile
-  const [opening, setOpening] = useState<Opening | null>(null);
-  const justOpened = useRef<number | null>(null);
   const open = (to: number) => { if (opening) return; setRefused(null); setCurrent(to); carryDo({ type: 'sent' }); setMenu(false); };
 
   const W = drawerWidth();
@@ -227,7 +274,7 @@ function Dialogue({ d, tree, send, onDetail, onDeleted }: {
 
   const retry = async (t: Turn) => {
     const got = await go(String(node.id), t.question, (on, s) => retryTurn(d.id, t.id, on, s), t.id);
-    if (got) onDetail(withTurn(d, node.id, got as Turn));
+    if (got) onDetail(withTurn(detailRef.current, node.id, got as Turn));
   };
 
   const mine = pending?.layer === (opening ? OPENING : String(node.id)) ? pending : null;
@@ -246,7 +293,7 @@ function Dialogue({ d, tree, send, onDetail, onDeleted }: {
     setMenu(false);
     if (next.to === 'turn') {
       const t = await go(String(at), next.question, (on, s) => askTurn(d.id, next.after, next.question, on, s));
-      if (t) onDetail(withTurn(d, at, t as Turn));
+      if (t) onDetail(withTurn(detailRef.current, at, t as Turn));
       return;
     }
     setOpening({ kind: next.kind, fork: next.fork });
@@ -258,7 +305,7 @@ function Dialogue({ d, tree, send, onDetail, onDeleted }: {
       return;
     }
     justOpened.current = (n as DialogueNode).id;
-    onDetail({ ...d, nodes: [...d.nodes, n as DialogueNode] });
+    onDetail({ ...detailRef.current, nodes: [...detailRef.current.nodes, n as DialogueNode] });
     setCurrent((n as DialogueNode).id);
   };
 
@@ -338,7 +385,8 @@ function Dialogue({ d, tree, send, onDetail, onDeleted }: {
               mine?.retry === t.id ? <Asking paper={!!d.paperId} key={t.id} question={mine.question} run={mine.run} kind={node.kind} asked={<AskedBubble question={mine.question} turnNo={quoteTurn} />} /> : (
                 <TurnView key={t.id} d={d} turn={t} first={node.kind === 'main' && i === 0} last={i === node.turns.length - 1}
                   busy={!!pending} full={full} forking={forkAt === t.id} selected={carry.selection?.turn === t.id} turnNo={quoteTurn}
-                  onRetry={retry} onOpen={open} onFork={() => { carryDo({ type: 'fork', turn: t.id }); setMenu(true); }} />
+                  activeFileId={preview?.file.id ?? null} fileCache={fileCache}
+                  onRetry={retry} onOpen={open} onOpenFile={openFile} onFork={() => { carryDo({ type: 'fork', turn: t.id }); setMenu(true); }} />
               )
             ))}
             {mine && mine.retry == null ? <Asking paper={!!d.paperId} question={mine.question} run={mine.run} kind={node.kind} asked={<AskedBubble question={mine.question} turnNo={quoteTurn} />} /> : null}
@@ -347,7 +395,7 @@ function Dialogue({ d, tree, send, onDetail, onDeleted }: {
         )}
         <TakeSelection scroller={scroller} label="带上" icon={<Plus />} onTake={(t) => { carryDo({ type: 'select', selection: { turn: t.turn, text: t.text } }); setCarriedRange(t.range); }} />
       </div>
-      <Composer text={text} onText={setText} busy={!!pending} blocked={blocked} ready={next.to !== 'none' && !tooLong}
+      <Composer text={text} onText={setText} busy={!!pending} stopping={stopping} blocked={blocked} ready={next.to !== 'none' && !tooLong}
         placeholder={carry.kind ? `问点什么，开一个新的${KINDS[carry.kind].label}…` : carry.selection ? '就这段接着问…' : '接着问…'}
         menu={menu} onMenu={setMenu} full={full}
         menuHead={`开一个新节点 · ${forkAt != null && forkAt !== node.turns[node.turns.length - 1].id ? `从第 ${turnNo(forkAt)} 轮岔出` : '从最后一轮岔出'}`}
@@ -362,7 +410,7 @@ function Dialogue({ d, tree, send, onDetail, onDeleted }: {
             ) : null}
           </>
         )}
-        onKind={(k) => { carryDo({ type: 'kind', kind: k }); setMenu(false); }} kind={carry.kind} onSend={() => void submit()} />
+        onKind={(k) => { carryDo({ type: 'kind', kind: k }); setMenu(false); }} kind={carry.kind} onSend={() => void submit()} onStop={() => void stop()} />
       {/* the left edge hints at the drawer */}
       <span className="exp-page-edge" aria-hidden style={{ opacity: shown ? 0 : 1 }} />
       <div className={cn('exp-tree-scrim', !swiping && 'settled')} style={{ opacity: (shown / W) * 0.32, pointerEvents: tree ? 'auto' : 'none' }}
@@ -380,6 +428,17 @@ function Dialogue({ d, tree, send, onDetail, onDeleted }: {
       <Confirm open={!!deleting} title={deleting ? `删除节点「${deleting.name}」？` : ''} confirm="删除" onConfirm={removeNode} onClose={() => setDeleting(null)}>
         {deleting ? deleteText(d.nodes, deleting) : null}
       </Confirm>
+      {preview ? (
+        <FilePreviewPane
+          expId={d.id}
+          file={preview.file}
+          isHistorical={previewIsHistorical}
+          onJumpLatest={latestPreview ? () => setPreview({ file: latestPreview, followLatest: true }) : undefined}
+          mode="overlay"
+          onClose={() => setPreview(null)}
+          cache={fileCache}
+        />
+      ) : null}
     </div>
   );
 }
@@ -475,9 +534,11 @@ function AskedBubble({ question: q, turnNo }: { question: Question; turnNo: Turn
 // out); a chip for each node forked from it. The main node's first turn is
 // the question the analysis stands for and the exploration document.
 // forking: the turn is marked as where a new node forks from.
-function TurnView({ d, turn: t, first, last, busy, full, forking, selected, turnNo, onRetry, onOpen, onFork }: {
+function TurnView({ d, turn: t, first, last, busy, full, forking, selected, turnNo, activeFileId, fileCache, onRetry, onOpen, onOpenFile, onFork }: {
   d: ExplorationDetail; turn: Turn; first: boolean; last: boolean; busy: boolean; full: boolean;
-  forking: boolean; selected: boolean; turnNo: TurnNo; onRetry: (t: Turn) => void; onOpen: (id: number) => void; onFork: () => void;
+  forking: boolean; selected: boolean; turnNo: TurnNo; activeFileId: number | null;
+  fileCache: MutableRefObject<Map<number, ExplorationFile>>;
+  onRetry: (t: Turn) => void; onOpen: (id: number) => void; onOpenFile: (f: TurnFile) => void; onFork: () => void;
 }) {
   // what the reply may cite: the sources of its chain (ADR 0013)
   const table = useMemo(() => citationTable(d.nodes, t.id), [d.nodes, t.id]);
@@ -501,7 +562,7 @@ function TurnView({ d, turn: t, first, last, busy, full, forking, selected, turn
           <CitedMarkdown text={t.reply} table={table} components={documentParts} />
         </div>
       ) : null}
-      {first ? null : <TurnFiles expId={d.id} files={t.files} />}
+      {first ? null : <TurnFiles expId={d.id} files={t.files} activeFileId={activeFileId} onOpenFile={onOpenFile} cache={fileCache} />}
       {first ? null : <AnswerLinks d={d} turn={t} />}
       {stop ? (
         <div className={cn('dlg-stop', t.meta.interrupted === 'failed' && 'failed')} role="status">
@@ -532,10 +593,10 @@ function TurnView({ d, turn: t, first, last, busy, full, forking, selected, turn
 // with the credit line: ＋ on its left offers the kinds of node (menu),
 // the tags show what the question carries, and blocked says why it cannot
 // be sent, in place of the placeholder.
-function Composer({ text, onText, busy, blocked, ready, placeholder, menu, onMenu, menuHead, full, kind, onKind, tags, onSend }: {
-  text: string; onText: (t: string) => void; busy: boolean; blocked: string; ready: boolean; placeholder: string;
+function Composer({ text, onText, busy, stopping, blocked, ready, placeholder, menu, onMenu, menuHead, full, kind, onKind, tags, onSend, onStop }: {
+  text: string; onText: (t: string) => void; busy: boolean; stopping: boolean; blocked: string; ready: boolean; placeholder: string;
   menu: boolean; onMenu: (on: boolean) => void; menuHead: string; full: boolean; kind: NewKind | null;
-  onKind: (k: NewKind) => void; tags: ReactNode; onSend: () => void;
+  onKind: (k: NewKind) => void; tags: ReactNode; onSend: () => void; onStop: () => void;
 }) {
   const keyboard = useKeyboardInset(true);
   const foot = useRef<HTMLDivElement>(null);
@@ -558,7 +619,7 @@ function Composer({ text, onText, busy, blocked, ready, placeholder, menu, onMen
             onChange={(e) => onText(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }} />
         </div>
-        <button type="button" className={cn('dlg-send', busy && 'stop')} aria-label={busy ? '回答中' : '发送'} disabled={busy || !ready} onClick={send}>
+        <button type="button" className={cn('dlg-send', busy && 'stop')} aria-label={busy ? '停止生成' : '发送'} title={busy ? '停止生成' : '发送'} disabled={busy ? stopping : !ready} onClick={busy ? onStop : send}>
           {busy ? <Square /> : <ArrowUp />}
         </button>
       </div>

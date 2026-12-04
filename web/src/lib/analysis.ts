@@ -150,21 +150,9 @@ export async function analyze(place: Place, quote: { quote: string; prefix: stri
 // readEvents parses it: its name as type, its data spread.
 export type StreamEvent = { type: string; [k: string]: any };
 
-// postStream posts body to a run's endpoint and hands on each event,
-// ending with 'end' when the stream closes. A refusal before the run (a
-// JSON error) comes as an error event; aborting the signal stops it
-// without one.
-export async function postStream(path: string, body: unknown, on: (e: StreamEvent) => void, signal: AbortSignal) {
-  let res: Response;
-  try {
-    res = await fetch(path, {
-      method: 'POST', credentials: 'same-origin', signal,
-      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-    });
-  } catch {
-    if (!signal.aborted) on({ type: 'error', code: 'network', message: BROKEN, kept: false });
-    return;
-  }
+// readStream consumes an SSE Response and hands on each event, ending with
+// 'end' when the stream closes. Aborting signal stops it without an error.
+async function readStream(res: Response, on: (e: StreamEvent) => void, signal: AbortSignal) {
   if (!res.ok || !res.body) {
     const b = await res.json().catch(() => null);
     on({ type: 'error', code: b?.error?.code ?? 'network', message: b?.error?.message, kept: false, length: b?.error?.length });
@@ -184,4 +172,35 @@ export async function postStream(path: string, body: unknown, on: (e: StreamEven
     if (signal.aborted) return;
   }
   on({ type: 'end' });
+}
+
+// postStream posts body to a run's endpoint and hands on each event,
+// ending with 'end' when the stream closes. A refusal before the run (a
+// JSON error) comes as an error event; aborting the signal stops it
+// without one.
+export async function postStream(path: string, body: unknown, on: (e: StreamEvent) => void, signal: AbortSignal) {
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method: 'POST', credentials: 'same-origin', signal,
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+  } catch {
+    if (!signal.aborted) on({ type: 'error', code: 'network', message: BROKEN, kept: false });
+    return;
+  }
+  await readStream(res, on, signal);
+}
+
+// getStream connects to a GET SSE endpoint (e.g. background run reconnect)
+// and hands on each event, ending with 'end' when the stream closes.
+export async function getStream(path: string, on: (e: StreamEvent) => void, signal: AbortSignal) {
+  let res: Response;
+  try {
+    res = await fetch(path, { method: 'GET', credentials: 'same-origin', signal });
+  } catch {
+    if (!signal.aborted) on({ type: 'error', code: 'network', message: BROKEN, kept: false });
+    return;
+  }
+  await readStream(res, on, signal);
 }

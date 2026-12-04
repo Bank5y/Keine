@@ -167,13 +167,13 @@ func (s *Service) AddTurn(ctx context.Context, viewer auth.User, explorationID, 
 		if later {
 			return ErrNotLastTurn
 		}
-		t, err = insertTurn(ctx, tx, explorationID, node, &after, in)
+		t, err = insertTurn(ctx, tx, viewer.ID, explorationID, node, &after, in)
 		return err
 	})
 	return t, err
 }
 
-func insertTurn(ctx context.Context, tx pgx.Tx, explorationID, node int64, parent *int64, in NewTurn) (Turn, error) {
+func insertTurn(ctx context.Context, tx pgx.Tx, userID, explorationID, node int64, parent *int64, in NewTurn) (Turn, error) {
 	question, err := json.Marshal(in.Question)
 	if err != nil {
 		return Turn{}, err
@@ -191,7 +191,7 @@ func insertTurn(ctx context.Context, tx pgx.Tx, explorationID, node int64, paren
 		return Turn{}, err
 	}
 	if len(in.Files) > 0 {
-		t.Files, err = insertTurnFiles(ctx, tx, explorationID, t.ID, in.Files)
+		t.Files, err = insertTurnFiles(ctx, tx, userID, explorationID, t.ID, in.Files)
 		if err != nil {
 			return Turn{}, err
 		}
@@ -273,7 +273,7 @@ func (s *Service) ReplaceTurn(ctx context.Context, viewer auth.User, exploration
 		}
 		t.Files = []TurnFile{}
 		if len(files) > 0 {
-			t.Files, err = insertTurnFiles(ctx, tx, explorationID, turnID, files)
+			t.Files, err = insertTurnFiles(ctx, tx, viewer.ID, explorationID, turnID, files)
 			if err != nil {
 				return err
 			}
@@ -326,7 +326,7 @@ func (s *Service) OpenNode(ctx context.Context, viewer auth.User, explorationID,
 			RETURNING id, created_at`, explorationID, kind, parent, fork, n.Name).Scan(&n.ID, &n.CreatedAt); err != nil {
 			return err
 		}
-		t, err := insertTurn(ctx, tx, explorationID, n.ID, nil, first)
+		t, err := insertTurn(ctx, tx, viewer.ID, explorationID, n.ID, nil, first)
 		n.Turns = []Turn{t}
 		return err
 	})

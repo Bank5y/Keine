@@ -8,7 +8,10 @@ import { ANNOTATION_HASH, COLOR_LABEL, HIGHLIGHT_COLORS, TextMap, lookName, type
 import { ExplorationCard } from '@/components/exploration-card';
 import { ExplorationList, ExplorationsDock } from '@/components/exploration-list';
 import { ENTRY, ExplorationSheet, useSheet } from '@/components/exploration-sheet';
-import { listedExplorations, listExplorations, overlapping, OVERLAP_TEXT, placePath, type Exploration, type Place } from '@/lib/explorations';
+import { ExplorationZoom } from '@/components/exploration-zoom';
+import { resolveExplorationDeepLink } from '@/lib/background-tasks';
+import { getExploration, listedExplorations, listExplorations, overlapping, OVERLAP_TEXT, placePath, type Exploration, type ExplorationDetail, type Place } from '@/lib/explorations';
+import { setParam, useSearch } from '@/lib/router';
 import { Floating, spotOf, useFinishedSelection, type Spot } from '@/components/selection-bar';
 import { scrollThen } from '@/lib/scroll-settle';
 import { useMedia } from '@/lib/use-media';
@@ -186,6 +189,34 @@ export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, bar
       }).catch(() => {});
     return () => { alive = false; };
   }, [annotationsPath]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const [deepZoom, setDeepZoom] = useState<{ detail: ExplorationDetail; nodeId?: number } | null>(null);
+  const [deepNodeId, setDeepNodeId] = useState<number | undefined>(undefined);
+  const search = useSearch();
+  useEffect(() => resolveExplorationDeepLink({
+    search,
+    wide,
+    clearParams: () => {
+      setParam('exploration', '');
+      setParam('node', '');
+    },
+    openNarrow: (target) => {
+      setDeepNodeId(target.nodeId);
+      sheetDispatch({ type: 'openFull', id: target.explorationId, y: scrollY });
+    },
+    fetchDetail: getExploration,
+    openDesktop: (detail, nodeId) => {
+      setOpen(null);
+      setEditing(null);
+      setActive(null);
+      setActiveExp(detail.id);
+      setOpenExp(null);
+      setDeepZoom({ detail, nodeId });
+    },
+    onError: (ex) => {
+      toast.error(ex instanceof ApiError ? ex.message : '探索打不开，请稍后再试');
+    },
+  }), [search, wide, sheetDispatch]);
 
   useEffect(() => {
     let alive = true;
@@ -523,7 +554,7 @@ export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, bar
       ) : null}
       {dockSlot ? <ExplorationsDock slot={dockSlot} heading={listHeading} rows={listed} onPick={pickExp} /> : null}
       {wide ? null : (
-        <ExplorationSheet sheet={sheet} exploration={exps.find((e) => e.id === sheetExp) ?? null} send={sheetDispatch}
+        <ExplorationSheet sheet={sheet} exploration={allExps.find((e) => e.id === sheetExp) ?? null} initialNodeId={deepNodeId} send={sheetDispatch}
           half={sheet.body?.kind === 'list' ? <ExplorationList heading={listHeading} rows={listed} onPick={pickExp} />
             : sheet.body?.kind === 'analysis' && analysis ? (
               <AnalysisPopover place={place} quote={analysis.quote} at={null} docked={{ close: closeAnalysis }}
@@ -536,6 +567,18 @@ export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, bar
       {floating}
       {wide && analysis ? (
         <AnalysisPopover place={place} quote={analysis.quote} at={analysis.at} onClose={() => setAnalysis(null)} onPinned={pinned} />
+      ) : null}
+      {wide && deepZoom ? (
+        <ExplorationZoom
+          key={`${deepZoom.detail.id}-${deepZoom.nodeId ?? 0}`}
+          detail={deepZoom.detail}
+          initialNodeId={deepZoom.nodeId}
+          onClose={() => setDeepZoom(null)}
+          onDetail={(x) => {
+            setDeepZoom((cur) => (cur ? { ...cur, detail: x } : null));
+            setExps((list) => list.map((e) => (e.id === x.id ? { ...e, nodes: x.nodes.length - 1 } : e)));
+          }}
+        />
       ) : null}
     </>
   );

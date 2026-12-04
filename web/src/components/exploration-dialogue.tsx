@@ -9,14 +9,21 @@ import { MathText } from '@/components/math-text';
 import { LazyMarkdown } from '@/components/lazy-markdown';
 import { QuotedWords, QuoteField, type FieldHandle, type TurnNo } from '@/components/quote-field';
 import { SelectionBar } from '@/components/selection-bar';
+import { FilePreviewPane } from '@/components/file-preview-pane';
 import { TurnFiles } from '@/components/turn-files';
 import { ApiError } from '@/lib/api';
+import { notifyBackgroundRunActivity, setViewingExploration } from '@/lib/background-tasks-store';
 import { citationTable, type Cited } from '@/lib/citations';
 import {
   askTurn, atEnd, carried, courseLinkItems, paperLinkItems, forksAt, FULL_TEXT, INTERRUPTED, KINDS, mapLayout, MAX_NODES, nextQuestion, noCarry, openNode, pathTo, prune, restack, retryTurn,
-  OPENING, openingName, REPORT, rekey, seenBy, settle, spine, stepCarry, stepRun, turnAt, turnNoIn, withoutNode, NEW_KINDS, type Carry, type CarryEvent, type Ended, type Layer, type NewKind, type Next, type Opening, type Run,
+  OPENING, openingName, REPORT, rekey, seenBy, settle, spine, stepCarry, turnAt, turnNoIn, withoutNode, NEW_KINDS, type Carry, type CarryEvent, type Ended, type Layer, type NewKind, type Next, type Opening, type Run,
 } from '@/lib/dialogue';
-import { deleteNode, type DialogueNode, type ExplorationDetail, type NodeKind, type Question, type Turn } from '@/lib/explorations';
+import {
+  attachActiveRun, executeLocalRun, getExplorationRun, initialReconnect, layerForRun, stepReconnect, stopExplorationRun, subscribeExplorationRun,
+  type DialogueRunSummary, type ReconnectState,
+} from '@/lib/dialogue-runs';
+import { deleteNode, getExploration, type DialogueNode, type ExplorationDetail, type ExplorationFile, type NodeKind, type Question, type Turn, type TurnFile } from '@/lib/explorations';
+import { latestFileForPath, selectPreviewFile, syncPreviewSelection, type PreviewSelection } from '@/lib/file-preview';
 import { goToSection } from '@/lib/papers';
 import { readQuestion } from '@/lib/quotes';
 import { Link } from '@/lib/router';
@@ -33,31 +40,95 @@ export type Pending = { layer: string; question: Question; run: Run; retry?: num
 // what stopped a question before it ran, shown where it was asked
 export type Refused = { layer: string; code: string; message: string };
 
-// useRuns runs the dialogue one turn at a time: go streams a run into
-// pending, kept into the exploration however it ends, and returns what was
-// kept, or null when nothing was (refused says why). A new run stops the
-// one before; leaving stops it too. layer names where the run shows.
-export function useRuns() {
-  const [pending, setPending] = useState<Pending | null>(null);
-  const [refused, setRefused] = useState<Refused | null>(null);
+// useRuns runs the dialogue one turn at a time with background execution and
+// automatic SSE reconnect (#297): unmounting only closes the local HTTP stream
+// while the backend task keeps running; mounting checks for an active run and
+// replays/tails it; stop() explicitly cancels the backend model call.
+export function useRuns(expId: number, hooks: {
+  onAttach?: (summary: DialogueRunSummary) => void;
+  onSettled?: (summary: DialogueRunSummary, result: unknown) => void;
+  onReload?: (fresh: ExplorationDetail) => void;
+} = {}) {
+  const [state, setState] = useState<ReconnectState>(initialReconnect);
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const hooksRef = useRef(hooks);
+  hooksRef.current = hooks;
   const abort = useRef<AbortController | null>(null);
-  useEffect(() => () => abort.current?.abort(), []);
+  const dispatch = (e: Parameters<typeof stepReconnect>[1]) => {
+    const next = stepReconnect(stateRef.current, e);
+    stateRef.current = next;
+    setState(next);
+    return next;
+  };
+
+  const reconnectDeps = (ac: AbortController) => ({
+    signal: ac.signal,
+    dispatch,
+    getRun: () => getExplorationRun(expId),
+    subscribe: (on: Parameters<typeof subscribeExplorationRun>[1], signal: AbortSignal) => subscribeExplorationRun(expId, on, signal),
+    reload: () => getExploration(expId),
+    onAttach: (summary: DialogueRunSummary) => hooksRef.current.onAttach?.(summary),
+    onSettled: (summary: DialogueRunSummary, result: unknown) => hooksRef.current.onSettled?.(summary, result),
+    onReload: (fresh: ExplorationDetail) => hooksRef.current.onReload?.(fresh),
+  });
+
+  // On mount (or exploration switch), attach to any active background run.
+  useEffect(() => {
+    const ac = new AbortController();
+    abort.current = ac;
+    void attachActiveRun(reconnectDeps(ac));
+    return () => { ac.abort(); };
+  }, [expId]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const go = async (layer: string, question: Question, start: (on: (e: any) => void, signal: AbortSignal) => Promise<Ended>, retry?: number) => {
     abort.current?.abort();
     const ac = new AbortController();
     abort.current = ac;
-    setRefused(null);
-    setPending({ layer, question, run: { text: '', activities: [], thinking: false }, retry });
-    const end = await start((e) => setPending((p) => (p ? { ...p, run: stepRun(p.run, e) } : p)), ac.signal);
-    if (ac.signal.aborted) return null;
-    setPending(null);
-    if (!end.result) {
-      setRefused({ layer, code: end.ok ? '' : end.code, message: end.ok ? '' : end.message });
-      return null;
-    }
-    return end.result;
+    return executeLocalRun({
+      ...reconnectDeps(ac),
+      layer,
+      question,
+      retry,
+      start,
+      onActivity: notifyBackgroundRunActivity,
+    });
   };
-  return { pending, refused, setRefused, go };
+
+  const stop = async () => {
+    dispatch({ type: 'stop_requested' });
+    try {
+      await stopExplorationRun(expId);
+      notifyBackgroundRunActivity();
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'run_not_found') return;
+      toast.error(e instanceof ApiError ? e.message : '停止失败，请稍后再试');
+    }
+  };
+
+  const setRefused = (next: Refused | null | ((cur: Refused | null) => Refused | null)) => {
+    const cur: Refused | null = stateRef.current.phase === 'refused'
+      ? { layer: stateRef.current.layer, code: stateRef.current.code, message: stateRef.current.message }
+      : null;
+    const val = typeof next === 'function' ? next(cur) : next;
+    if (!val) {
+      if (stateRef.current.phase === 'refused') dispatch({ type: 'reset' });
+      return;
+    }
+    const updated: ReconnectState = { phase: 'refused', layer: val.layer, code: val.code, message: val.message };
+    stateRef.current = updated;
+    setState(updated);
+  };
+
+  const pending: Pending | null = state.phase === 'streaming' || state.phase === 'reconnecting'
+    ? { layer: state.layer, question: state.question, run: state.run, retry: state.retry }
+    : null;
+  const refused: Refused | null = state.phase === 'refused'
+    ? { layer: state.layer, code: state.code, message: state.message }
+    : null;
+  const stopping = state.phase === 'streaming' && !!state.stopping;
+
+  return { pending, refused, stopping, setRefused, go, stop };
 }
 
 const reduced = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -71,16 +142,25 @@ const reduced = () => window.matchMedia('(prefers-reduced-motion: reduce)').matc
 // is the node's once it is kept. Covered layers keep a spine on the left,
 // three at most, older ones sliding off; the header's path reaches every
 // one. A read-only map of the whole tree sits on the right.
-export function ExplorationDialogue({ detail: d, onDetail, onClose, escTaken }: {
-  detail: ExplorationDetail; onDetail: (d: ExplorationDetail) => void; onClose: () => void;
+export function ExplorationDialogue({ detail: d, initialNodeId, onDetail, onClose, escTaken }: {
+  detail: ExplorationDetail; initialNodeId?: number; onDetail: (d: ExplorationDetail) => void; onClose: () => void;
   escTaken: MutableRefObject<() => boolean>;
 }) {
   const main = d.nodes.find((n) => n.kind === 'main')!;
-  const [current, setCurrent] = useState(main.id);
-  const { pending, refused, setRefused, go } = useRuns();
+  const [current, setCurrent] = useState(() => (initialNodeId && d.nodes.some((n) => n.id === initialNodeId) ? initialNodeId : main.id));
+  useEffect(() => {
+    setViewingExploration(d.id);
+    return () => { setViewingExploration(null); };
+  }, [d.id]);
+  const detailRef = useRef(d);
+  detailRef.current = d;
   const [deleting, setDeleting] = useState<DialogueNode | null>(null);
   // the report's drawer is open over the node (#160)
   const [reporting, setReporting] = useState(false);
+  // side preview pane for workspace files (#296)
+  const fileCache = useRef<Map<number, ExplorationFile>>(new Map());
+  const [preview, setPreview] = useState<PreviewSelection | null>(null);
+  const [previewFull, setPreviewFull] = useState(false);
   // a node being opened: its drawer is on top while its first reply runs;
   // the last one stays drawn as its drawer leaves (refused), and whether
   // the reader stayed at the reply's end, for where the node opens
@@ -90,8 +170,47 @@ export function ExplorationDialogue({ detail: d, onDetail, onClose, escTaken }: 
   const openingFollow = useRef(true);
   const [kept, setKept] = useState<{ id: number; atEnd: boolean } | null>(null);
 
+  const { pending, refused, stopping, setRefused, go, stop } = useRuns(d.id, {
+    onAttach: (summary) => {
+      const target = layerForRun(summary);
+      if (target.opening) {
+        setReporting(false);
+        setOpening(target.opening);
+      } else if (summary.nodeId && detailRef.current.nodes.some((n) => n.id === summary.nodeId)) {
+        setCurrent(summary.nodeId);
+      }
+    },
+    onSettled: (summary, result) => {
+      if (summary.kind === 'node') {
+        setOpening(null);
+        if (result) {
+          const n = result as DialogueNode;
+          setKept({ id: n.id, atEnd: openingFollow.current });
+          setLayers((l) => rekey(l, OPENING, String(n.id)));
+          onDetail({ ...detailRef.current, nodes: [...detailRef.current.nodes, n] });
+          setCurrent(n.id);
+        }
+        return;
+      }
+      if (result && summary.nodeId) {
+        onDetail(withTurn(detailRef.current, summary.nodeId, result as Turn));
+      }
+    },
+    onReload: (fresh) => {
+      setOpening(null);
+      onDetail(fresh);
+    },
+  });
+
   // the node shown may be gone (deleted with its parent)
   const node = d.nodes.find((n) => n.id === current) ?? main;
+  useEffect(() => {
+    setPreview((cur) => syncPreviewSelection(cur, d.nodes, node.id));
+  }, [d.nodes, node.id]);
+  const openFile = (f: TurnFile) => { setPreview(selectPreviewFile(d.nodes, node.id, f)); };
+  const closePreview = () => { setPreview(null); setPreviewFull(false); };
+  const latestPreview = preview ? latestFileForPath(d.nodes, node.id, preview.file.path) : null;
+  const previewIsHistorical = !!(preview && latestPreview && latestPreview.id !== preview.file.id);
   const want = [...pathTo(d.nodes, node.id).map((n) => String(n.id)), ...(opening ? [OPENING] : []), ...(reporting ? [REPORT] : [])];
   const [layers, setLayers] = useState<Layer[]>(() => want.map((key) => ({ key, phase: 'in' })));
   const key = want.join('/');
@@ -107,6 +226,8 @@ export function ExplorationDialogue({ detail: d, onDetail, onClose, escTaken }: 
   // top until its first reply is kept (or refused, back where it was asked)
   const open = (id: number) => { if (opening) return; setReporting(false); setRefused(null); setCurrent(id); };
   const pop = () => {
+    if (previewFull) { setPreviewFull(false); return true; }
+    if (preview) { setPreview(null); return true; }
     if (reporting) { setReporting(false); return true; }
     // a node being opened stays until its first reply is kept
     if (opening) return true;
@@ -120,7 +241,7 @@ export function ExplorationDialogue({ detail: d, onDetail, onClose, escTaken }: 
   const send = async (at: DialogueNode, next: Next) => {
     if (next.to === 'turn') {
       const t = await go(String(at.id), next.question, (on, s) => askTurn(d.id, next.after, next.question, on, s));
-      if (t) onDetail(withTurn(d, at.id, t as Turn));
+      if (t) onDetail(withTurn(detailRef.current, at.id, t as Turn));
       return;
     }
     if (next.to !== 'node') return;
@@ -136,13 +257,13 @@ export function ExplorationDialogue({ detail: d, onDetail, onClose, escTaken }: 
     const id = (n as DialogueNode).id;
     setKept({ id, atEnd: openingFollow.current });
     setLayers((l) => rekey(l, OPENING, String(id)));
-    onDetail({ ...d, nodes: [...d.nodes, n as DialogueNode] });
+    onDetail({ ...detailRef.current, nodes: [...detailRef.current.nodes, n as DialogueNode] });
     setCurrent(id);
   };
 
   const retry = async (t: Turn) => {
     const got = await go(String(node.id), t.question, (on, s) => retryTurn(d.id, t.id, on, s), t.id);
-    if (got) onDetail(withTurn(d, node.id, got as Turn));
+    if (got) onDetail(withTurn(detailRef.current, node.id, got as Turn));
   };
 
   const removeNode = async () => {
@@ -190,11 +311,12 @@ export function ExplorationDialogue({ detail: d, onDetail, onClose, escTaken }: 
                     {l.key === REPORT ? (
                       <ReportView exp={d.id} onBack={() => setReporting(false)} />
                     ) : l.key === OPENING ? (
-                      lastOpening.current ? <OpeningView d={d} opening={lastOpening.current} pending={pending?.layer === OPENING ? pending : null} follow={openingFollow} /> : null
+                      lastOpening.current ? <OpeningView d={d} opening={lastOpening.current} pending={pending?.layer === OPENING ? pending : null} stopping={stopping} onStop={() => void stop()} follow={openingFollow} /> : null
                     ) : n ? (
                       <NodeView d={d} node={n} pending={pending?.layer === l.key ? pending : null} refused={refused?.layer === l.key ? refused : null}
-                        busy={!!pending} atEndFirst={kept?.id === n.id && kept.atEnd} onOpen={open} onSend={(next) => void send(n, next)} onRetry={retry}
-                        onBack={pop} onDelete={() => setDeleting(n)} />
+                        busy={!!pending} stopping={stopping} atEndFirst={kept?.id === n.id && kept.atEnd} activeFileId={preview?.file.id ?? null} fileCache={fileCache}
+                        onOpen={open} onSend={(next) => void send(n, next)} onStop={() => void stop()} onRetry={retry}
+                        onBack={pop} onDelete={() => setDeleting(n)} onOpenFile={openFile} />
                     ) : null}
                   </div>
                 </section>
@@ -203,6 +325,19 @@ export function ExplorationDialogue({ detail: d, onDetail, onClose, escTaken }: 
             );
           })}
         </div>
+        {preview ? (
+          <FilePreviewPane
+            expId={d.id}
+            file={preview.file}
+            isHistorical={previewIsHistorical}
+            onJumpLatest={latestPreview ? () => setPreview({ file: latestPreview, followLatest: true }) : undefined}
+            mode="side"
+            fullscreen={previewFull}
+            onFullscreenChange={setPreviewFull}
+            onClose={closePreview}
+            cache={fileCache}
+          />
+        ) : null}
         <NodeMap nodes={d.nodes} current={node.id} />
       </div>
       <Confirm open={!!deleting} title={deleting ? `删除节点「${deleting.name}」？` : ''} confirm="删除" onConfirm={removeNode} onClose={() => setDeleting(null)}>
@@ -294,7 +429,7 @@ export function OpeningHead({ d, opening }: { d: ExplorationDetail; opening: Ope
 
 // OpeningView is the drawer of a node being opened: what it is, and its
 // first question being answered.
-function OpeningView({ d, opening, pending, follow }: { d: ExplorationDetail; opening: Opening; pending: Pending | null; follow: MutableRefObject<boolean> }) {
+function OpeningView({ d, opening, pending, stopping, onStop, follow }: { d: ExplorationDetail; opening: Opening; pending: Pending | null; stopping: boolean; onStop: () => void; follow: MutableRefObject<boolean> }) {
   const scroller = useRef<HTMLDivElement>(null);
   const { onScroll } = useFollow(scroller, pending, null, follow);
   return (
@@ -303,6 +438,12 @@ function OpeningView({ d, opening, pending, follow }: { d: ExplorationDetail; op
         <div className="dlg-col">
           <div className="dlg-forkhead"><OpeningHead d={d} opening={opening} /></div>
           {pending ? <Asking paper={!!d.paperId} question={pending.question} run={pending.run} kind={opening.kind} turnNo={turnNoIn(d.nodes)} /> : null}
+          {pending ? (
+            <div className="dlg-stop" role="status">
+              <div><b>后台生成中</b><span>关闭窗口或切换页面不会中断任务。</span></div>
+              <button type="button" disabled={stopping} onClick={onStop}><Square />{stopping ? '正在停止…' : '停止'}</button>
+            </div>
+          ) : null}
         </div>
       </div>
       <CreditLine />
@@ -333,12 +474,14 @@ export function useFollow(scroller: RefObject<HTMLDivElement | null>, pending: P
 // ask the next question. The box is the node's own, kept while the reader
 // is in a node above it: what is typed (the passages quoted from replies
 // among the words), the kind of node to open with it and the turn marked.
-function NodeView({ d, node, pending, refused, busy, atEndFirst, onOpen, onSend, onRetry, onBack, onDelete }: {
-  d: ExplorationDetail; node: DialogueNode; pending: Pending | null; refused: Refused | null; busy: boolean;
+function NodeView({ d, node, pending, refused, busy, stopping, atEndFirst, activeFileId, fileCache, onOpen, onSend, onStop, onRetry, onBack, onDelete, onOpenFile }: {
+  d: ExplorationDetail; node: DialogueNode; pending: Pending | null; refused: Refused | null; busy: boolean; stopping: boolean;
   // a node just opened from a reply the reader followed to its end opens at its end
   atEndFirst: boolean;
-  onOpen: (id: number) => void; onSend: (next: Next) => void; onRetry: (t: Turn) => void;
-  onBack: () => boolean; onDelete: () => void;
+  activeFileId: number | null;
+  fileCache: MutableRefObject<Map<number, ExplorationFile>>;
+  onOpen: (id: number) => void; onSend: (next: Next) => void; onStop: () => void; onRetry: (t: Turn) => void;
+  onBack: () => boolean; onDelete: () => void; onOpenFile: (f: TurnFile) => void;
 }) {
   const hint = carried(node);
   const parent = node.parentId == null ? null : d.nodes.find((n) => n.id === node.parentId) ?? null;
@@ -386,7 +529,8 @@ function NodeView({ d, node, pending, refused, busy, atEndFirst, onOpen, onSend,
           {node.turns.map((t, i) => (
             pending?.retry === t.id ? <Asking paper={!!d.paperId} key={t.id} question={pending.question} run={pending.run} kind={node.kind} turnNo={turnNo} /> : (
               <TurnView key={t.id} d={d} node={node} turn={t} first={node.kind === 'main' && i === 0} last={i === node.turns.length - 1}
-                busy={busy} full={full} forking={forkAt === t.id} turnNo={turnNo} onOpen={onOpen} onRetry={onRetry}
+                busy={busy} full={full} forking={forkAt === t.id} turnNo={turnNo} activeFileId={activeFileId} fileCache={fileCache}
+                onOpen={onOpen} onRetry={onRetry} onOpenFile={onOpenFile}
                 onFork={() => { carryDo({ type: 'fork', turn: t.id }); setMenu(true); }} />
             )
           ))}
@@ -395,7 +539,7 @@ function NodeView({ d, node, pending, refused, busy, atEndFirst, onOpen, onSend,
         </div>
         <TakeSelection scroller={scroller} label="引用" icon={<TextQuote />} onTake={(t) => field.current?.insert({ text: t.text, turn: t.turn, start: t.start, end: t.end })} />
       </div>
-      <Composer field={field} busy={busy} blocked={blocked} ready={next.to !== 'none' && !tooLong} turnNo={turnNo}
+      <Composer field={field} busy={busy} stopping={stopping} blocked={blocked} ready={next.to !== 'none' && !tooLong} turnNo={turnNo}
         placeholder={carry.kind ? `问点什么，开一个新的${KINDS[carry.kind].label}…` : '接着问…（选中回复里的文字可以引用）'}
         menu={menu} onMenu={setMenu} full={full} kind={carry.kind}
         menuHead={`开一个新节点 · ${forkAt != null && forkAt !== last.id ? `从第 ${turnNo(forkAt)} 轮岔出` : '从最后一轮岔出'}`}
@@ -407,7 +551,7 @@ function NodeView({ d, node, pending, refused, busy, atEndFirst, onOpen, onSend,
             ) : null}
           </>
         ) : null}
-        onKind={(k) => { carryDo({ type: 'kind', kind: k }); setMenu(false); field.current?.focus(); }} onChange={setAsked} onSend={submit} />
+        onKind={(k) => { carryDo({ type: 'kind', kind: k }); setMenu(false); field.current?.focus(); }} onChange={setAsked} onSend={submit} onStop={onStop} />
     </div>
   );
 }
@@ -443,9 +587,10 @@ const plain = (md: string) => md.replace(/<[^>]+>/g, ' ').replace(/[#*`>|_-]+/g,
 // copy, the icon to fork a node from the turn (greyed out once the
 // dialogue is full), try again when it failed, and a chip for each node
 // opened on it. forking: the turn is marked as where a new node forks from.
-function TurnView({ d, node, turn: t, first, last, busy, full, forking, turnNo, onOpen, onFork, onRetry }: {
+function TurnView({ d, node, turn: t, first, last, busy, full, forking, turnNo, activeFileId, fileCache, onOpen, onFork, onRetry, onOpenFile }: {
   d: ExplorationDetail; node: DialogueNode; turn: Turn; first: boolean; last: boolean; busy: boolean; full: boolean; forking: boolean;
-  turnNo: TurnNo; onOpen: (id: number) => void; onFork: () => void; onRetry: (t: Turn) => void;
+  turnNo: TurnNo; activeFileId: number | null; fileCache: MutableRefObject<Map<number, ExplorationFile>>;
+  onOpen: (id: number) => void; onFork: () => void; onRetry: (t: Turn) => void; onOpenFile: (f: TurnFile) => void;
 }) {
   const forks = forksAt(d.nodes, t.id);
   // what the reply may cite: the sources of its chain (ADR 0013)
@@ -470,7 +615,7 @@ function TurnView({ d, node, turn: t, first, last, busy, full, forking, turnNo, 
               <CitedMarkdown text={t.reply} table={table} components={documentParts} />
             </div>
           ) : null}
-          <TurnFiles expId={d.id} files={t.files} />
+          <TurnFiles expId={d.id} files={t.files} activeFileId={activeFileId} onOpenFile={onOpenFile} cache={fileCache} />
           <AnswerLinks d={d} turn={t} />
           {stop ? (
             <div className={cn('dlg-stop', t.meta.interrupted === 'failed' && 'failed')} role="status">
@@ -565,7 +710,11 @@ export function AnswerLinks({ d, turn: t }: { d: ExplorationDetail; turn: Turn }
 }
 
 export function Refusal({ refused }: { refused: Refused }) {
-  const title = refused.code === 'context_too_long' ? '对话太长，模型容纳不下' : refused.code === 'credits_insufficient' ? '积分不足' : '没能发出这一轮';
+  const title = refused.code === 'context_too_long' ? '对话太长，模型容纳不下'
+    : refused.code === 'credits_insufficient' ? '积分不足'
+    : refused.code === 'too_many_runs' ? '后台任务已达上限'
+    : refused.code === 'exploration_run_in_progress' ? '这个探索正在生成中'
+    : '没能发出这一轮';
   return <div className="dlg-stop" role="alert"><div><b>{title}</b><span>{refused.message}</span></div></div>;
 }
 
@@ -628,10 +777,10 @@ export function KindMenu({ head, full, kind, onKind }: { head: string; full: boo
 // (the kind of node, the turn marked) on a line of their own at its top,
 // the field with the quotes among the words, and under them ＋ for the
 // kinds of node (menu), why it cannot be sent (blocked), and send.
-function Composer({ field, busy, blocked, ready, placeholder, turnNo, menu, onMenu, menuHead, full, kind, onKind, tags, onChange, onSend }: {
-  field: RefObject<FieldHandle | null>; busy: boolean; blocked: string; ready: boolean; placeholder: string; turnNo: TurnNo;
+function Composer({ field, busy, stopping, blocked, ready, placeholder, turnNo, menu, onMenu, menuHead, full, kind, onKind, tags, onChange, onSend, onStop }: {
+  field: RefObject<FieldHandle | null>; busy: boolean; stopping: boolean; blocked: string; ready: boolean; placeholder: string; turnNo: TurnNo;
   menu: boolean; onMenu: (on: boolean) => void; menuHead: string; full: boolean; kind: NewKind | null;
-  onKind: (k: NewKind) => void; tags: ReactNode; onChange: (q: Question) => void; onSend: () => void;
+  onKind: (k: NewKind) => void; tags: ReactNode; onChange: (q: Question) => void; onSend: () => void; onStop: () => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
   // the kinds go on a press anywhere else
@@ -650,7 +799,7 @@ function Composer({ field, busy, blocked, ready, placeholder, turnNo, menu, onMe
         <div className="dlg-card-foot">
           <button type="button" className={cn('exp-page-plus', menu && 'on')} aria-label="开节点" title="开一个新节点" aria-expanded={menu} onClick={() => onMenu(!menu)}><Plus /></button>
           <span className="dlg-card-note">{blocked}</span>
-          <button type="button" className={cn('dlg-send', busy && 'stop')} aria-label={busy ? '回答中' : '发送'} disabled={busy || !ready} onClick={onSend}>
+          <button type="button" className={cn('dlg-send', busy && 'stop')} aria-label={busy ? '停止生成' : '发送'} title={busy ? '停止生成' : '发送'} disabled={busy ? stopping : !ready} onClick={busy ? onStop : onSend}>
             {busy ? <Square /> : <ArrowUp />}
           </button>
         </div>

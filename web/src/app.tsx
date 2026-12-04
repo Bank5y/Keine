@@ -2,6 +2,7 @@ import { useEffect, useRef, type ReactNode } from 'react';
 import { Toaster } from 'sonner';
 import { BottomNav } from '@/components/bottom-nav';
 import { Masthead, TopBar } from '@/components/masthead';
+import { refreshBackgroundRuns, startBackgroundTasksMonitor, stopBackgroundTasksMonitor } from '@/lib/background-tasks-store';
 import { nextEntered, noEntry, type Entered } from '@/lib/page-search';
 import { match, navigate, usePath } from '@/lib/router';
 import { useUser, type User } from '@/lib/session';
@@ -71,6 +72,19 @@ export function App() {
   useEffect(() => {
     if (user === null && path !== '/login') navigate('/login', { replace: true });
     if (user && (path === '/login' || path === '/')) navigate('/library', { replace: true });
+  }, [user, path]);
+
+  useEffect(() => {
+    if (!user) {
+      stopBackgroundTasksMonitor();
+      return;
+    }
+    startBackgroundTasksMonitor();
+    return () => { stopBackgroundTasksMonitor(); };
+  }, [user]);
+
+  useEffect(() => {
+    if (user) void refreshBackgroundRuns();
   }, [user, path]);
 
   // switching lessons keeps the reader mounted, so only the text reloads;

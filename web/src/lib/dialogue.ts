@@ -298,5 +298,6 @@ export const INTERRUPTED: Record<string, { title: string; body: string }> = {
   credits_exhausted: { title: '因积分用完而中断', body: '已经生成的部分保留在这里。积分每天 0 点重置。' },
   timeout: { title: '运行超时，回复没有写完', body: '已经生成的部分保留在这里，可以重试这一轮。' },
   truncated: { title: '回复太长，被截断了', body: '已经生成的部分保留在这里，可以重试这一轮。' },
+  stopped: { title: '已停止生成', body: '已经生成的部分保留在这里，可以重试这一轮。' },
   failed: { title: '这一轮没有完成', body: '重试会在原位重新生成这一轮。' },
 };

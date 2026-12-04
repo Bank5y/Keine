@@ -65,8 +65,8 @@ export function useSheet(heldBack?: () => boolean): [SheetState, (e: SheetEvent)
 // scrim, dragged by its grip; a tap on the scrim or a pull down asks
 // onDismiss to close it. Closed, it keeps showing the exploration it held
 // as it slides away.
-export function ExplorationSheet({ sheet, exploration, half, send, onDismiss, onDetail, onDeleted }: {
-  sheet: SheetState; exploration: Exploration | null; half: ReactNode; send: (e: SheetEvent) => void; onDismiss: () => void;
+export function ExplorationSheet({ sheet, exploration, initialNodeId, half, send, onDismiss, onDetail, onDeleted }: {
+  sheet: SheetState; exploration: Exploration | null; initialNodeId?: number; half: ReactNode; send: (e: SheetEvent) => void; onDismiss: () => void;
   onDetail: (d: ExplorationDetail) => void; onDeleted: (id: number) => void;
 }) {
   const { detent } = sheet;
@@ -125,8 +125,17 @@ export function ExplorationSheet({ sheet, exploration, half, send, onDismiss, on
     <div ref={box} className={cn('exp-sheet', `at-${detent}`, paged && 'paged', dy != null && 'dragging')} style={style}
       role="dialog" aria-modal={full} aria-label={shown ? `探索：${shown.title}` : '探索'} aria-hidden={!open} inert={!open}
       onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}>
-      {(full || paged) && shown ? (
-        <ExplorationPage key={shown.id} id={shown.id} tree={sheet.tree} report={sheet.report} send={send} onDetail={onDetail} onDeleted={onDeleted} />
+      {(full || paged) && (shown?.id ?? (sheet.body?.kind === 'exploration' ? sheet.body.id : null)) ? (
+        <ExplorationPage
+          key={shown?.id ?? (sheet.body?.kind === 'exploration' ? sheet.body.id : 0)}
+          id={shown?.id ?? (sheet.body?.kind === 'exploration' ? sheet.body.id : 0)}
+          initialNodeId={initialNodeId}
+          tree={sheet.tree}
+          report={sheet.report}
+          send={send}
+          onDetail={onDetail}
+          onDeleted={onDeleted}
+        />
       ) : (
         held !== 'exploration' ? (
           <>

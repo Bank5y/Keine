@@ -46,6 +46,10 @@ func writeRunError(w http.ResponseWriter, r *http.Request, err error) bool {
 		writeError(w, http.StatusServiceUnavailable, "busy", "现在使用的人比较多，请稍后再试。")
 	case errors.Is(err, assistant.ErrRunInProgress):
 		writeError(w, http.StatusConflict, "run_in_progress", "你有一个分析还在进行，结束后再试。")
+	case errors.Is(err, assistant.ErrExplorationBusy):
+		writeError(w, http.StatusConflict, "exploration_run_in_progress", "这个探索正在生成回答，请等待完成或先停止后再试。")
+	case errors.Is(err, assistant.ErrTooManyRuns):
+		writeError(w, http.StatusTooManyRequests, "too_many_runs", "同时进行的后台探索任务已达上限（最多 3 个），请等待其中一个完成或停止后再试。")
 	default:
 		writeInternal(w, r, err)
 	}
@@ -157,6 +161,7 @@ var runMessages = map[string]string{
 	assistant.CodeOutputTruncated:   "回答太长被截断了，请重试。",
 	assistant.CodeThinkingExhausted: "模型在思考阶段耗尽了输出额度，未能生成正文。请重试或简化问题。",
 	assistant.CodeOwnModelError:     "你的自带模型出错了，没有改用站点的模型。请检查自带模型的设置，或稍后再试。",
+	"stopped":                       "已停止生成，已经生成的部分保留在这里。",
 }
 
 // runError is the error event of a run: its code, what it means, and
@@ -239,6 +244,10 @@ func (e *eventStream) send(name string, data any) error {
 	if err != nil {
 		return err
 	}
+	return e.sendRaw(name, b)
+}
+
+func (e *eventStream) sendRaw(name string, b []byte) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if _, err := e.w.Write([]byte("event: " + name + "\ndata: " + string(b) + "\n\n")); err != nil {
