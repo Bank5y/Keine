@@ -51,14 +51,15 @@ type WorkspaceChange struct {
 // the assistant loop runs, and records every file created or modified during
 // that turn. It is safe for concurrent tool execution (MaxParallel).
 type Workspace struct {
-	mu         sync.Mutex
-	initial    map[string]bool
-	allPaths   map[string]bool
-	files      map[string]string
-	dirty      map[string]bool
-	hasQuota   bool
-	usedBytes  int64
-	quotaBytes int64
+	mu            sync.Mutex
+	initial       map[string]bool
+	allPaths      map[string]bool
+	files         map[string]string
+	dirty         map[string]bool
+	hasQuota      bool
+	usedBytes     int64
+	quotaBytes    int64
+	quotaProvider func(context.Context) (usedBytes, quotaBytes int64, err error)
 }
 
 // WithQuota configures per-user exploration file storage quota enforcement
@@ -71,26 +72,55 @@ func (w *Workspace) WithQuota(usedBytes, quotaBytes int64) *Workspace {
 	w.hasQuota = true
 	w.usedBytes = usedBytes
 	w.quotaBytes = quotaBytes
+	w.quotaProvider = nil
 	return w
 }
 
-func (w *Workspace) checkQuotaLocked(p string, nextBytes int) error {
-	if !w.hasQuota {
+// WithQuotaProvider configures live per-user exploration file storage quota
+// lookups on every write_file / edit_file call (#299), so mid-run admin quota
+// updates and concurrent runs take effect immediately.
+func (w *Workspace) WithQuotaProvider(fn func(context.Context) (usedBytes, quotaBytes int64, err error)) *Workspace {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.hasQuota = fn != nil
+	w.quotaProvider = fn
+	return w
+}
+
+func (w *Workspace) loadQuota(ctx context.Context) (hasQuota bool, usedBytes, quotaBytes int64, err error) {
+	w.mu.Lock()
+	provider := w.quotaProvider
+	hasQuota = w.hasQuota
+	usedBytes = w.usedBytes
+	quotaBytes = w.quotaBytes
+	w.mu.Unlock()
+	if provider != nil {
+		usedBytes, quotaBytes, err = provider(ctx)
+		if err != nil {
+			return true, 0, 0, err
+		}
+		return true, usedBytes, quotaBytes, nil
+	}
+	return hasQuota, usedBytes, quotaBytes, nil
+}
+
+func (w *Workspace) checkQuotaLocked(p string, nextBytes int, hasQuota bool, usedBytes, quotaBytes int64) error {
+	if !hasQuota {
 		return nil
 	}
 	var dirtyBytes int64
 	for dp := range w.dirty {
 		dirtyBytes += int64(len(w.files[dp]))
 	}
-	current := w.usedBytes + dirtyBytes
+	current := usedBytes + dirtyBytes
 	projected := current + int64(nextBytes)
 	if w.dirty[p] {
 		projected -= int64(len(w.files[p]))
 	}
-	if projected > w.quotaBytes {
+	if projected > quotaBytes {
 		return Invalid(ErrInvalidRequest, fmt.Sprintf(
 			"探索文件存储空间不足：当前已用 %s，本次写入后将达到 %s，超过配额上限 %s。请清理旧探索或联系管理员调整配额后再写入文件；普通纯文本对话不受影响。",
-			formatByteSize(current), formatByteSize(projected), formatByteSize(w.quotaBytes),
+			formatByteSize(current), formatByteSize(projected), formatByteSize(quotaBytes),
 		))
 	}
 	return nil
@@ -239,12 +269,16 @@ func (w *Workspace) writeFileTool() Tool {
 	return NewTool(ToolWriteFile,
 		"在当前探索工作区创建或覆写纯文本/代码文件；将 append 设为 true 可向已有文件末尾分段追加内容。",
 		func(a writeFileArgs) string { return a.Path },
-		func(_ context.Context, a writeFileArgs) (string, error) {
+		func(ctx context.Context, a writeFileArgs) (string, error) {
 			p, err := cleanWorkspacePath(a.Path)
 			if err != nil {
 				return "", err
 			}
 			if err := validateTextContent(a.Content); err != nil {
+				return "", err
+			}
+			hasQuota, usedBytes, quotaBytes, err := w.loadQuota(ctx)
+			if err != nil {
 				return "", err
 			}
 			w.mu.Lock()
@@ -260,7 +294,7 @@ func (w *Workspace) writeFileTool() Tool {
 			if len(next) > MaxWorkspaceFileBytes {
 				return "", Invalid(ErrInvalidRequest, fmt.Sprintf("文件「%s」写入后大小为 %d 字节，超过单文件 %d 字节（200KB）上限，本次未写入。", p, len(next), MaxWorkspaceFileBytes))
 			}
-			if err := w.checkQuotaLocked(p, len(next)); err != nil {
+			if err := w.checkQuotaLocked(p, len(next), hasQuota, usedBytes, quotaBytes); err != nil {
 				return "", err
 			}
 			w.files[p] = next
@@ -284,7 +318,7 @@ func (w *Workspace) editFileTool() Tool {
 	return NewTool(ToolEditFile,
 		"对当前探索工作区中的已有文件做精确局部替换。old_text 必须在文件中完全且唯一匹配。",
 		func(a editFileArgs) string { return a.Path },
-		func(_ context.Context, a editFileArgs) (string, error) {
+		func(ctx context.Context, a editFileArgs) (string, error) {
 			p, err := cleanWorkspacePath(a.Path)
 			if err != nil {
 				return "", err
@@ -293,6 +327,10 @@ func (w *Workspace) editFileTool() Tool {
 				return "", Invalid(ErrInvalidRequest, "old_text 不能为空。")
 			}
 			if err := validateTextContent(a.NewText); err != nil {
+				return "", err
+			}
+			hasQuota, usedBytes, quotaBytes, err := w.loadQuota(ctx)
+			if err != nil {
 				return "", err
 			}
 			w.mu.Lock()
@@ -312,7 +350,7 @@ func (w *Workspace) editFileTool() Tool {
 			if len(next) > MaxWorkspaceFileBytes {
 				return "", Invalid(ErrInvalidRequest, fmt.Sprintf("文件「%s」修改后大小为 %d 字节，超过单文件 %d 字节（200KB）上限，本次未修改。", p, len(next), MaxWorkspaceFileBytes))
 			}
-			if err := w.checkQuotaLocked(p, len(next)); err != nil {
+			if err := w.checkQuotaLocked(p, len(next), hasQuota, usedBytes, quotaBytes); err != nil {
 				return "", err
 			}
 			w.files[p] = next

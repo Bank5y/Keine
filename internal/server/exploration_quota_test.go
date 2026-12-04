@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -345,6 +346,153 @@ func TestAdminClearsUserExplorationFilesAndUnblocksWrites(t *testing.T) {
 			st := um["storage"].(map[string]any)
 			if int64(st["usedBytes"].(float64)) != 50 {
 				t.Fatalf("bob usedBytes = %v, want 50 (untouched)", st["usedBytes"])
+			}
+		}
+	}
+}
+
+func TestMidRunAdminQuotaReductionTakesEffectImmediately(t *testing.T) {
+	t.Parallel()
+	forty := strings.Repeat("a", 40)
+	var reduceQuota func()
+
+	step2 := writeFileStep("w2", "second.txt", forty)
+	step2.before = func() { reduceQuota() }
+
+	m := newScriptedModel(
+		texts(goodAnswer),
+		writeFileStep("w1", "first.txt", forty),
+		step2,
+		texts("只写了第一个文件"),
+	)
+	a := aiApp(t, m)
+	alice := a.user("alice")
+	admin := a.admin()
+	aliceID := userID(t, admin, "alice")
+
+	// Start with 100B quota so first.txt (40B) succeeds, then shrink to 50B mid-run
+	// before second.txt (40B) is attempted.
+	admin.mustOK(admin.do("PUT", fmt.Sprintf("/api/admin/users/%d/exploration-quota", aliceID), map[string]any{"quotaBytes": 100}))
+	reduceQuota = func() {
+		admin.mustOK(admin.do("PUT", fmt.Sprintf("/api/admin/users/%d/exploration-quota", aliceID), map[string]any{"quotaBytes": 50}))
+	}
+
+	_, _, exp := pinnedExploration(t, alice)
+	turn, last := ask(t, alice, exp, firstTurn(t, alice, exp), "write two 40B files")
+	if last.name != "done" || turn["reply"] != "只写了第一个文件" {
+		t.Fatalf("turn = %+v (%v)", last, turn)
+	}
+	files, _ := turn["files"].([]any)
+	if len(files) != 1 {
+		t.Fatalf("turn files = %v, want only 1 file after mid-run quota reduction", files)
+	}
+	if files[0].(map[string]any)["path"] != "first.txt" {
+		t.Fatalf("persisted file = %v, want first.txt", files[0])
+	}
+	calls := m.calls()
+	toolErr := calls[3].Messages[len(calls[3].Messages)-1].Content
+	if !strings.Contains(toolErr, "配额") && !strings.Contains(toolErr, "空间") {
+		t.Fatalf("second write_file tool result = %q, want quota error", toolErr)
+	}
+}
+
+func TestConcurrentRunsCannotOvershootExplorationQuota(t *testing.T) {
+	t.Parallel()
+	eighty := strings.Repeat("z", 80)
+
+	// Synchronize both concurrent runs so both execute write_file (80B each)
+	// before either run finishes and persists to the DB.
+	var writeBarrier sync.WaitGroup
+	writeBarrier.Add(2)
+	var afterWriteBarrier sync.WaitGroup
+	afterWriteBarrier.Add(2)
+
+	makeWriteStep := func(id, name string) step {
+		return step{
+			stream: func(_ context.Context, _ assistant.Request, emit func(assistant.Event) error) (assistant.Result, error) {
+				writeBarrier.Done()
+				writeBarrier.Wait()
+				if err := emit(assistant.Event{
+					Kind: assistant.EventToolCall,
+					ToolCall: &assistant.ToolCall{
+						ID:        id,
+						Name:      "write_file",
+						Arguments: `{"path":"` + name + `","content":"` + eighty + `"}`,
+					},
+				}); err != nil {
+					return assistant.Result{}, err
+				}
+				return assistant.Result{Finish: assistant.FinishToolCalls}, nil
+			},
+		}
+	}
+	makeReplyStep := func(reply string) step {
+		return step{
+			stream: func(_ context.Context, _ assistant.Request, emit func(assistant.Event) error) (assistant.Result, error) {
+				// Wait until BOTH runs have executed write_file in memory before either persists.
+				afterWriteBarrier.Done()
+				afterWriteBarrier.Wait()
+				if err := emit(assistant.Event{Kind: assistant.EventText, Text: reply}); err != nil {
+					return assistant.Result{}, err
+				}
+				return assistant.Result{Finish: assistant.FinishStop}, nil
+			},
+		}
+	}
+
+	m := newScriptedModel(
+		texts(goodAnswer),
+		texts(goodAnswer),
+		makeWriteStep("w1", "a.txt"),
+		makeWriteStep("w2", "b.txt"),
+		makeReplyStep("run A done"),
+		makeReplyStep("run B done"),
+	)
+	a := aiApp(t, m)
+	alice := a.user("alice")
+	admin := a.admin()
+	aliceID := userID(t, admin, "alice")
+
+	admin.mustOK(admin.do("PUT", fmt.Sprintf("/api/admin/users/%d/exploration-quota", aliceID), map[string]any{"quotaBytes": 100}))
+
+	// Pin two distinct explorations so two concurrent background runs can execute in parallel.
+	_, _, exp1 := pinnedExploration(t, alice)
+	_, _, exp2 := pinnedExploration(t, alice)
+	root1 := firstTurn(t, alice, exp1)
+	root2 := firstTurn(t, alice, exp2)
+
+	type outcome struct {
+		turn map[string]any
+		last sseEvent
+	}
+	resCh := make(chan outcome, 2)
+	go func() {
+		turn, last := ask(t, alice, exp1, root1, "write a.txt")
+		resCh <- outcome{turn, last}
+	}()
+	go func() {
+		turn, last := ask(t, alice, exp2, root2, "write b.txt")
+		resCh <- outcome{turn, last}
+	}()
+
+	r1 := <-resCh
+	r2 := <-resCh
+	if r1.last.name != "done" || r2.last.name != "done" {
+		t.Fatalf("concurrent runs = %+v / %+v, want both done", r1.last, r2.last)
+	}
+
+	// Verify persisted storage did not overshoot the 100B quota (at most one 80B file persisted).
+	users := admin.mustOK(admin.do("GET", "/api/admin/users", nil)).list("users")
+	for _, u := range users {
+		um := u.(map[string]any)
+		if um["username"] == "alice" {
+			st := um["storage"].(map[string]any)
+			used := int64(st["usedBytes"].(float64))
+			if used > 100 {
+				t.Fatalf("alice usedBytes = %d, exceeds 100B quota under concurrent runs", used)
+			}
+			if used != 80 {
+				t.Fatalf("alice usedBytes = %d, want 80 (exactly one 80B file persisted)", used)
 			}
 		}
 	}

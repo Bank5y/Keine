@@ -184,3 +184,145 @@ export async function subscribeExplorationRun(exp: number, on: (e: StreamEvent) 
   }, signal);
   return end;
 }
+
+// ---- Shared stream settlement & reconnect runners (#297) ----
+
+type StreamEndOutcome =
+  | { kind: 'settled'; result: unknown }
+  | { kind: 'network' }
+  | { kind: 'error' };
+
+function settleStreamEnd(end: Ended, dispatch: (e: ReconnectEvent) => ReconnectState): StreamEndOutcome {
+  if (end.ok) {
+    dispatch({ type: 'stream_done', result: end.result });
+    dispatch({ type: 'reset' });
+    return { kind: 'settled', result: end.result };
+  }
+  if (end.result !== undefined) {
+    dispatch({ type: 'stream_error', code: end.code, message: end.message, result: end.result });
+    dispatch({ type: 'reset' });
+    return { kind: 'settled', result: end.result };
+  }
+  if (end.code === 'network') {
+    return { kind: 'network' };
+  }
+  dispatch({ type: 'stream_error', code: end.code, message: end.message });
+  return { kind: 'error' };
+}
+
+export interface RunReconnectDeps<TDetail = unknown> {
+  signal: AbortSignal;
+  dispatch: (e: ReconnectEvent) => ReconnectState;
+  getRun: () => Promise<DialogueRunSummary | null>;
+  subscribe: (on: (e: StreamEvent) => void, signal: AbortSignal) => Promise<Ended>;
+  reload: () => Promise<TDetail | null>;
+  sleep?: (ms: number) => Promise<void>;
+  onAttach?: (summary: DialogueRunSummary) => void;
+  onSettled?: (summary: DialogueRunSummary, result: unknown) => void;
+  onReload?: (fresh: TDetail) => void;
+}
+
+const defaultSleep = (ms: number) => new Promise<void>((r) => { window.setTimeout(r, ms); });
+
+// recoverActiveRun retries attaching to an active background run after a
+// network drop, applying the terminal state via onSettled/onReload exactly once.
+export async function recoverActiveRun<TDetail = unknown>(deps: RunReconnectDeps<TDetail>): Promise<void> {
+  const sleep = deps.sleep ?? defaultSleep;
+  let cur = deps.dispatch({ type: 'stream_dropped' });
+  while (cur.phase === 'reconnecting') {
+    await sleep(reconnectDelayMs(cur.attempt));
+    if (deps.signal.aborted) return;
+    let active: DialogueRunSummary | null = null;
+    try {
+      active = await deps.getRun();
+    } catch {
+      cur = deps.dispatch({ type: 'stream_dropped' });
+      continue;
+    }
+    if (deps.signal.aborted) return;
+    if (!active || active.status !== 'running') {
+      deps.dispatch({ type: 'no_active_run' });
+      const fresh = await deps.reload().catch(() => null);
+      if (!deps.signal.aborted && fresh) deps.onReload?.(fresh);
+      deps.dispatch({ type: 'reset' });
+      return;
+    }
+    deps.dispatch({ type: 'found_active_run', summary: active });
+    deps.onAttach?.(active);
+    const end = await deps.subscribe((e) => deps.dispatch({ type: 'stream_event', event: e }), deps.signal);
+    if (deps.signal.aborted) return;
+    const outcome = settleStreamEnd(end, deps.dispatch);
+    if (outcome.kind === 'settled') {
+      deps.onSettled?.(active, outcome.result);
+      return;
+    }
+    if (outcome.kind === 'network') {
+      cur = deps.dispatch({ type: 'stream_dropped' });
+      continue;
+    }
+    return;
+  }
+  if (cur.phase === 'finished' && cur.reload) {
+    const fresh = await deps.reload().catch(() => null);
+    if (!deps.signal.aborted && fresh) deps.onReload?.(fresh);
+    deps.dispatch({ type: 'reset' });
+  }
+}
+
+// attachActiveRun checks on mount whether an exploration has a running
+// background task and replays/tails its stream (recovering on network drops).
+export async function attachActiveRun<TDetail = unknown>(deps: RunReconnectDeps<TDetail>): Promise<void> {
+  deps.dispatch({ type: 'check' });
+  let active: DialogueRunSummary | null = null;
+  try {
+    active = await deps.getRun();
+  } catch {
+    if (!deps.signal.aborted) deps.dispatch({ type: 'no_active_run' });
+    return;
+  }
+  if (deps.signal.aborted) return;
+  if (!active || active.status !== 'running') {
+    deps.dispatch({ type: 'no_active_run' });
+    return;
+  }
+  deps.dispatch({ type: 'found_active_run', summary: active });
+  deps.onAttach?.(active);
+  const end = await deps.subscribe((e) => deps.dispatch({ type: 'stream_event', event: e }), deps.signal);
+  if (deps.signal.aborted) return;
+  const outcome = settleStreamEnd(end, deps.dispatch);
+  if (outcome.kind === 'settled') {
+    deps.onSettled?.(active, outcome.result);
+    return;
+  }
+  if (outcome.kind === 'network') {
+    await recoverActiveRun(deps);
+  }
+}
+
+export interface LocalRunOptions<TDetail = unknown> extends RunReconnectDeps<TDetail> {
+  layer: string;
+  question: Question;
+  retry?: number;
+  start: (on: (e: StreamEvent) => void, signal: AbortSignal) => Promise<Ended>;
+  onActivity?: () => void;
+}
+
+// executeLocalRun runs a locally initiated turn/node/retry stream. On normal
+// completion it returns the settled result for the caller to apply. If a
+// network drop occurs and recovery succeeds, recoverActiveRun applies the
+// result via onSettled/onReload and executeLocalRun returns null so callers
+// never double-apply the result (#297).
+export async function executeLocalRun<TDetail = unknown>(opts: LocalRunOptions<TDetail>): Promise<unknown> {
+  opts.dispatch({ type: 'start_local', layer: opts.layer, question: opts.question, retry: opts.retry });
+  opts.onActivity?.();
+  const end = await opts.start((e) => opts.dispatch({ type: 'stream_event', event: e }), opts.signal);
+  if (opts.signal.aborted) return null;
+  opts.onActivity?.();
+  const outcome = settleStreamEnd(end, opts.dispatch);
+  if (outcome.kind === 'settled') return outcome.result;
+  if (outcome.kind === 'network') {
+    await recoverActiveRun(opts);
+    return null;
+  }
+  return null;
+}

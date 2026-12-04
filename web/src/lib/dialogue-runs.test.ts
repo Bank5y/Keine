@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { OPENING } from '@/lib/dialogue';
 import {
+  executeLocalRun,
   initialReconnect,
   layerForRun,
   MAX_RECONNECT_ATTEMPTS,
   reconnectDelayMs,
   stepReconnect,
   type DialogueRunSummary,
+  type ReconnectEvent,
+  type ReconnectState,
 } from '@/lib/dialogue-runs';
 
 const sampleTurnRun: DialogueRunSummary = {
@@ -191,5 +194,90 @@ describe('stepReconnect', () => {
       code: 'too_many_runs',
       message: '同时进行的后台探索任务已达上限（最多 3 个）',
     });
+  });
+});
+
+describe('executeLocalRun reconnect settlement (#297)', () => {
+  const makeDispatcher = () => {
+    let state: ReconnectState = initialReconnect;
+    const dispatch = (e: ReconnectEvent) => {
+      state = stepReconnect(state, e);
+      return state;
+    };
+    return { dispatch, getState: () => state };
+  };
+
+  it('returns the result directly on normal completion without calling onSettled', async () => {
+    const { dispatch, getState } = makeDispatcher();
+    const settled: unknown[] = [];
+    const ac = new AbortController();
+
+    const result = await executeLocalRun({
+      layer: '10',
+      question: sampleTurnRun.question,
+      signal: ac.signal,
+      dispatch,
+      start: async () => ({ ok: true, result: { id: 101 } }),
+      getRun: async () => null,
+      subscribe: async () => ({ ok: false, code: 'network', message: 'net' }),
+      reload: async () => null,
+      sleep: async () => {},
+      onSettled: (_s, r) => { settled.push(r); },
+    });
+
+    expect(result).toEqual({ id: 101 });
+    expect(settled).toEqual([]);
+    expect(getState()).toEqual({ phase: 'idle' });
+  });
+
+  it('applies settled result exactly once via onSettled and returns null after network reconnect', async () => {
+    const { dispatch, getState } = makeDispatcher();
+    const settled: { summary: DialogueRunSummary; result: unknown }[] = [];
+    const attached: DialogueRunSummary[] = [];
+    const ac = new AbortController();
+
+    const result = await executeLocalRun({
+      layer: OPENING,
+      question: sampleNodeRun.question,
+      signal: ac.signal,
+      dispatch,
+      start: async () => ({ ok: false, code: 'network', message: '连接中断' }),
+      getRun: async () => sampleNodeRun,
+      subscribe: async () => ({ ok: true, result: { id: 202, kind: 'branch' } }),
+      reload: async () => null,
+      sleep: async () => {},
+      onAttach: (s) => { attached.push(s); },
+      onSettled: (summary, r) => { settled.push({ summary, result: r }); },
+    });
+
+    // Critical (#297): return value MUST be null because onSettled already applied the result;
+    // returning the result again would cause send()/submit() to apply onDetail twice!
+    expect(result).toBeNull();
+    expect(attached).toEqual([sampleNodeRun]);
+    expect(settled).toEqual([{ summary: sampleNodeRun, result: { id: 202, kind: 'branch' } }]);
+    expect(getState()).toEqual({ phase: 'idle' });
+  });
+
+  it('applies partial error result exactly once via onSettled and returns null after network reconnect', async () => {
+    const { dispatch, getState } = makeDispatcher();
+    const settled: unknown[] = [];
+    const ac = new AbortController();
+
+    const result = await executeLocalRun({
+      layer: '10',
+      question: sampleTurnRun.question,
+      signal: ac.signal,
+      dispatch,
+      start: async () => ({ ok: false, code: 'network', message: '连接中断' }),
+      getRun: async () => sampleTurnRun,
+      subscribe: async () => ({ ok: false, code: 'stopped', message: '已停止', result: { id: 303 } }),
+      reload: async () => null,
+      sleep: async () => {},
+      onSettled: (_s, r) => { settled.push(r); },
+    });
+
+    expect(result).toBeNull();
+    expect(settled).toEqual([{ id: 303 }]);
+    expect(getState()).toEqual({ phase: 'idle' });
   });
 });

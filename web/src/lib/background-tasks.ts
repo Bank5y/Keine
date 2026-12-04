@@ -150,6 +150,41 @@ export function parseExplorationTarget(search: string): ExplorationTarget | null
   return nodeId != null ? { explorationId, nodeId } : { explorationId };
 }
 
+export interface ExplorationDeepLinkOptions<T> {
+  search: string;
+  wide: boolean;
+  clearParams: () => void;
+  openNarrow: (target: ExplorationTarget) => void;
+  fetchDetail: (explorationId: number) => Promise<T>;
+  openDesktop: (detail: T, nodeId?: number) => void;
+  onError: (err: unknown) => void;
+}
+
+// resolveExplorationDeepLink opens a deep-linked exploration from URL query
+// params (?exploration=&node=). On desktop, params are cleared ONLY after the
+// detail fetch settles so synchronous search-param re-renders do not trigger
+// effect cleanup and cancel the in-flight fetch (#298).
+export function resolveExplorationDeepLink<T>(opts: ExplorationDeepLinkOptions<T>): (() => void) | undefined {
+  const target = parseExplorationTarget(opts.search);
+  if (!target) return undefined;
+  if (!opts.wide) {
+    opts.clearParams();
+    opts.openNarrow(target);
+    return undefined;
+  }
+  let alive = true;
+  opts.fetchDetail(target.explorationId).then((detail) => {
+    if (!alive) return;
+    opts.clearParams();
+    opts.openDesktop(detail, target.nodeId);
+  }).catch((err: unknown) => {
+    if (!alive) return;
+    opts.clearParams();
+    opts.onError(err);
+  });
+  return () => { alive = false; };
+}
+
 export type DesktopNotificationPermission = 'unsupported' | 'default' | 'granted' | 'denied';
 
 export interface NotificationCtor {

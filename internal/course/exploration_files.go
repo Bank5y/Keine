@@ -240,7 +240,37 @@ func (s *Service) ExplorationFile(ctx context.Context, viewer auth.User, explora
 	return f, nil
 }
 
-func insertTurnFiles(ctx context.Context, tx pgx.Tx, explorationID, turnID int64, files []NewTurnFile) ([]TurnFile, error) {
+func insertTurnFiles(ctx context.Context, tx pgx.Tx, userID, explorationID, turnID int64, files []NewTurnFile) ([]TurnFile, error) {
+	if len(files) == 0 {
+		return []TurnFile{}, nil
+	}
+	// Re-check per-user exploration file storage quota under a per-user row
+	// lock so concurrent background runs or mid-run admin quota reductions
+	// cannot overshoot the user's effective limit (#299).
+	var custom *int64
+	if err := tx.QueryRow(ctx, `SELECT exploration_file_quota_bytes FROM users WHERE id = $1 FOR UPDATE`, userID).Scan(&custom); err != nil {
+		return nil, err
+	}
+	var used int64
+	if err := tx.QueryRow(ctx, `
+		SELECT COALESCE(SUM(f.byte_size), 0)
+		FROM exploration_files f
+		JOIN explorations e ON e.id = f.exploration_id
+		WHERE e.user_id = $1`, userID).Scan(&used); err != nil {
+		return nil, err
+	}
+	quota := DefaultExplorationFileQuotaBytes
+	if custom != nil {
+		quota = *custom
+	}
+	var incoming int64
+	for _, f := range files {
+		incoming += int64(f.ByteSize)
+	}
+	if used+incoming > quota {
+		return []TurnFile{}, nil
+	}
+
 	out := make([]TurnFile, 0, len(files))
 	for _, f := range files {
 		op := f.Op

@@ -274,7 +274,7 @@ function Dialogue({ d, initialNodeId, tree, send, onDetail, onDeleted }: {
 
   const retry = async (t: Turn) => {
     const got = await go(String(node.id), t.question, (on, s) => retryTurn(d.id, t.id, on, s), t.id);
-    if (got) onDetail(withTurn(d, node.id, got as Turn));
+    if (got) onDetail(withTurn(detailRef.current, node.id, got as Turn));
   };
 
   const mine = pending?.layer === (opening ? OPENING : String(node.id)) ? pending : null;
@@ -293,7 +293,7 @@ function Dialogue({ d, initialNodeId, tree, send, onDetail, onDeleted }: {
     setMenu(false);
     if (next.to === 'turn') {
       const t = await go(String(at), next.question, (on, s) => askTurn(d.id, next.after, next.question, on, s));
-      if (t) onDetail(withTurn(d, at, t as Turn));
+      if (t) onDetail(withTurn(detailRef.current, at, t as Turn));
       return;
     }
     setOpening({ kind: next.kind, fork: next.fork });
@@ -305,7 +305,7 @@ function Dialogue({ d, initialNodeId, tree, send, onDetail, onDeleted }: {
       return;
     }
     justOpened.current = (n as DialogueNode).id;
-    onDetail({ ...d, nodes: [...d.nodes, n as DialogueNode] });
+    onDetail({ ...detailRef.current, nodes: [...detailRef.current.nodes, n as DialogueNode] });
     setCurrent((n as DialogueNode).id);
   };
 

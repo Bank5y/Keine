@@ -31,26 +31,31 @@ const (
 	finishedRunTTL = 5 * time.Minute
 )
 
+// runDescriptor describes the dialogue turn being executed in a background run (#297).
+type runDescriptor struct {
+	Kind        string          `json:"kind"`
+	NodeID      int64           `json:"nodeId,omitempty"`
+	ForkTurnID  int64           `json:"forkTurnId,omitempty"`
+	NodeKind    course.NodeKind `json:"nodeKind,omitempty"`
+	RetryTurnID int64           `json:"retryTurnId,omitempty"`
+	Question    course.Question `json:"question"`
+}
+
 // dialogueRunSummary is the public JSON view of an active or recently finished
 // background exploration dialogue run (#297, #298).
 type dialogueRunSummary struct {
-	ID               string          `json:"id"`
-	ExplorationID    int64           `json:"explorationId"`
-	ExplorationTitle string          `json:"explorationTitle"`
-	CourseID         int64           `json:"courseId,omitempty"`
-	LessonID         int64           `json:"lessonId,omitempty"`
-	PaperID          int64           `json:"paperId,omitempty"`
-	Kind             string          `json:"kind"`
-	NodeID           int64           `json:"nodeId,omitempty"`
-	ForkTurnID       int64           `json:"forkTurnId,omitempty"`
-	NodeKind         course.NodeKind `json:"nodeKind,omitempty"`
-	RetryTurnID      int64           `json:"retryTurnId,omitempty"`
-	Question         course.Question `json:"question"`
-	Status           string          `json:"status"`
-	ErrorCode        string          `json:"errorCode,omitempty"`
-	ErrorMessage     string          `json:"errorMessage,omitempty"`
-	StartedAt        time.Time       `json:"startedAt"`
-	FinishedAt       *time.Time      `json:"finishedAt,omitempty"`
+	ID               string `json:"id"`
+	ExplorationID    int64  `json:"explorationId"`
+	ExplorationTitle string `json:"explorationTitle"`
+	CourseID         int64  `json:"courseId,omitempty"`
+	LessonID         int64  `json:"lessonId,omitempty"`
+	PaperID          int64  `json:"paperId,omitempty"`
+	runDescriptor
+	Status       string     `json:"status"`
+	ErrorCode    string     `json:"errorCode,omitempty"`
+	ErrorMessage string     `json:"errorMessage,omitempty"`
+	StartedAt    time.Time  `json:"startedAt"`
+	FinishedAt   *time.Time `json:"finishedAt,omitempty"`
 }
 
 type bufferedEvent struct {
@@ -69,16 +74,11 @@ type dialogueRun struct {
 	courseID         int64
 	lessonID         int64
 	paperID          int64
-	kind             string
-	forkTurnID       int64
-	nodeKind         course.NodeKind
-	retryTurnID      int64
-	question         course.Question
 	startedAt        time.Time
 	cancel           context.CancelCauseFunc
 
 	mu           sync.Mutex
-	nodeID       int64
+	desc         runDescriptor
 	status       string
 	errorCode    string
 	errorMessage string
@@ -109,12 +109,7 @@ func (r *dialogueRun) summary() dialogueRunSummary {
 		CourseID:         r.courseID,
 		LessonID:         r.lessonID,
 		PaperID:          r.paperID,
-		Kind:             r.kind,
-		NodeID:           r.nodeID,
-		ForkTurnID:       r.forkTurnID,
-		NodeKind:         r.nodeKind,
-		RetryTurnID:      r.retryTurnID,
-		Question:         r.question,
+		runDescriptor:    r.desc,
 		Status:           r.status,
 		ErrorCode:        r.errorCode,
 		ErrorMessage:     r.errorMessage,
@@ -146,7 +141,7 @@ func (r *dialogueRun) finish(status, errCode, errMsg string, nodeID int64, now t
 	r.errorCode = errCode
 	r.errorMessage = errMsg
 	if nodeID != 0 {
-		r.nodeID = nodeID
+		r.desc.NodeID = nodeID
 	}
 	t := now
 	r.finishedAt = &t
@@ -335,18 +330,26 @@ func (s *Server) listDialogueRuns(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"runs": s.dialogueRuns.listFor(user.ID)})
 }
 
-// getExplorationRun returns the active background run for one exploration,
-// or null when none is currently running (#297).
-func (s *Server) getExplorationRun(w http.ResponseWriter, r *http.Request) {
+func (s *Server) explorationRunLookup(w http.ResponseWriter, r *http.Request) (userID, explorationID int64, ok bool) {
 	id, ok := explorationIDParam(w, r)
 	if !ok {
-		return
+		return 0, 0, false
 	}
 	user := currentUser(r)
 	if _, err := s.courses.ExplorationDetail(r.Context(), user, id); !writeDialogueError(w, r, err) {
+		return 0, 0, false
+	}
+	return user.ID, id, true
+}
+
+// getExplorationRun returns the active background run for one exploration,
+// or null when none is currently running (#297).
+func (s *Server) getExplorationRun(w http.ResponseWriter, r *http.Request) {
+	userID, id, ok := s.explorationRunLookup(w, r)
+	if !ok {
 		return
 	}
-	run := s.dialogueRuns.activeFor(user.ID, id)
+	run := s.dialogueRuns.activeFor(userID, id)
 	if run == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"run": nil})
 		return
@@ -357,15 +360,11 @@ func (s *Server) getExplorationRun(w http.ResponseWriter, r *http.Request) {
 // streamExplorationRun replays buffered events and tails live events for an
 // exploration's active (or recently finished) background run (#297).
 func (s *Server) streamExplorationRun(w http.ResponseWriter, r *http.Request) {
-	id, ok := explorationIDParam(w, r)
+	userID, id, ok := s.explorationRunLookup(w, r)
 	if !ok {
 		return
 	}
-	user := currentUser(r)
-	if _, err := s.courses.ExplorationDetail(r.Context(), user, id); !writeDialogueError(w, r, err) {
-		return
-	}
-	run := s.dialogueRuns.streamableFor(user.ID, id)
+	run := s.dialogueRuns.streamableFor(userID, id)
 	if run == nil {
 		writeError(w, http.StatusNotFound, "run_not_found", "当前没有进行中的生成任务。")
 		return
@@ -376,15 +375,11 @@ func (s *Server) streamExplorationRun(w http.ResponseWriter, r *http.Request) {
 // stopExplorationRun explicitly cancels an exploration's active background run
 // so the backend model stops and partial output is persisted (#297).
 func (s *Server) stopExplorationRun(w http.ResponseWriter, r *http.Request) {
-	id, ok := explorationIDParam(w, r)
+	userID, id, ok := s.explorationRunLookup(w, r)
 	if !ok {
 		return
 	}
-	user := currentUser(r)
-	if _, err := s.courses.ExplorationDetail(r.Context(), user, id); !writeDialogueError(w, r, err) {
-		return
-	}
-	run := s.dialogueRuns.activeFor(user.ID, id)
+	run := s.dialogueRuns.activeFor(userID, id)
 	if run == nil {
 		writeError(w, http.StatusNotFound, "run_not_found", "当前没有进行中的生成任务。")
 		return

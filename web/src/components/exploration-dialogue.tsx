@@ -19,7 +19,7 @@ import {
   OPENING, openingName, REPORT, rekey, seenBy, settle, spine, stepCarry, turnAt, turnNoIn, withoutNode, NEW_KINDS, type Carry, type CarryEvent, type Ended, type Layer, type NewKind, type Next, type Opening, type Run,
 } from '@/lib/dialogue';
 import {
-  getExplorationRun, initialReconnect, layerForRun, reconnectDelayMs, stepReconnect, stopExplorationRun, subscribeExplorationRun,
+  attachActiveRun, executeLocalRun, getExplorationRun, initialReconnect, layerForRun, stepReconnect, stopExplorationRun, subscribeExplorationRun,
   type DialogueRunSummary, type ReconnectState,
 } from '@/lib/dialogue-runs';
 import { deleteNode, getExploration, type DialogueNode, type ExplorationDetail, type ExplorationFile, type NodeKind, type Question, type Turn, type TurnFile } from '@/lib/explorations';
@@ -62,102 +62,22 @@ export function useRuns(expId: number, hooks: {
     return next;
   };
 
-  // Reconnect loop after an unexpected network drop: backs off, checks whether
-  // the backend run is still active, re-subscribes if so, or reloads the
-  // persisted exploration if it finished meanwhile.
-  const recover = async (ac: AbortController, fallbackSummary?: DialogueRunSummary): Promise<unknown> => {
-    let cur = dispatch({ type: 'stream_dropped' });
-    while (cur.phase === 'reconnecting') {
-      const delay = reconnectDelayMs(cur.attempt);
-      await new Promise((r) => window.setTimeout(r, delay));
-      if (ac.signal.aborted) return null;
-      let active: DialogueRunSummary | null = null;
-      try {
-        active = await getExplorationRun(expId);
-      } catch {
-        cur = dispatch({ type: 'stream_dropped' });
-        continue;
-      }
-      if (ac.signal.aborted) return null;
-      if (!active || active.status !== 'running') {
-        dispatch({ type: 'no_active_run' });
-        const fresh = await getExploration(expId).catch(() => null);
-        if (!ac.signal.aborted && fresh) hooksRef.current.onReload?.(fresh);
-        dispatch({ type: 'reset' });
-        return null;
-      }
-      dispatch({ type: 'found_active_run', summary: active });
-      hooksRef.current.onAttach?.(active);
-      const end = await subscribeExplorationRun(expId, (e) => dispatch({ type: 'stream_event', event: e }), ac.signal);
-      if (ac.signal.aborted) return null;
-      if (end.ok) {
-        dispatch({ type: 'stream_done', result: end.result });
-        dispatch({ type: 'reset' });
-        hooksRef.current.onSettled?.(active, end.result);
-        return end.result;
-      }
-      if (end.result !== undefined) {
-        dispatch({ type: 'stream_error', code: end.code, message: end.message, result: end.result });
-        dispatch({ type: 'reset' });
-        hooksRef.current.onSettled?.(active, end.result);
-        return end.result;
-      }
-      if (end.code === 'network') {
-        cur = dispatch({ type: 'stream_dropped' });
-        continue;
-      }
-      dispatch({ type: 'stream_error', code: end.code, message: end.message });
-      return null;
-    }
-    if (cur.phase === 'finished' && cur.reload) {
-      const fresh = await getExploration(expId).catch(() => null);
-      if (!ac.signal.aborted && fresh) hooksRef.current.onReload?.(fresh);
-      dispatch({ type: 'reset' });
-      void fallbackSummary;
-    }
-    return null;
-  };
+  const reconnectDeps = (ac: AbortController) => ({
+    signal: ac.signal,
+    dispatch,
+    getRun: () => getExplorationRun(expId),
+    subscribe: (on: Parameters<typeof subscribeExplorationRun>[1], signal: AbortSignal) => subscribeExplorationRun(expId, on, signal),
+    reload: () => getExploration(expId),
+    onAttach: (summary: DialogueRunSummary) => hooksRef.current.onAttach?.(summary),
+    onSettled: (summary: DialogueRunSummary, result: unknown) => hooksRef.current.onSettled?.(summary, result),
+    onReload: (fresh: ExplorationDetail) => hooksRef.current.onReload?.(fresh),
+  });
 
   // On mount (or exploration switch), attach to any active background run.
   useEffect(() => {
     const ac = new AbortController();
     abort.current = ac;
-    dispatch({ type: 'check' });
-    void (async () => {
-      let active: DialogueRunSummary | null = null;
-      try {
-        active = await getExplorationRun(expId);
-      } catch {
-        if (!ac.signal.aborted) dispatch({ type: 'no_active_run' });
-        return;
-      }
-      if (ac.signal.aborted) return;
-      if (!active || active.status !== 'running') {
-        dispatch({ type: 'no_active_run' });
-        return;
-      }
-      dispatch({ type: 'found_active_run', summary: active });
-      hooksRef.current.onAttach?.(active);
-      const end = await subscribeExplorationRun(expId, (e) => dispatch({ type: 'stream_event', event: e }), ac.signal);
-      if (ac.signal.aborted) return;
-      if (end.ok) {
-        dispatch({ type: 'stream_done', result: end.result });
-        dispatch({ type: 'reset' });
-        hooksRef.current.onSettled?.(active, end.result);
-        return;
-      }
-      if (end.result !== undefined) {
-        dispatch({ type: 'stream_error', code: end.code, message: end.message, result: end.result });
-        dispatch({ type: 'reset' });
-        hooksRef.current.onSettled?.(active, end.result);
-        return;
-      }
-      if (end.code === 'network') {
-        await recover(ac, active);
-        return;
-      }
-      dispatch({ type: 'stream_error', code: end.code, message: end.message });
-    })();
+    void attachActiveRun(reconnectDeps(ac));
     return () => { ac.abort(); };
   }, [expId]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -165,26 +85,14 @@ export function useRuns(expId: number, hooks: {
     abort.current?.abort();
     const ac = new AbortController();
     abort.current = ac;
-    dispatch({ type: 'start_local', layer, question, retry });
-    notifyBackgroundRunActivity();
-    const end = await start((e) => dispatch({ type: 'stream_event', event: e }), ac.signal);
-    if (ac.signal.aborted) return null;
-    notifyBackgroundRunActivity();
-    if (end.ok) {
-      dispatch({ type: 'stream_done', result: end.result });
-      dispatch({ type: 'reset' });
-      return end.result;
-    }
-    if (end.result !== undefined) {
-      dispatch({ type: 'stream_error', code: end.code, message: end.message, result: end.result });
-      dispatch({ type: 'reset' });
-      return end.result;
-    }
-    if (end.code === 'network') {
-      return recover(ac);
-    }
-    dispatch({ type: 'stream_error', code: end.code, message: end.message });
-    return null;
+    return executeLocalRun({
+      ...reconnectDeps(ac),
+      layer,
+      question,
+      retry,
+      start,
+      onActivity: notifyBackgroundRunActivity,
+    });
   };
 
   const stop = async () => {
@@ -333,7 +241,7 @@ export function ExplorationDialogue({ detail: d, initialNodeId, onDetail, onClos
   const send = async (at: DialogueNode, next: Next) => {
     if (next.to === 'turn') {
       const t = await go(String(at.id), next.question, (on, s) => askTurn(d.id, next.after, next.question, on, s));
-      if (t) onDetail(withTurn(d, at.id, t as Turn));
+      if (t) onDetail(withTurn(detailRef.current, at.id, t as Turn));
       return;
     }
     if (next.to !== 'node') return;
@@ -349,13 +257,13 @@ export function ExplorationDialogue({ detail: d, initialNodeId, onDetail, onClos
     const id = (n as DialogueNode).id;
     setKept({ id, atEnd: openingFollow.current });
     setLayers((l) => rekey(l, OPENING, String(id)));
-    onDetail({ ...d, nodes: [...d.nodes, n as DialogueNode] });
+    onDetail({ ...detailRef.current, nodes: [...detailRef.current.nodes, n as DialogueNode] });
     setCurrent(id);
   };
 
   const retry = async (t: Turn) => {
     const got = await go(String(node.id), t.question, (on, s) => retryTurn(d.id, t.id, on, s), t.id);
-    if (got) onDetail(withTurn(d, node.id, got as Turn));
+    if (got) onDetail(withTurn(detailRef.current, node.id, got as Turn));
   };
 
   const removeNode = async () => {

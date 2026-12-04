@@ -9,6 +9,7 @@ import {
   markRunRead,
   parseExplorationTarget,
   reconcileRuns,
+  resolveExplorationDeepLink,
   requestDesktopNotificationPermission,
   sendDesktopNotification,
   shouldSendDesktopNotification,
@@ -215,5 +216,81 @@ describe('browser Notification API permission degradation and dispatch', () => {
     }
     const env: NotificationEnv = { Notification: ThrowingNotification, documentHidden: true };
     expect(sendDesktopNotification(makeRun({ id: 'r1', status: 'done' }), undefined, env)).toBe(false);
+  });
+});
+
+describe('resolveExplorationDeepLink (#298)', () => {
+  it('clears URL params only after desktop fetch resolves so synchronous search re-render does not cancel the fetch', async () => {
+    let cleanup: (() => void) | undefined;
+    let cleared = 0;
+    const opened: { detail: string; nodeId?: number }[] = [];
+    let resolveFetch!: (v: string) => void;
+
+    cleanup = resolveExplorationDeepLink<string>({
+      search: '?exploration=42&node=7',
+      wide: true,
+      clearParams: () => {
+        cleared++;
+        // Simulates setParam() -> useSearch() synchronous re-render -> React effect cleanup
+        cleanup?.();
+      },
+      openNarrow: () => { throw new Error('should not open narrow on desktop'); },
+      fetchDetail: () => new Promise<string>((r) => { resolveFetch = r; }),
+      openDesktop: (detail, nodeId) => { opened.push({ detail, nodeId }); },
+      onError: () => { throw new Error('unexpected error'); },
+    });
+
+    // Params must NOT be cleared before fetch resolves
+    expect(cleared).toBe(0);
+    expect(opened).toEqual([]);
+
+    resolveFetch('exp-42-detail');
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(cleared).toBe(1);
+    expect(opened).toEqual([{ detail: 'exp-42-detail', nodeId: 7 }]);
+  });
+
+  it('aborts desktop open if cleaned up before fetch resolves', async () => {
+    let cleared = 0;
+    const opened: { detail: string; nodeId?: number }[] = [];
+    let resolveFetch!: (v: string) => void;
+
+    const cleanup = resolveExplorationDeepLink<string>({
+      search: '?exploration=42&node=7',
+      wide: true,
+      clearParams: () => { cleared++; },
+      openNarrow: () => {},
+      fetchDetail: () => new Promise<string>((r) => { resolveFetch = r; }),
+      openDesktop: (detail, nodeId) => { opened.push({ detail, nodeId }); },
+      onError: () => {},
+    });
+
+    cleanup?.();
+    resolveFetch('exp-42-detail');
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(cleared).toBe(0);
+    expect(opened).toEqual([]);
+  });
+
+  it('clears params and opens narrow sheet immediately when not wide', () => {
+    let cleared = 0;
+    const narrow: { explorationId: number; nodeId?: number }[] = [];
+
+    resolveExplorationDeepLink<string>({
+      search: '?exploration=42&node=7',
+      wide: false,
+      clearParams: () => { cleared++; },
+      openNarrow: (target) => { narrow.push(target); },
+      fetchDetail: () => { throw new Error('should not fetch on narrow'); },
+      openDesktop: () => {},
+      onError: () => {},
+    });
+
+    expect(cleared).toBe(1);
+    expect(narrow).toEqual([{ explorationId: 42, nodeId: 7 }]);
   });
 });

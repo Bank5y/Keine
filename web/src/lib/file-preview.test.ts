@@ -101,6 +101,38 @@ describe('CSP injection & buildPreviewDocument', () => {
     expect(out).toContain('<title>T</title>');
     expect(out).toContain('<p>OK</p>');
   });
+
+  it('never injects CSP inside an HTML comment containing <head>', () => {
+    const html = '<!-- <head> --><!doctype html><html><!-- <head> --><head><script src="https://evil.example/x.js"></script></head><body>hi</body></html>';
+    const out = injectCSP(html);
+    const metaTag = `<meta http-equiv="Content-Security-Policy" content="${PREVIEW_CSP}">`;
+    const metaIdx = out.indexOf(metaTag);
+    const realHeadIdx = out.lastIndexOf('<head>');
+    const scriptIdx = out.indexOf('<script');
+    expect(metaIdx).toBeGreaterThan(realHeadIdx);
+    expect(metaIdx).toBeLessThan(scriptIdx);
+    // Ensure comments were not modified to contain the CSP meta tag
+    expect(out).toContain('<!-- <head> -->');
+    expect(out).not.toMatch(/<!--[\s\S]*Content-Security-Policy[\s\S]*-->/);
+  });
+
+  it('places CSP before any executable markup appearing before <head>', () => {
+    const cases = [
+      '<script src="https://evil.example/x.js"></script><head></head><body>hi</body>',
+      '<img src="https://evil.example/leak.png"><head></head><body>hi</body>',
+      '<!doctype html><link rel="stylesheet" href="https://evil.example/a.css"><html><head></head><body>hi</body></html>',
+      '<!-- <head> --><script src="https://evil.example/x.js"></script>',
+    ];
+    const metaTag = `<meta http-equiv="Content-Security-Policy" content="${PREVIEW_CSP}">`;
+    for (const html of cases) {
+      const out = injectCSP(html);
+      const metaIdx = out.indexOf(metaTag);
+      const markupIdx = out.search(/<(?:script|img|link)\b/i);
+      expect(metaIdx, html).toBeGreaterThan(-1);
+      expect(metaIdx, html).toBeLessThan(markupIdx);
+      expect(out, html).not.toMatch(/<!--[\s\S]*Content-Security-Policy[\s\S]*-->/);
+    }
+  });
 });
 
 const file = (id: number, turnId: number, path: string, op: 'create' | 'update' = 'create'): TurnFile => ({

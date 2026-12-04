@@ -45,20 +45,53 @@ export const PREVIEW_CSP = [
   "base-uri 'none'",
 ].join('; ');
 
-const HEAD_OPEN_RE = /<head(?:\s[^>]*)?>/i;
-const HTML_OPEN_RE = /<html(?:\s[^>]*)?>/i;
+const LEADING_WS_RE = /^[\uFEFF\s]+/;
+const COMMENT_RE = /^<!--[\s\S]*?-->/;
+const DOCTYPE_RE = /^<!doctype\b[^>]*>/i;
+const HTML_OPEN_RE = /^<html(?:\s+(?:"[^"]*"|'[^']*'|[^>"'])*)?\s*>/i;
+const HEAD_OPEN_RE = /^<head(?:\s+(?:"[^"]*"|'[^']*'|[^>"'])*)?\s*>/i;
+
+function skipLeadingTrivia(html: string, start: number): number {
+  let pos = start;
+  while (pos < html.length) {
+    const rest = html.slice(pos);
+    const ws = LEADING_WS_RE.exec(rest);
+    if (ws) {
+      pos += ws[0].length;
+      continue;
+    }
+    const comment = COMMENT_RE.exec(rest);
+    if (comment) {
+      pos += comment[0].length;
+      continue;
+    }
+    break;
+  }
+  return pos;
+}
 
 export function injectCSP(html: string, csp = PREVIEW_CSP): string {
   const meta = `<meta http-equiv="Content-Security-Policy" content="${csp}">`;
-  const headMatch = HEAD_OPEN_RE.exec(html);
-  if (headMatch) {
-    const at = headMatch.index + headMatch[0].length;
+  let pos = skipLeadingTrivia(html, 0);
+  let sawDoctype = false;
+  const doctype = DOCTYPE_RE.exec(html.slice(pos));
+  if (doctype) {
+    sawDoctype = true;
+    pos = skipLeadingTrivia(html, pos + doctype[0].length);
+  }
+  let sawHtml = false;
+  const htmlOpen = HTML_OPEN_RE.exec(html.slice(pos));
+  if (htmlOpen) {
+    sawHtml = true;
+    pos = skipLeadingTrivia(html, pos + htmlOpen[0].length);
+  }
+  const headOpen = HEAD_OPEN_RE.exec(html.slice(pos));
+  if (headOpen) {
+    const at = pos + headOpen[0].length;
     return `${html.slice(0, at)}${meta}${html.slice(at)}`;
   }
-  const htmlMatch = HTML_OPEN_RE.exec(html);
-  if (htmlMatch) {
-    const at = htmlMatch.index + htmlMatch[0].length;
-    return `${html.slice(0, at)}<head>${meta}</head>${html.slice(at)}`;
+  if (sawHtml || sawDoctype) {
+    return `${html.slice(0, pos)}<head>${meta}</head>${html.slice(pos)}`;
   }
   return `<!doctype html><html><head><meta charset="utf-8">${meta}</head><body>${html}</body></html>`;
 }

@@ -9,7 +9,7 @@ import { ExplorationCard } from '@/components/exploration-card';
 import { ExplorationList, ExplorationsDock } from '@/components/exploration-list';
 import { ENTRY, ExplorationSheet, useSheet } from '@/components/exploration-sheet';
 import { ExplorationZoom } from '@/components/exploration-zoom';
-import { parseExplorationTarget } from '@/lib/background-tasks';
+import { resolveExplorationDeepLink } from '@/lib/background-tasks';
 import { getExploration, listedExplorations, listExplorations, overlapping, OVERLAP_TEXT, placePath, type Exploration, type ExplorationDetail, type Place } from '@/lib/explorations';
 import { setParam, useSearch } from '@/lib/router';
 import { Floating, spotOf, useFinishedSelection, type Spot } from '@/components/selection-bar';
@@ -193,30 +193,30 @@ export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, bar
   const [deepZoom, setDeepZoom] = useState<{ detail: ExplorationDetail; nodeId?: number } | null>(null);
   const [deepNodeId, setDeepNodeId] = useState<number | undefined>(undefined);
   const search = useSearch();
-  useEffect(() => {
-    const target = parseExplorationTarget(search);
-    if (!target) return undefined;
-    setParam('exploration', '');
-    setParam('node', '');
-    if (!wide) {
+  useEffect(() => resolveExplorationDeepLink({
+    search,
+    wide,
+    clearParams: () => {
+      setParam('exploration', '');
+      setParam('node', '');
+    },
+    openNarrow: (target) => {
       setDeepNodeId(target.nodeId);
       sheetDispatch({ type: 'openFull', id: target.explorationId, y: scrollY });
-      return undefined;
-    }
-    let alive = true;
-    getExploration(target.explorationId).then((detail) => {
-      if (!alive) return;
+    },
+    fetchDetail: getExploration,
+    openDesktop: (detail, nodeId) => {
       setOpen(null);
       setEditing(null);
       setActive(null);
-      setActiveExp(target.explorationId);
+      setActiveExp(detail.id);
       setOpenExp(null);
-      setDeepZoom({ detail, nodeId: target.nodeId });
-    }).catch((ex: unknown) => {
-      if (alive) toast.error(ex instanceof ApiError ? ex.message : '探索打不开，请稍后再试');
-    });
-    return () => { alive = false; };
-  }, [search, wide, sheetDispatch]);
+      setDeepZoom({ detail, nodeId });
+    },
+    onError: (ex) => {
+      toast.error(ex instanceof ApiError ? ex.message : '探索打不开，请稍后再试');
+    },
+  }), [search, wide, sheetDispatch]);
 
   useEffect(() => {
     let alive = true;

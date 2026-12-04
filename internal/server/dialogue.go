@@ -71,10 +71,10 @@ func (s *Server) askTurn(w http.ResponseWriter, r *http.Request) {
 	if !writeDialogueError(w, r, err) {
 		return
 	}
-	if !s.converse(w, r, d, in.After, asked(in.Question), nil, runSpec{
-		kind:     runKindTurn,
-		nodeID:   nodeIDOfTurn(d, in.After),
-		question: in.Question,
+	if !s.converse(w, r, d, in.After, asked(in.Question), nil, runDescriptor{
+		Kind:     runKindTurn,
+		NodeID:   nodeIDOfTurn(d, in.After),
+		Question: in.Question,
 	}, func(ctx context.Context, reply string, meta turnMeta, files []course.NewTurnFile) (any, error) {
 		return s.courses.AddTurn(ctx, user, id, in.After, course.NewTurn{Question: in.Question, Reply: reply, Meta: meta, Files: files})
 	}, func() error {
@@ -109,11 +109,11 @@ func (s *Server) openNode(w http.ResponseWriter, r *http.Request) {
 	if !writeDialogueError(w, r, err) {
 		return
 	}
-	s.converse(w, r, d, in.Fork, forked(in.Kind, in.Question), s.linksFor(user, d), runSpec{
-		kind:       runKindNode,
-		forkTurnID: in.Fork,
-		nodeKind:   in.Kind,
-		question:   in.Question,
+	s.converse(w, r, d, in.Fork, forked(in.Kind, in.Question), s.linksFor(user, d), runDescriptor{
+		Kind:       runKindNode,
+		ForkTurnID: in.Fork,
+		NodeKind:   in.Kind,
+		Question:   in.Question,
 	}, func(ctx context.Context, reply string, meta turnMeta, files []course.NewTurnFile) (any, error) {
 		return s.courses.OpenNode(ctx, user, id, in.Fork, in.Kind, course.NewTurn{Question: in.Question, Reply: reply, Meta: meta, Files: files})
 	}, func() error {
@@ -165,11 +165,11 @@ func (s *Server) retryTurn(w http.ResponseWriter, r *http.Request) {
 	if target.Turn.ParentID == nil {
 		links = s.linksFor(user, d)
 	}
-	s.converse(w, r, d, before, askedIn(target.Turn), links, runSpec{
-		kind:        runKindRetry,
-		nodeID:      target.Node.ID,
-		retryTurnID: turnID,
-		question:    target.Turn.Question,
+	s.converse(w, r, d, before, askedIn(target.Turn), links, runDescriptor{
+		Kind:        runKindRetry,
+		NodeID:      target.Node.ID,
+		RetryTurnID: turnID,
+		Question:    target.Turn.Question,
 	}, func(ctx context.Context, reply string, meta turnMeta, files []course.NewTurnFile) (any, error) {
 		return s.courses.ReplaceTurn(ctx, user, id, turnID, reply, meta, files)
 	}, nil)
@@ -214,16 +214,6 @@ func (s *Server) getExplorationFile(w http.ResponseWriter, r *http.Request) {
 // or the new node).
 type keep func(ctx context.Context, reply string, meta turnMeta, files []course.NewTurnFile) (any, error)
 
-// runSpec describes the dialogue turn being started for background tracking (#297).
-type runSpec struct {
-	kind        string
-	nodeID      int64
-	forkTurnID  int64
-	nodeKind    course.NodeKind
-	retryTurnID int64
-	question    course.Question
-}
-
 func nodeIDOfTurn(d course.ExplorationDetail, turnID int64) int64 {
 	for _, n := range d.Nodes {
 		for _, t := range n.Turns {
@@ -257,7 +247,7 @@ func lessonIDOfKey(c course.Detail, key string) int64 {
 // executes in a background goroutine decoupled from the HTTP connection,
 // buffering SSE events for replay/reconnect, and streams to w until done
 // or the client disconnects.
-func (s *Server) converse(w http.ResponseWriter, r *http.Request, d course.ExplorationDetail, after int64, q assistant.Asked, links *answerLinks, spec runSpec, save keep, check func() error) bool {
+func (s *Server) converse(w http.ResponseWriter, r *http.Request, d course.ExplorationDetail, after int64, q assistant.Asked, links *answerLinks, desc runDescriptor, save keep, check func() error) bool {
 	ctx := r.Context()
 	user := currentUser(r)
 	if check != nil && !writeDialogueError(w, r, check()) {
@@ -337,12 +327,7 @@ func (s *Server) converse(w http.ResponseWriter, r *http.Request, d course.Explo
 		courseID:         d.CourseID,
 		lessonID:         lessonID,
 		paperID:          d.PaperID,
-		kind:             spec.kind,
-		nodeID:           spec.nodeID,
-		forkTurnID:       spec.forkTurnID,
-		nodeKind:         spec.nodeKind,
-		retryTurnID:      spec.retryTurnID,
-		question:         spec.question,
+		desc:             desc,
 		startedAt:        s.opts.Now(),
 		cancel:           cancel,
 		status:           runStatusRunning,
@@ -508,15 +493,17 @@ func (s *Server) workspaceAt(ctx context.Context, viewer auth.User, explorationI
 	if err != nil {
 		return nil, err
 	}
-	storage, err := s.courses.UserExplorationStorage(ctx, viewer.ID)
-	if err != nil {
-		return nil, err
-	}
 	initial := make([]assistant.WorkspaceFile, len(snaps))
 	for i, sn := range snaps {
 		initial[i] = assistant.WorkspaceFile{Path: sn.Path, Content: sn.Content}
 	}
-	return assistant.NewWorkspace(initial, allPaths...).WithQuota(storage.UsedBytes, storage.QuotaBytes), nil
+	return assistant.NewWorkspace(initial, allPaths...).WithQuotaProvider(func(qctx context.Context) (int64, int64, error) {
+		st, err := s.courses.UserExplorationStorage(qctx, viewer.ID)
+		if err != nil {
+			return 0, 0, err
+		}
+		return st.UsedBytes, st.QuotaBytes, nil
+	}), nil
 }
 
 func toNewTurnFiles(changes []assistant.WorkspaceChange) []course.NewTurnFile {
