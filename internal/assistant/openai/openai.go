@@ -256,13 +256,16 @@ func readStream(ctx context.Context, r io.Reader, emit func(assistant.Event) err
 		if c.Usage != nil {
 			usage = c.Usage
 		}
+		emitted := false
 		for _, ch := range c.Choices {
 			if t := ch.Delta.ReasoningContent + ch.Delta.Reasoning; t != "" {
+				emitted = true
 				if err := emit(assistant.Event{Kind: assistant.EventReasoning, Text: t}); err != nil {
 					return err
 				}
 			}
 			if ch.Delta.Content != "" {
+				emitted = true
 				if err := emit(assistant.Event{Kind: assistant.EventText, Text: ch.Delta.Content}); err != nil {
 					return err
 				}
@@ -272,6 +275,13 @@ func readStream(ctx context.Context, r io.Reader, emit func(assistant.Event) err
 			}
 			if ch.FinishReason != nil && *ch.FinishReason != "" {
 				finish = *ch.FinishReason
+			}
+		}
+		if !emitted {
+			// empty thinking chunks, tool-call argument fragments, or usage-only
+			// chunks still prove the upstream stream is alive (#294)
+			if err := emit(assistant.Event{Kind: assistant.EventPing}); err != nil {
+				return err
 			}
 		}
 		return nil
@@ -286,8 +296,11 @@ func readStream(ctx context.Context, r io.Reader, emit func(assistant.Event) err
 		case strings.HasPrefix(line, "data:"):
 			data.WriteString(strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
 			data.WriteByte('\n')
+		case strings.HasPrefix(line, ":"):
+			if err := emit(assistant.Event{Kind: assistant.EventPing}); err != nil {
+				return res, err
+			}
 		}
-		// comments (":") and event/id/retry fields carry nothing for us
 	}
 	if err := sc.Err(); err != nil {
 		return res, transportError(ctx, err)

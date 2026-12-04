@@ -84,6 +84,8 @@ type Turn struct {
 	// PaperLinks are what the turn a node forks with linked of the
 	// paper's other sections, on a paper (#253), kept in its metadata
 	PaperLinks []PaperLink `json:"paperLinks"`
+	// Files are the virtual workspace files created or updated in this turn (#295)
+	Files []TurnFile `json:"files"`
 	// NodeKind is the kind of the turn's node, so a chain of turns tells
 	// which turn forked which kind of node
 	NodeKind NodeKind `json:"-"`
@@ -260,6 +262,10 @@ func dialogue(ctx context.Context, q querier, explorationID int64) ([]Node, erro
 	for i, n := range nodes {
 		at[n.ID] = i
 	}
+	filesByTurn, err := loadExplorationFiles(ctx, q, explorationID)
+	if err != nil {
+		return nil, err
+	}
 	rows, err = q.Query(ctx, `SELECT t.id, t.node_id, t.parent_id, t.question, t.reply, t.meta, t.created_at
 		FROM exploration_turns t JOIN exploration_nodes n ON n.id = t.node_id
 		WHERE n.exploration_id = $1 ORDER BY t.id`, explorationID)
@@ -282,6 +288,10 @@ func dialogue(ctx context.Context, q querier, explorationID int64) ([]Node, erro
 		}
 		if err := t.readMeta(meta); err != nil {
 			return nil, err
+		}
+		t.Files = filesByTurn[t.ID]
+		if t.Files == nil {
+			t.Files = []TurnFile{}
 		}
 		t.NodeKind = nodes[at[node]].Kind
 		nodes[at[node]].Turns = append(nodes[at[node]].Turns, t)

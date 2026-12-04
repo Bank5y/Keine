@@ -288,7 +288,7 @@ func TestALinkingStepPastTheDeadlineKeepsTheAnswerWhole(t *testing.T) {
 	t.Parallel()
 	clock := &fakeClock{now: time.Now()}
 	linking := linkCall(link("s1", "相关。"))
-	linking.before = func() { clock.advance(3 * time.Minute) }
+	linking.before = func() { clock.advance(assistant.FollowupDeadline + time.Minute) }
 	m := newScriptedModel(linkSteps(linkedLessons(), texts(mentioning), linking)...)
 	a := aiAppWith(t, m, false, func(o *server.Options) { o.Now = clock.Now })
 	bob, _, exp := linkedExploration(t, a, true)

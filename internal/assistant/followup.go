@@ -204,6 +204,8 @@ type FollowupContext struct {
 	// Citable are the web sources the turns of the chain found, which the
 	// question may cite by number (ADR 0013); those without one are left out
 	Citable []WebSource
+	// Files are the virtual workspace files visible at this node (#295).
+	Files []WorkspaceFileSummary
 	// Paper: the exploration is on a paper, read with the paper tools
 	Paper bool
 }
@@ -230,9 +232,12 @@ func (c FollowupContext) Messages(q Asked) []Message {
 	for _, e := range c.History {
 		msgs = append(msgs, Message{Role: RoleUser, Content: e.Asked.content()}, Message{Role: RoleAssistant, Content: e.Reply})
 	}
-	// what may be cited heads the question, so the turns before it stay
-	// the same and cached
+	// what may be cited and the visible workspace files head the question,
+	// so the turns before it stay the same and cached
 	asked := q.content()
+	if manifest := workspaceManifest(c.Files); manifest != "" {
+		asked = manifest + "\n\n" + asked
+	}
 	if list := citable(c.Citable); list != "" {
 		asked = list + "\n\n" + asked
 	}
@@ -251,7 +256,7 @@ func Followup(ctx context.Context, run Run, msgs []Message, out Sink, link Linke
 		run.Now = time.Now
 	}
 	if run.Deadline <= 0 {
-		run.Deadline = DefaultDeadline
+		run.Deadline = FollowupDeadline
 	}
 	var web *Web
 	if run.Web != nil {
@@ -260,7 +265,10 @@ func Followup(ctx context.Context, run Run, msgs []Message, out Sink, link Linke
 		run.Tools = append(slices.Clip(run.Tools), web.Tools()...)
 	}
 	r := newAnalysisRun(run, out)
-	r.web, r.plain, r.linker = web, true, link
+	r.web, r.plain, r.long, r.linker = web, true, true, link
+	r.maxSteps = FollowupMaxSteps
+	r.outputCap = run.Turn.FollowupOutput()
+	r.softDeadline = max(run.Deadline-FollowupWrapUp, run.Deadline*3/4)
 	c, err := r.loop(ctx, msgs)
 	if err != nil {
 		return Reply{Text: r.text.String()}, r.meta(), err

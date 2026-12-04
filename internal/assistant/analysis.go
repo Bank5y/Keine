@@ -87,11 +87,12 @@ type Sink struct {
 
 // Run error codes, as the reader's stream reports them.
 const (
-	CodeProviderError   = "provider_error"
-	CodeRateLimited     = "rate_limited"
-	CodeTimeout         = "timeout"
-	CodeMalformedOutput = "malformed_output"
-	CodeOutputTruncated = "output_truncated"
+	CodeProviderError     = "provider_error"
+	CodeRateLimited       = "rate_limited"
+	CodeTimeout           = "timeout"
+	CodeMalformedOutput   = "malformed_output"
+	CodeOutputTruncated   = "output_truncated"
+	CodeThinkingExhausted = "thinking_exhausted"
 	// CodeOwnModelError: the reader's own model failed (ADR 0010); the run
 	// does not fall back to the site's.
 	CodeOwnModelError = "own_model_error"
@@ -120,11 +121,17 @@ const (
 	// MaxSteps is how many model calls with tools a run makes before the
 	// one that has to answer.
 	MaxSteps = 6
+	// FollowupMaxSteps is the step limit for an exploration dialogue turn (#294).
+	FollowupMaxSteps = 15
 	// MaxParallel is how many tool calls of one step are carried out.
 	MaxParallel = 5
 	// DefaultDeadline ends a run; at three quarters of it (the soft
 	// deadline) the run stops looking things up and answers.
 	DefaultDeadline = 120 * time.Second
+	// FollowupDeadline is the total time limit of an exploration dialogue
+	// turn (#294); it wraps up when FollowupWrapUp remains.
+	FollowupDeadline = 600 * time.Second
+	FollowupWrapUp   = 60 * time.Second
 )
 
 var (
@@ -148,8 +155,9 @@ const (
 	brokenFormat  = "本次运行%s不可用，请依据已有资料作答，不要编造来源。"
 	// searchFirst asks again for an analysis of a standalone entity that
 	// did not search first (#233)
-	searchFirst   = "你判断选中内容是 standalone（独立实体）。作答前必须先调用 web_search 核实要写的事实，然后再按格式完整作答。"
-	unknownFormat = "没有名为 %s 的工具。可用的工具：%s。"
+	searchFirst       = "你判断选中内容是 standalone（独立实体）。作答前必须先调用 web_search 核实要写的事实，然后再按格式完整作答。"
+	unknownFormat     = "没有名为 %s 的工具。可用的工具：%s。"
+	truncatedToolNote = "输出达到上限，本次工具调用因长度截断导致参数不完整，未执行该操作，也没有写入文件。请将内容拆分为更短的片段，先用 write_file 写入前半部分，再用 write_file(append: true) 分段追加，或用 edit_file 局部修改。"
 )
 
 // Run is what an analysis runs with besides its messages.
@@ -165,6 +173,9 @@ type Run struct {
 	Now func() time.Time
 	// Deadline ends the run (default DefaultDeadline).
 	Deadline time.Duration
+	// IdleTimeout fails a model call that sends nothing for this long
+	// (default idleTimeout = 30s).
+	IdleTimeout time.Duration
 	// Cite numbers the web sources the run finds, in an exploration
 	// dialogue (ADR 0013); nil elsewhere.
 	Cite *Citations
@@ -281,7 +292,7 @@ func (r *analysisRun) loop(ctx context.Context, msgs []Message) (called, error) 
 	}
 	tools := len(specs) > 0 || run.Turn.ProviderWeb
 	answering := !tools // no more tool calls from here
-	retried, remedied := false, false
+	retried, remedied, thinkingOff := false, false, false
 	timeout := func(cause error) error {
 		return &RunError{Code: CodeTimeout, Kept: r.streamed, Cause: cause}
 	}
@@ -289,17 +300,11 @@ func (r *analysisRun) loop(ctx context.Context, msgs []Message) (called, error) 
 		if r.past(run.Deadline) {
 			return called{}, timeout(errRunDeadline)
 		}
-		if !answering && r.past(run.Deadline*3/4) {
+		if !answering && r.past(r.softDeadline) {
 			answering = true
 			msgs = appendMessages(msgs, Message{Role: RoleUser, Content: softNote})
 		}
-		req := Request{Model: run.Turn.Model, Messages: msgs, Tools: specs, MaxTokens: r.form.maxTokens, Thinking: run.Turn.Thinking, ProviderWeb: run.Turn.ProviderWeb}
-		if run.Turn.Thinking {
-			req.MaxTokens = r.form.maxThinking
-		}
-		if r.long {
-			req.MaxTokens = run.Turn.LongOutput()
-		}
+		req := Request{Model: run.Turn.Model, Messages: msgs, Tools: specs, MaxTokens: r.maxTokens(), Thinking: run.Turn.Thinking && !thinkingOff, ProviderWeb: run.Turn.ProviderWeb}
 		if r.cut != nil {
 			// it goes on from all the answer wrote so far
 			req.Messages = appendMessages(msgs, Message{Role: RoleAssistant, Content: r.cut.raw, Prefix: true})
@@ -308,7 +313,7 @@ func (r *analysisRun) loop(ctx context.Context, msgs []Message) (called, error) 
 		r.mayAskSearch = !answering && !r.askedSearch && r.searchUsable()
 		if tools {
 			req.ToolChoice = "auto"
-			if answering {
+			if answering || r.cut != nil {
 				req.ToolChoice = "none"
 			}
 		}
@@ -350,18 +355,34 @@ func (r *analysisRun) loop(ctx context.Context, msgs []Message) (called, error) 
 				}
 			}
 			msgs = appendMessages(msgs, Message{Role: RoleAssistant, Content: c.raw, Reasoning: c.reasoning, ToolCalls: c.toolCalls, Native: c.result.Native})
-			msgs = append(msgs, r.execute(runCtx, c.toolCalls)...)
+			if c.result.Finish == FinishLength {
+				// Tool call cut off at the output cap: intercept without executing
+				// so no partial file is written, and guide chunked writes (#295).
+				for _, tc := range c.toolCalls {
+					msgs = append(msgs, Message{Role: RoleTool, ToolCallID: tc.ID, Content: truncatedToolNote})
+				}
+			} else {
+				msgs = append(msgs, r.execute(runCtx, c.toolCalls)...)
+			}
 			if ctx.Err() != nil {
 				return called{}, ctx.Err()
 			}
 			switch {
-			case r.steps == MaxSteps-1:
+			case r.steps == r.maxSteps-1:
 				msgs = append(msgs, Message{Role: RoleUser, Content: lastStepNote})
-			case r.steps >= MaxSteps:
+			case r.steps >= r.maxSteps:
 				answering = true
 				msgs = append(msgs, Message{Role: RoleUser, Content: stepsUsedNote})
 			}
 			continue
+		}
+		if c.result.Finish == FinishLength && strings.TrimSpace(c.raw) == "" {
+			if req.Thinking && !thinkingOff {
+				// thinking exhausted the output cap with zero text: retry once without thinking (#294)
+				thinkingOff = true
+				continue
+			}
+			return c, &RunError{Code: CodeThinkingExhausted, Kept: false, Cause: errors.New("output exhausted with empty reply")}
 		}
 		if r.long && c.result.Finish == FinishLength && r.continues < MaxContinues && strings.TrimSpace(c.raw) != "" && r.fits(msgs, c.raw) {
 			// cut off at the cap: the next call goes on from there (#169)
@@ -415,7 +436,20 @@ func (r *analysisRun) fits(msgs []Message, answer string) bool {
 	if window <= 0 {
 		window = DefaultContextWindow
 	}
-	return EstimateMessages(msgs)+EstimateTokens(answer)+r.run.Turn.LongOutput() <= window
+	return EstimateMessages(msgs)+EstimateTokens(answer)+r.maxTokens() <= window
+}
+
+func (r *analysisRun) maxTokens() int {
+	if r.outputCap > 0 {
+		return r.outputCap
+	}
+	if r.long {
+		return r.run.Turn.LongOutput()
+	}
+	if r.run.Turn.Thinking {
+		return r.form.maxThinking
+	}
+	return r.form.maxTokens
 }
 
 // appendMessages appends to a copy, so the caller's slice is never written.
@@ -451,6 +485,11 @@ type analysisRun struct {
 	// a call may write the model's max output, and one cut off at it is
 	// continued, at most MaxContinues times (#169)
 	long bool
+	// maxSteps, softDeadline and outputCap override the run's defaults
+	// (set by Followup for exploration dialogue turns, #294).
+	maxSteps     int
+	softDeadline time.Duration
+	outputCap    int
 	// cut is the answer so far of a long output that was cut off, which
 	// the next call goes on from; continues counts those calls
 	cut       *called
@@ -523,7 +562,15 @@ type breaker struct {
 }
 
 func newAnalysisRun(run Run, out Sink) *analysisRun {
-	r := &analysisRun{run: run, start: run.Now(), tools: map[string]Tool{}, breakers: map[string]*breaker{}, form: analysisForm}
+	r := &analysisRun{
+		run:          run,
+		start:        run.Now(),
+		tools:        map[string]Tool{},
+		breakers:     map[string]*breaker{},
+		form:         analysisForm,
+		maxSteps:     MaxSteps,
+		softDeadline: run.Deadline * 3 / 4,
+	}
 	for _, t := range run.Tools {
 		r.tools[t.Spec().Name] = t
 		r.breakers[t.Spec().Name] = &breaker{}
@@ -729,17 +776,21 @@ var errIdle = errors.New("model call idle")
 // stream makes the adapter's call, failing it as a connection failure when
 // the model sends nothing for idleTimeout.
 func (r *analysisRun) stream(ctx context.Context, req Request, emit func(Event) error) (Result, error) {
+	timeout := r.run.IdleTimeout
+	if timeout <= 0 {
+		timeout = idleTimeout
+	}
 	callCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	idle := time.AfterFunc(idleTimeout, func() { cancel(errIdle) })
+	idle := time.AfterFunc(timeout, func() { cancel(errIdle) })
 	defer idle.Stop()
 	res, err := r.run.Turn.Adapter.Stream(callCtx, req, func(e Event) error {
-		idle.Reset(idleTimeout)
+		idle.Reset(timeout)
 		return emit(e)
 	})
 	if err != nil && ctx.Err() == nil && errors.Is(context.Cause(callCtx), errIdle) {
 		// a connection failure, not the run's deadline (#118)
-		return res, &Error{Category: ErrUnavailable, Detail: fmt.Sprintf("no event for %s", idleTimeout)}
+		return res, &Error{Category: ErrUnavailable, Detail: fmt.Sprintf("no event for %s", timeout)}
 	}
 	return res, err
 }

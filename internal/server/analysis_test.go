@@ -30,6 +30,9 @@ type step struct {
 	err    error
 	hold   bool
 	before func()
+	// stream, when set, runs instead of events/result/err so a test can
+	// pace events or observe timeouts.
+	stream func(ctx context.Context, req assistant.Request, emit func(assistant.Event) error) (assistant.Result, error)
 }
 
 // scriptedModel is the model every site model resolves to: each call takes
@@ -91,10 +94,20 @@ func (m *scriptedModel) Stream(ctx context.Context, req assistant.Request, emit 
 	if s.before != nil {
 		s.before()
 	}
+	if s.stream != nil {
+		return s.stream(ctx, req, emit)
+	}
+	held := func() error { return nil }
+	if req.Continues() {
+		req, emit, held = assistant.AskToContinue(req, emit)
+	}
 	for _, e := range s.events {
 		if err := emit(e); err != nil {
 			return assistant.Result{}, err
 		}
+	}
+	if err := held(); err != nil {
+		return assistant.Result{}, err
 	}
 	if s.hold {
 		<-ctx.Done()

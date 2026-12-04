@@ -40,6 +40,8 @@ func writeDialogueError(w http.ResponseWriter, r *http.Request, err error) bool 
 		writeError(w, http.StatusConflict, "node_limit", "这份探索已有 50 个节点，删除一些后才能再开。")
 	case errors.Is(err, course.ErrNotRetriable):
 		writeError(w, http.StatusConflict, "not_retriable", "只有最后一轮没有完成时才能重试。")
+	case errors.Is(err, course.ErrFileNotFound):
+		writeError(w, http.StatusNotFound, "file_not_found", "文件不存在。")
 	default:
 		return writeExplorationError(w, r, err)
 	}
@@ -69,8 +71,8 @@ func (s *Server) askTurn(w http.ResponseWriter, r *http.Request) {
 	if !writeDialogueError(w, r, err) {
 		return
 	}
-	if !s.converse(w, r, d, in.After, asked(in.Question), nil, func(ctx context.Context, reply string, meta turnMeta) (any, error) {
-		return s.courses.AddTurn(ctx, user, id, in.After, course.NewTurn{Question: in.Question, Reply: reply, Meta: meta})
+	if !s.converse(w, r, d, in.After, asked(in.Question), nil, func(ctx context.Context, reply string, meta turnMeta, files []course.NewTurnFile) (any, error) {
+		return s.courses.AddTurn(ctx, user, id, in.After, course.NewTurn{Question: in.Question, Reply: reply, Meta: meta, Files: files})
 	}, func() error {
 		// checked before the run too, so a question after a turn that is not
 		// the last is turned away rather than answered and dropped
@@ -103,8 +105,8 @@ func (s *Server) openNode(w http.ResponseWriter, r *http.Request) {
 	if !writeDialogueError(w, r, err) {
 		return
 	}
-	s.converse(w, r, d, in.Fork, forked(in.Kind, in.Question), s.linksFor(user, d), func(ctx context.Context, reply string, meta turnMeta) (any, error) {
-		return s.courses.OpenNode(ctx, user, id, in.Fork, in.Kind, course.NewTurn{Question: in.Question, Reply: reply, Meta: meta})
+	s.converse(w, r, d, in.Fork, forked(in.Kind, in.Question), s.linksFor(user, d), func(ctx context.Context, reply string, meta turnMeta, files []course.NewTurnFile) (any, error) {
+		return s.courses.OpenNode(ctx, user, id, in.Fork, in.Kind, course.NewTurn{Question: in.Question, Reply: reply, Meta: meta, Files: files})
 	}, func() error {
 		if _, ok := d.Chain(in.Fork); !ok {
 			return course.ErrTurnNotFound
@@ -154,8 +156,8 @@ func (s *Server) retryTurn(w http.ResponseWriter, r *http.Request) {
 	if target.Turn.ParentID == nil {
 		links = s.linksFor(user, d)
 	}
-	s.converse(w, r, d, before, askedIn(target.Turn), links, func(ctx context.Context, reply string, meta turnMeta) (any, error) {
-		return s.courses.ReplaceTurn(ctx, user, id, turnID, reply, meta)
+	s.converse(w, r, d, before, askedIn(target.Turn), links, func(ctx context.Context, reply string, meta turnMeta, files []course.NewTurnFile) (any, error) {
+		return s.courses.ReplaceTurn(ctx, user, id, turnID, reply, meta, files)
 	}, nil)
 }
 
@@ -175,9 +177,28 @@ func (s *Server) deleteNode(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// keep saves a turn's reply as far as it got with its metadata and returns
-// what the done or error event carries (the turn, or the new node).
-type keep func(ctx context.Context, reply string, meta turnMeta) (any, error)
+// getExplorationFile returns one persisted workspace file snapshot (#295).
+func (s *Server) getExplorationFile(w http.ResponseWriter, r *http.Request) {
+	id, ok := explorationIDParam(w, r)
+	if !ok {
+		return
+	}
+	fileID, err := strconv.ParseInt(r.PathValue("file"), 10, 64)
+	if err != nil {
+		writeDialogueError(w, r, course.ErrFileNotFound)
+		return
+	}
+	f, err := s.courses.ExplorationFile(r.Context(), currentUser(r), id, fileID)
+	if !writeDialogueError(w, r, err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, f)
+}
+
+// keep saves a turn's reply as far as it got with its metadata and workspace
+// file snapshots, and returns what the done or error event carries (the turn,
+// or the new node).
+type keep func(ctx context.Context, reply string, meta turnMeta, files []course.NewTurnFile) (any, error)
 
 // converse runs a turn of the dialogue after turn `after` (ADR 0008,
 // #136): the follow-up skill on the follow-up turn's model, with the
@@ -199,7 +220,11 @@ func (s *Server) converse(w http.ResponseWriter, r *http.Request, d course.Explo
 	if !writeOwnModelError(w, r, err) {
 		return false
 	}
-	msgs, err := s.followupMessages(ctx, user, d, after, q)
+	ws, err := s.workspaceAt(ctx, user, d, after)
+	if !writeDialogueError(w, r, err) {
+		return false
+	}
+	msgs, err := s.followupMessages(ctx, user, d, after, q, ws.Manifest())
 	if !writeDialogueError(w, r, err) {
 		return false
 	}
@@ -253,11 +278,12 @@ func (s *Server) converse(w http.ResponseWriter, r *http.Request, d course.Explo
 	runCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	run := assistant.Run{
-		Turn:     turn,
-		Tools:    append(tools, s.opts.ExtraTools...),
-		Web:      turn.Web,
-		Now:      s.opts.Now,
-		Deadline: s.opts.RunDeadline,
+		Turn:        turn,
+		Tools:       append(append(tools, ws.Tools()...), s.opts.ExtraTools...),
+		Web:         turn.Web,
+		Now:         s.opts.Now,
+		Deadline:    s.opts.RunDeadline,
+		IdleTimeout: s.opts.IdleTimeout,
 		// the whole exploration shares its citation numbers (ADR 0013)
 		Cite: assistant.NewCitations(treeSources(d)),
 		Spent: func(u assistant.Usage) {
@@ -297,7 +323,7 @@ func (s *Server) converse(w http.ResponseWriter, r *http.Request, d course.Explo
 			tm.Interrupted = course.InterruptedFailed
 		}
 	}
-	kept, kerr := save(keepCtx, reply, tm)
+	kept, kerr := save(keepCtx, reply, tm, toNewTurnFiles(ws.Changes()))
 	if kerr != nil {
 		slog.Error("turn not kept", "user", user.ID, "err", kerr)
 		_ = sse.send("error", runError(assistant.CodeProviderError, false))
@@ -369,10 +395,43 @@ func (l *answerLinks) chosen(picked []assistant.CourseLink) ([]course.CourseLink
 	return nil, nil
 }
 
+// workspaceAt loads the virtual workspace files visible at turn `after` along
+// its ancestor chain (#295).
+func (s *Server) workspaceAt(ctx context.Context, viewer auth.User, d course.ExplorationDetail, after int64) (*assistant.Workspace, error) {
+	chain, ok := d.Chain(after)
+	if !ok || len(chain) == 0 {
+		return nil, course.ErrTurnNotFound
+	}
+	ids := make([]int64, len(chain))
+	for i, t := range chain {
+		ids[i] = t.ID
+	}
+	snaps, err := s.courses.WorkspaceAt(ctx, viewer, d.ID, ids)
+	if err != nil {
+		return nil, err
+	}
+	initial := make([]assistant.WorkspaceFile, len(snaps))
+	for i, sn := range snaps {
+		initial[i] = assistant.WorkspaceFile{Path: sn.Path, Content: sn.Content}
+	}
+	return assistant.NewWorkspace(initial), nil
+}
+
+func toNewTurnFiles(changes []assistant.WorkspaceChange) []course.NewTurnFile {
+	if len(changes) == 0 {
+		return nil
+	}
+	out := make([]course.NewTurnFile, len(changes))
+	for i, c := range changes {
+		out[i] = course.NewTurnFile{Path: c.Path, Content: c.Content, ByteSize: c.ByteSize, Op: c.Op}
+	}
+	return out
+}
+
 // followupMessages assembles a question's context (ADR 0011): the
 // background from the analysis's snapshot, the first exchange, and the
 // dialogue along the question's chain after the analysis.
-func (s *Server) followupMessages(ctx context.Context, viewer auth.User, d course.ExplorationDetail, after int64, q assistant.Asked) ([]assistant.Message, error) {
+func (s *Server) followupMessages(ctx context.Context, viewer auth.User, d course.ExplorationDetail, after int64, q assistant.Asked, files []assistant.WorkspaceFileSummary) ([]assistant.Message, error) {
 	chain, ok := d.Chain(after)
 	if !ok || len(chain) == 0 {
 		return nil, course.ErrTurnNotFound
@@ -385,7 +444,7 @@ func (s *Server) followupMessages(ctx context.Context, viewer auth.User, d cours
 	if err := json.Unmarshal(raw, &snap); err != nil {
 		return nil, err
 	}
-	fc := assistant.FollowupContext{FirstQuestion: firstQuestion(d), FirstReply: chain[0].Reply, Paper: d.PaperID != 0}
+	fc := assistant.FollowupContext{FirstQuestion: firstQuestion(d), FirstReply: chain[0].Reply, Files: files, Paper: d.PaperID != 0}
 	for _, m := range snap.Messages {
 		fc.Snapshot = append(fc.Snapshot, assistant.Message{Role: m.Role, Content: m.Content})
 	}

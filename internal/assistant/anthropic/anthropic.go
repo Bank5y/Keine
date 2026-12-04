@@ -99,8 +99,18 @@ func (a *Adapter) once(ctx context.Context, params sdk.MessageNewParams, targets
 		if err := msg.Accumulate(ev); err != nil {
 			return msg, &assistant.Error{Category: assistant.ErrBadResponse, Detail: err.Error()}
 		}
-		if err := handle(ev, msg, targets, emit); err != nil {
+		emitted := false
+		if err := handle(ev, msg, targets, func(e assistant.Event) error {
+			emitted = true
+			return emit(e)
+		}); err != nil {
 			return msg, err
+		}
+		if !emitted {
+			// ping, input_json_delta, signature_delta, etc. still prove the stream is alive (#294)
+			if err := emit(assistant.Event{Kind: assistant.EventPing}); err != nil {
+				return msg, err
+			}
 		}
 	}
 	if err := stream.Err(); err != nil {

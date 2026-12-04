@@ -402,3 +402,33 @@ func TestOtherEndpointsAreAskedToContinue(t *testing.T) {
 		}
 	}
 }
+
+func TestEmptyAndToolArgChunksEmitPing(t *testing.T) {
+	raw := ": keep-alive\n\n" +
+		"data: {\"choices\":[{\"delta\":{}}]}\n\n" +
+		"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"write_file\",\"arguments\":\"{\\\"path\\\":\\\"a.html\\\"\"}}]}}]}\n\n" +
+		"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n" +
+		"data: [DONE]\n\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(raw))
+	}))
+	defer srv.Close()
+	a := openai.New(assistant.Endpoint{BaseURL: srv.URL, Key: "k"})
+	events, res, err := collect(t, a, assistant.Request{Model: "m", Messages: history})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Finish != assistant.FinishToolCalls {
+		t.Fatalf("finish = %q, want tool_calls", res.Finish)
+	}
+	pings := 0
+	for _, e := range events {
+		if e.Kind == assistant.EventPing {
+			pings++
+		}
+	}
+	if pings < 3 {
+		t.Fatalf("expected >= 3 EventPing events (comment + empty delta + tool arg chunks), got %d: %+v", pings, events)
+	}
+}

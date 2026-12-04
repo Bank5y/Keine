@@ -36,6 +36,9 @@ const words: Record<string, { running: string; done: string; failed: string; sev
   search_course: { running: '正在课程里查找「%」', done: '在课程里查找了「%」', failed: '没能在课程里查找「%」', several: '正在课程里查找 # 项' },
   web_search: { running: '正在搜索「%」', done: '搜索了「%」', failed: '没能搜索「%」', several: '正在搜索 # 项' },
   web_fetch: { running: '正在读「%」', done: '读了「%」', failed: '没能读「%」', several: '正在读 # 个网页' },
+  read_file: { running: '正在读取「%」', done: '读取了「%」', failed: '没能读取「%」', several: '正在读取 # 个文件' },
+  write_file: { running: '正在写入「%」', done: '写入了「%」', failed: '没能写入「%」', several: '正在写入 # 个文件' },
+  edit_file: { running: '正在修改「%」', done: '修改了「%」', failed: '没能修改「%」', several: '正在修改 # 个文件' },
 };
 
 // the failures of a web call that are the search service's, not the
