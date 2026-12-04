@@ -45,8 +45,8 @@ func editFileStep(id, filePath, oldText, newText string) step {
 
 func TestAdminUsersListIncludesExplorationStorageAndSortsByUsage(t *testing.T) {
 	t.Parallel()
-	small := "0123456789"                 // 10 bytes
-	large := strings.Repeat("x", 200)     // 200 bytes
+	small := "0123456789"             // 10 bytes
+	large := strings.Repeat("x", 200) // 200 bytes
 	m := newScriptedModel(
 		texts(goodAnswer),
 		writeFileStep("w1", "a.txt", small),
