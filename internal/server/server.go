@@ -113,8 +113,14 @@ type Server struct {
 	models      *assistant.Models
 	// own keeps the readers' own models
 	own *assistant.OwnModels
-	// runs keeps the assistant runs within MaxRuns, one a reader
+	// runs keeps the assistant runs within MaxRuns
 	runs *assistant.Gate
+	// dialogueRuns tracks active and recently finished background dialogue runs (#297)
+	dialogueRuns *dialogueRuns
+	// runCtx carries background exploration dialogue runs; Close cancels it and waits
+	runCtx    context.Context
+	stopRuns  context.CancelFunc
+	runningBG sync.WaitGroup
 	// credits keeps what the assistant costs each reader
 	credits *credits.Service
 	// staged keeps each reader's finished analysis until it is pinned
@@ -206,6 +212,8 @@ func New(ctx context.Context, opts Options) (*Server, error) {
 		}
 	}
 	s.runs = assistant.NewGate(opts.MaxRuns)
+	s.dialogueRuns = newDialogueRuns(opts.Now)
+	s.runCtx, s.stopRuns = context.WithCancel(context.Background())
 	s.credits = credits.NewService(pool, opts.Now)
 	s.staged = newStagedAnalyses()
 	if opts.AdminUsername != "" {
@@ -251,6 +259,8 @@ func New(ctx context.Context, opts Options) (*Server, error) {
 func (s *Server) Close() {
 	s.stopSweeping()
 	s.sweeping.Wait()
+	s.stopRuns()
+	s.runningBG.Wait()
 	s.stopBuilds()
 	s.building.Wait()
 	if s.filestore != nil {
@@ -442,8 +452,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/courses/{id}/lessons/{lesson}/analysis", s.signedIn(s.analyze))
 	s.mux.HandleFunc("GET /api/courses/{id}/lessons/{lesson}/explorations", s.signedIn(s.listExplorations))
 	s.mux.HandleFunc("POST /api/courses/{id}/lessons/{lesson}/explorations", s.signedIn(s.pinExploration))
+	s.mux.HandleFunc("GET /api/explorations/runs", s.signedIn(s.listDialogueRuns))
 	s.mux.HandleFunc("GET /api/explorations/{id}", s.signedIn(s.showExploration))
 	s.mux.HandleFunc("DELETE /api/explorations/{id}", s.signedIn(s.deleteExploration))
+	s.mux.HandleFunc("GET /api/explorations/{id}/run", s.signedIn(s.getExplorationRun))
+	s.mux.HandleFunc("GET /api/explorations/{id}/run/stream", s.signedIn(s.streamExplorationRun))
+	s.mux.HandleFunc("POST /api/explorations/{id}/run/stop", s.signedIn(s.stopExplorationRun))
 	s.mux.HandleFunc("POST /api/explorations/{id}/turns", s.signedIn(s.askTurn))
 	s.mux.HandleFunc("POST /api/explorations/{id}/turns/{turn}/retry", s.signedIn(s.retryTurn))
 	s.mux.HandleFunc("POST /api/explorations/{id}/nodes", s.signedIn(s.openNode))

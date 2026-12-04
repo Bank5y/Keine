@@ -16,6 +16,7 @@ import {
   askTurn, carried, forksAt, FULL_TEXT, INTERRUPTED, KINDS, MAX_NODES, nextQuestion, noCarry, OPENING, openingName, openNode, pathTo, retryTurn, stepCarry, turnNoIn, withoutNode,
   type Carry, type CarryEvent, type NewKind, type Opening,
 } from '@/lib/dialogue';
+import { layerForRun } from '@/lib/dialogue-runs';
 import { swipeAxis, swipeStarts, type SheetEvent, type SwipeOn } from '@/lib/exploration-sheet';
 import { deleteNode, dropExploration, getExploration, type DialogueNode, type ExplorationDetail, type Question, type Turn } from '@/lib/explorations';
 import { readQuestion } from '@/lib/quotes';
@@ -150,7 +151,41 @@ function Dialogue({ d, tree, send, onDetail, onDeleted }: {
   const onClose = () => send({ type: 'close' });
   const main = d.nodes.find((n) => n.kind === 'main')!;
   const [current, setCurrent] = useState(main.id);
-  const { pending, refused, setRefused, go } = useRuns();
+  const detailRef = useRef(d);
+  detailRef.current = d;
+  // a node being opened shows in the node's place while its first reply
+  // runs, and is the node once it is kept; no going elsewhere meanwhile
+  const [opening, setOpening] = useState<Opening | null>(null);
+  const justOpened = useRef<number | null>(null);
+  const { pending, refused, stopping, setRefused, go, stop } = useRuns(d.id, {
+    onAttach: (summary) => {
+      const target = layerForRun(summary);
+      if (target.opening) {
+        setOpening(target.opening);
+      } else if (summary.nodeId && detailRef.current.nodes.some((n) => n.id === summary.nodeId)) {
+        setCurrent(summary.nodeId);
+      }
+    },
+    onSettled: (summary, result) => {
+      if (summary.kind === 'node') {
+        setOpening(null);
+        if (result) {
+          const n = result as DialogueNode;
+          justOpened.current = n.id;
+          onDetail({ ...detailRef.current, nodes: [...detailRef.current.nodes, n] });
+          setCurrent(n.id);
+        }
+        return;
+      }
+      if (result && summary.nodeId) {
+        onDetail(withTurn(detailRef.current, summary.nodeId, result as Turn));
+      }
+    },
+    onReload: (fresh) => {
+      setOpening(null);
+      onDetail(fresh);
+    },
+  });
   // the node shown may be gone (deleted with its parent)
   const node = d.nodes.find((n) => n.id === current) ?? main;
   const path = pathTo(d.nodes, node.id);
@@ -164,10 +199,6 @@ function Dialogue({ d, tree, send, onDetail, onDeleted }: {
     setCarry((c) => stepCarry(c, e));
     if (e.type === 'unselect' || e.type === 'sent') setCarriedRange(null);
   };
-  // a node being opened shows in the node's place while its first reply
-  // runs, and is the node once it is kept; no going elsewhere meanwhile
-  const [opening, setOpening] = useState<Opening | null>(null);
-  const justOpened = useRef<number | null>(null);
   const open = (to: number) => { if (opening) return; setRefused(null); setCurrent(to); carryDo({ type: 'sent' }); setMenu(false); };
 
   const W = drawerWidth();
@@ -347,7 +378,7 @@ function Dialogue({ d, tree, send, onDetail, onDeleted }: {
         )}
         <TakeSelection scroller={scroller} label="带上" icon={<Plus />} onTake={(t) => { carryDo({ type: 'select', selection: { turn: t.turn, text: t.text } }); setCarriedRange(t.range); }} />
       </div>
-      <Composer text={text} onText={setText} busy={!!pending} blocked={blocked} ready={next.to !== 'none' && !tooLong}
+      <Composer text={text} onText={setText} busy={!!pending} stopping={stopping} blocked={blocked} ready={next.to !== 'none' && !tooLong}
         placeholder={carry.kind ? `问点什么，开一个新的${KINDS[carry.kind].label}…` : carry.selection ? '就这段接着问…' : '接着问…'}
         menu={menu} onMenu={setMenu} full={full}
         menuHead={`开一个新节点 · ${forkAt != null && forkAt !== node.turns[node.turns.length - 1].id ? `从第 ${turnNo(forkAt)} 轮岔出` : '从最后一轮岔出'}`}
@@ -362,7 +393,7 @@ function Dialogue({ d, tree, send, onDetail, onDeleted }: {
             ) : null}
           </>
         )}
-        onKind={(k) => { carryDo({ type: 'kind', kind: k }); setMenu(false); }} kind={carry.kind} onSend={() => void submit()} />
+        onKind={(k) => { carryDo({ type: 'kind', kind: k }); setMenu(false); }} kind={carry.kind} onSend={() => void submit()} onStop={() => void stop()} />
       {/* the left edge hints at the drawer */}
       <span className="exp-page-edge" aria-hidden style={{ opacity: shown ? 0 : 1 }} />
       <div className={cn('exp-tree-scrim', !swiping && 'settled')} style={{ opacity: (shown / W) * 0.32, pointerEvents: tree ? 'auto' : 'none' }}
@@ -532,10 +563,10 @@ function TurnView({ d, turn: t, first, last, busy, full, forking, selected, turn
 // with the credit line: ＋ on its left offers the kinds of node (menu),
 // the tags show what the question carries, and blocked says why it cannot
 // be sent, in place of the placeholder.
-function Composer({ text, onText, busy, blocked, ready, placeholder, menu, onMenu, menuHead, full, kind, onKind, tags, onSend }: {
-  text: string; onText: (t: string) => void; busy: boolean; blocked: string; ready: boolean; placeholder: string;
+function Composer({ text, onText, busy, stopping, blocked, ready, placeholder, menu, onMenu, menuHead, full, kind, onKind, tags, onSend, onStop }: {
+  text: string; onText: (t: string) => void; busy: boolean; stopping: boolean; blocked: string; ready: boolean; placeholder: string;
   menu: boolean; onMenu: (on: boolean) => void; menuHead: string; full: boolean; kind: NewKind | null;
-  onKind: (k: NewKind) => void; tags: ReactNode; onSend: () => void;
+  onKind: (k: NewKind) => void; tags: ReactNode; onSend: () => void; onStop: () => void;
 }) {
   const keyboard = useKeyboardInset(true);
   const foot = useRef<HTMLDivElement>(null);
@@ -558,7 +589,7 @@ function Composer({ text, onText, busy, blocked, ready, placeholder, menu, onMen
             onChange={(e) => onText(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }} />
         </div>
-        <button type="button" className={cn('dlg-send', busy && 'stop')} aria-label={busy ? '回答中' : '发送'} disabled={busy || !ready} onClick={send}>
+        <button type="button" className={cn('dlg-send', busy && 'stop')} aria-label={busy ? '停止生成' : '发送'} title={busy ? '停止生成' : '发送'} disabled={busy ? stopping : !ready} onClick={busy ? onStop : send}>
           {busy ? <Square /> : <ArrowUp />}
         </button>
       </div>

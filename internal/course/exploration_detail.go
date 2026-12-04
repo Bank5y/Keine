@@ -149,6 +149,8 @@ const (
 	// InterruptedFailed: the run ended in an error, before or after some
 	// of the reply
 	InterruptedFailed Interruption = "failed"
+	// InterruptedStopped: the reader explicitly stopped a background run (#297)
+	InterruptedStopped Interruption = "stopped"
 )
 
 // TurnMeta is what the reader may see of a turn's metadata: not its usage.

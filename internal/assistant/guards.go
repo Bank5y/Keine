@@ -121,19 +121,32 @@ var (
 	ErrBusy = errors.New("every run is taken")
 	// ErrRunInProgress: the reader already has a run going.
 	ErrRunInProgress = errors.New("the reader has a run in progress")
+	// ErrTooManyRuns: the reader already has the maximum number of concurrent
+	// background dialogue runs going (#297).
+	ErrTooManyRuns = errors.New("too many concurrent dialogue runs")
+	// ErrExplorationBusy: the exploration already has an active dialogue run
+	// (#297, serial per exploration).
+	ErrExplorationBusy = errors.New("the exploration already has a run in progress")
 )
 
 // DefaultMaxRuns is how many runs go at once unless the deployment says.
 const DefaultMaxRuns = 16
 
-// Gate keeps the runs going at once within the deployment's limit, and
-// to one a reader (#118). A run that does not get in is turned away at
-// once, never queued.
+// MaxDialogueRunsPerUser is how many background exploration dialogue runs a
+// single reader may run concurrently across different explorations (#297).
+const MaxDialogueRunsPerUser = 3
+
+// Gate keeps the runs going at once within the deployment's limit: one
+// foreground run (analysis / report) a reader, and up to MaxDialogueRunsPerUser
+// concurrent background dialogue runs a reader with at most one per exploration
+// (#118, #297). A run that does not get in is turned away at once, never queued.
 type Gate struct {
-	mu      sync.Mutex
-	max     int
-	running int
-	readers map[int64]bool
+	mu           sync.Mutex
+	max          int
+	running      int
+	readers      map[int64]bool
+	dialogueRuns map[int64]int
+	explorations map[int64]bool
 }
 
 // NewGate lets max runs go at once (DefaultMaxRuns when max is not
@@ -142,7 +155,12 @@ func NewGate(max int) *Gate {
 	if max <= 0 {
 		max = DefaultMaxRuns
 	}
-	return &Gate{max: max, readers: map[int64]bool{}}
+	return &Gate{
+		max:          max,
+		readers:      map[int64]bool{},
+		dialogueRuns: map[int64]int{},
+		explorations: map[int64]bool{},
+	}
 }
 
 // Enter lets the reader's run in, or says why not; leave ends it.
@@ -164,6 +182,40 @@ func (g *Gate) Enter(reader int64) (leave func(), err error) {
 			defer g.mu.Unlock()
 			g.running--
 			delete(g.readers, reader)
+		})
+	}, nil
+}
+
+// EnterDialogue lets a reader's background exploration dialogue run in,
+// enforcing serial execution per exploration and up to MaxDialogueRunsPerUser
+// concurrent dialogue runs per reader within the global max (#297).
+func (g *Gate) EnterDialogue(reader, explorationID int64) (leave func(), err error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.explorations[explorationID] {
+		return nil, ErrExplorationBusy
+	}
+	if g.dialogueRuns[reader] >= MaxDialogueRunsPerUser {
+		return nil, ErrTooManyRuns
+	}
+	if g.running >= g.max {
+		return nil, ErrBusy
+	}
+	g.running++
+	g.dialogueRuns[reader]++
+	g.explorations[explorationID] = true
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			g.running--
+			if g.dialogueRuns[reader] <= 1 {
+				delete(g.dialogueRuns, reader)
+			} else {
+				g.dialogueRuns[reader]--
+			}
+			delete(g.explorations, explorationID)
 		})
 	}, nil
 }

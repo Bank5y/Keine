@@ -454,7 +454,7 @@ flowchart TB
 
 | 组件 | 职责 |
 | --- | --- |
-| HTTP 入口 | 校验权限与选区，执行运行前检查；解析本轮使用的模型；开启事件流；连接断开即取消运行 |
+| HTTP 入口 | 校验权限与选区，执行运行前检查；解析本轮使用的模型；开启事件流；分析与报告在连接断开时取消，探索对话的后续轮在后台独立生命周期中执行并支持断线重连与显式停止 |
 | 上下文组装 | 按轮次类型声明的上下文来源和顺序组装请求；提示词带版本号；从保存的轮次重建历史 |
 | 工具循环 | 调用模型、执行工具、回填结果；管理步数、截止时间、并行、熔断、取消 |
 | 流式解析与校验 | 逐字切分标签并推送；结束时按规则校验；不合格时补救 |
@@ -564,12 +564,12 @@ flowchart LR
 
 | 机制 | 设计 |
 | --- | --- |
-| 取消 | 连接断开即取消运行；已消耗的用量照常计入 |
+| 取消与后台运行 | 分析与报告在连接断开时取消；探索对话后续轮在独立于请求连接的后台生命周期中运行，客户端断开不取消任务，仅在用户显式停止、达到总时限或配额耗尽时中止；事件序列在进程内缓冲，支持断线重连回放与实时续接，终态一次性落库；已消耗的用量照常计入 |
 | panic 隔离 | 工具执行和进度目标计算中的 panic 都在循环内接住，转为内部错误，进程不受影响 |
 | 全局并发 | 默认 16，由 `KEINE_MAX_RUNS` 设置；满载时直接返回 `busy`，不排队；自带模型也计入；概念索引的后台抽取不计入 |
-| 每用户并发 | 1；再次发起返回 `run_in_progress` |
+| 每用户并发 | 分析与报告同时 1 个（再次发起返回 `run_in_progress`）；探索对话后台任务最多 3 个（超出返回 `too_many_runs`），且同一探索内串行（最多 1 个，冲突返回 `exploration_run_in_progress`） |
 | 检查顺序 | 模型可用 → 选区定位 → 正文长度 → 上下文窗口 → 并发；前面的检查不占并发名额，运行结束（含失败、取消）即释放 |
-| 重启语义 | 重启中断进行中的运行，丢弃未固定的分析；建立中的概念索引标为失败，可以重试 |
+| 重启语义 | 重启中断进行中的运行，丢弃未固定的分析与进程内后台任务缓存；建立中的概念索引标为失败，可以重试 |
 
 ---
 
@@ -699,9 +699,9 @@ stateDiagram-v2
 
 | 时机 | 错误码 |
 | --- | --- |
-| 开始前（JSON 响应） | `ai_unavailable` · `not_annotatable` · `quote_not_found` · `overlap` · `length_choice_required` · `context_too_long` · `report_too_long` · `busy` · `run_in_progress` · `node_limit` |
-| 运行中（`error` 事件） | `provider_error` · `rate_limited` · `timeout` · `malformed_output` · `output_truncated` · `thinking_exhausted` · `own_model_error` |
-| 暂存与并发 | `analysis_expired` |
+| 开始前（JSON 响应） | `ai_unavailable` · `not_annotatable` · `quote_not_found` · `overlap` · `length_choice_required` · `context_too_long` · `report_too_long` · `busy` · `run_in_progress` · `too_many_runs` · `exploration_run_in_progress` · `node_limit` |
+| 运行中（`error` 事件） | `provider_error` · `rate_limited` · `timeout` · `malformed_output` · `output_truncated` · `thinking_exhausted` · `own_model_error` · `stopped` |
+| 暂存与并发 | `analysis_expired` · `run_not_found` |
 | 概念索引（管理页） | `index_building`（正在建立）· `index_built`（已建立）· `course_busy`（课程在登记建立时换了版本，稍后重试） |
 
 每个运行中的错误都带「已流出内容是否保留」：保留时内容留在界面上，并提供重试。后续轮多一种运行中的错误 `credits_exhausted`（运行中额度用完而被取消）；它的 `error` 事件同时带上已保存的这一轮，中断原因记为积分用完、超时、截断或失败之一。开始前的错误另有 `not_last_turn`（节点内只能接在最后一轮之后）、`not_retriable`（只有最后一轮中断或失败时才能重试）、`main_node`（主节点不能删除）。
