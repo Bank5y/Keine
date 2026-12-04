@@ -126,6 +126,7 @@ type NewTurn struct {
 	Question Question
 	Reply    string
 	Meta     any
+	Files    []NewTurnFile
 }
 
 func (q Question) valid() bool {
@@ -166,13 +167,13 @@ func (s *Service) AddTurn(ctx context.Context, viewer auth.User, explorationID, 
 		if later {
 			return ErrNotLastTurn
 		}
-		t, err = insertTurn(ctx, tx, node, &after, in)
+		t, err = insertTurn(ctx, tx, explorationID, node, &after, in)
 		return err
 	})
 	return t, err
 }
 
-func insertTurn(ctx context.Context, tx pgx.Tx, node int64, parent *int64, in NewTurn) (Turn, error) {
+func insertTurn(ctx context.Context, tx pgx.Tx, explorationID, node int64, parent *int64, in NewTurn) (Turn, error) {
 	question, err := json.Marshal(in.Question)
 	if err != nil {
 		return Turn{}, err
@@ -181,12 +182,21 @@ func insertTurn(ctx context.Context, tx pgx.Tx, node int64, parent *int64, in Ne
 	if err != nil {
 		return Turn{}, err
 	}
-	t := Turn{ParentID: parent, Question: in.Question, Reply: in.Reply}
+	t := Turn{ParentID: parent, Question: in.Question, Reply: in.Reply, Files: []TurnFile{}}
 	if err := tx.QueryRow(ctx, "INSERT INTO exploration_turns (node_id, parent_id, question, reply, meta) VALUES ($1, $2, $3, $4, $5) RETURNING id, created_at",
 		node, parent, question, in.Reply, meta).Scan(&t.ID, &t.CreatedAt); err != nil {
 		return Turn{}, err
 	}
-	return t, t.readMeta(meta)
+	if err := t.readMeta(meta); err != nil {
+		return Turn{}, err
+	}
+	if len(in.Files) > 0 {
+		t.Files, err = insertTurnFiles(ctx, tx, explorationID, t.ID, in.Files)
+		if err != nil {
+			return Turn{}, err
+		}
+	}
+	return t, nil
 }
 
 // RetryTarget is a turn tried again: where it sits and what it asked.
@@ -221,7 +231,7 @@ func (d ExplorationDetail) Retriable(turnID int64) (RetryTarget, error) {
 // place: same question, same place in its node (#136). Whether it may is
 // decided again under the node's lock, as the run took a while: the turn
 // must still have stopped short with nothing after it.
-func (s *Service) ReplaceTurn(ctx context.Context, viewer auth.User, explorationID, turnID int64, reply string, meta any) (Turn, error) {
+func (s *Service) ReplaceTurn(ctx context.Context, viewer auth.User, explorationID, turnID int64, reply string, meta any, files []NewTurnFile) (Turn, error) {
 	b, err := json.Marshal(meta)
 	if err != nil {
 		return Turn{}, err
@@ -255,7 +265,20 @@ func (s *Service) ReplaceTurn(ctx context.Context, viewer auth.User, exploration
 		if err := json.Unmarshal(question, &t.Question); err != nil {
 			return err
 		}
-		return t.readMeta(stored)
+		if err := t.readMeta(stored); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "DELETE FROM exploration_files WHERE turn_id = $1", turnID); err != nil {
+			return err
+		}
+		t.Files = []TurnFile{}
+		if len(files) > 0 {
+			t.Files, err = insertTurnFiles(ctx, tx, explorationID, turnID, files)
+			if err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	return t, err
 }
@@ -303,7 +326,7 @@ func (s *Service) OpenNode(ctx context.Context, viewer auth.User, explorationID,
 			RETURNING id, created_at`, explorationID, kind, parent, fork, n.Name).Scan(&n.ID, &n.CreatedAt); err != nil {
 			return err
 		}
-		t, err := insertTurn(ctx, tx, n.ID, nil, first)
+		t, err := insertTurn(ctx, tx, explorationID, n.ID, nil, first)
 		n.Turns = []Turn{t}
 		return err
 	})

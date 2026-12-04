@@ -7,6 +7,7 @@ import { Confirm } from '@/components/confirm';
 import { AnswerLinks, Asking, CreditLine, deleteText, Dot, ForkHead, KindMenu, nameOf, OpeningHead, Refusal, Tag, TakeSelection, useFollow, useRuns, withTurn } from '@/components/exploration-dialogue';
 import { QuotedWords, type TurnNo } from '@/components/quote-field';
 import { ReportView } from '@/components/exploration-report';
+import { TurnFiles } from '@/components/turn-files';
 import { MathText } from '@/components/math-text';
 import { LazyMarkdown } from '@/components/lazy-markdown';
 import { ApiError } from '@/lib/api';
@@ -500,6 +501,7 @@ function TurnView({ d, turn: t, first, last, busy, full, forking, selected, turn
           <CitedMarkdown text={t.reply} table={table} components={documentParts} />
         </div>
       ) : null}
+      {first ? null : <TurnFiles expId={d.id} files={t.files} />}
       {first ? null : <AnswerLinks d={d} turn={t} />}
       {stop ? (
         <div className={cn('dlg-stop', t.meta.interrupted === 'failed' && 'failed')} role="status">

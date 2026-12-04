@@ -215,3 +215,19 @@ describe('webDown', () => {
     expect(webDown(all(act('tool-1', 'web_search', 'a', 'done')))).toBeUndefined();
   });
 });
+
+
+describe('workspace file tool activities', () => {
+  it('formats read_file, write_file and edit_file labels', () => {
+    const list = all(
+      act('tool-1', 'write_file', 'diagram.html', 'done'),
+      act('tool-2', 'read_file', 'diagram.html', 'done'),
+      act('tool-3', 'edit_file', 'diagram.html', 'running'),
+    );
+    expect(progressLines(list).map((l) => l.text)).toEqual([
+      '写入了「diagram.html」',
+      '读取了「diagram.html」',
+      '正在修改「diagram.html」',
+    ]);
+  });
+});

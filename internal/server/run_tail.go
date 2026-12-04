@@ -13,17 +13,20 @@ import (
 // the reader's runs (ADR 0008) and opens the stream of its events. When ok,
 // the caller defers leave.
 func (s *Server) streamRun(w http.ResponseWriter, r *http.Request, userID int64) (sse *eventStream, leave func(), ok bool) {
-	leave, err := s.runs.Enter(userID)
+	gateLeave, err := s.runs.Enter(userID)
 	if !writeRunError(w, r, err) {
 		return nil, nil, false
 	}
-	sse, ok = startEvents(w)
+	sse, ok = startEvents(w, s.opts.SSEHeartbeat)
 	if !ok {
-		leave()
+		gateLeave()
 		writeInternal(w, r, errors.New("response cannot stream"))
 		return nil, nil, false
 	}
-	return sse, leave, true
+	return sse, func() {
+		sse.close()
+		gateLeave()
+	}, true
 }
 
 // recordRun records what a run spent, failed or cut short too (ADR 0010),

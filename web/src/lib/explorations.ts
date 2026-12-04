@@ -94,6 +94,20 @@ export interface Question { text: string; attachments: Attachment[] }
 // why a reply stops short; absent when it is whole
 export type Interruption = 'credits_exhausted' | 'timeout' | 'truncated' | 'failed';
 
+export interface TurnFile {
+  id: number;
+  turnId: number;
+  path: string;
+  byteSize: number;
+  lines: number;
+  op: 'create' | 'update';
+  createdAt: string;
+}
+
+export interface ExplorationFile extends TurnFile {
+  content: string;
+}
+
 export interface Turn {
   id: number;
   parentId: number | null;
@@ -105,6 +119,8 @@ export interface Turn {
   courseLinks?: CourseLink[];
   // on a paper, what it linked of the paper's other sections (#253)
   paperLinks?: PaperLink[];
+  // virtual workspace files created or updated in this turn (#295)
+  files?: TurnFile[];
 }
 
 // CourseLink is a section of another lesson a turn's answer linked: its
@@ -166,3 +182,18 @@ export const dropExploration = (id: number) => deleteExploration(id).catch((ex: 
 
 // deleteNode deletes a node of an exploration's dialogue, and the nodes under it.
 export const deleteNode = (exp: number, node: number) => api<void>('DELETE', `/api/explorations/${exp}/nodes/${node}`);
+
+// getExplorationFile fetches one persisted workspace file snapshot (#295).
+export const getExplorationFile = (exp: number, fileId: number) =>
+  api<ExplorationFile>('GET', `/api/explorations/${exp}/files/${fileId}`);
+
+export function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const kb = bytes / 1024;
+  return `${kb >= 10 ? Math.round(kb) : kb.toFixed(1)} KB`;
+}
+
+export function fileBaseName(path: string): string {
+  const parts = path.split('/');
+  return parts[parts.length - 1] || path;
+}

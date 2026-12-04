@@ -9,6 +9,7 @@ import { MathText } from '@/components/math-text';
 import { LazyMarkdown } from '@/components/lazy-markdown';
 import { QuotedWords, QuoteField, type FieldHandle, type TurnNo } from '@/components/quote-field';
 import { SelectionBar } from '@/components/selection-bar';
+import { TurnFiles } from '@/components/turn-files';
 import { ApiError } from '@/lib/api';
 import { citationTable, type Cited } from '@/lib/citations';
 import {
@@ -469,6 +470,7 @@ function TurnView({ d, node, turn: t, first, last, busy, full, forking, turnNo, 
               <CitedMarkdown text={t.reply} table={table} components={documentParts} />
             </div>
           ) : null}
+          <TurnFiles expId={d.id} files={t.files} />
           <AnswerLinks d={d} turn={t} />
           {stop ? (
             <div className={cn('dlg-stop', t.meta.interrupted === 'failed' && 'failed')} role="status">

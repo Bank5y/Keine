@@ -27,6 +27,9 @@ const DefaultContextWindow = 128_000
 const (
 	defaultMaxOutput         = 8192
 	defaultMaxOutputThinking = 12288
+	// FollowupMaxTokens is the default output cap of an exploration dialogue
+	// turn (#294), bounded by the site model's own MaxOutput when lower.
+	FollowupMaxTokens = 32768
 )
 
 // The interface formats a site model can speak: OpenAI-compatible Chat
@@ -721,6 +724,16 @@ func (t Turn) LongOutput() int {
 		return defaultMaxOutputThinking
 	}
 	return defaultMaxOutput
+}
+
+// FollowupOutput is how many tokens one call of an exploration dialogue
+// turn may write (#294): FollowupMaxTokens, or the model's MaxOutput when
+// that is lower.
+func (t Turn) FollowupOutput() int {
+	if t.MaxOutput > 0 && t.MaxOutput < FollowupMaxTokens {
+		return t.MaxOutput
+	}
+	return FollowupMaxTokens
 }
 
 // ForTurn resolves the model serving a turn kind.

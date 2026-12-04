@@ -2821,3 +2821,40 @@ figure .cmp-run { padding-left: 0; border-left: 0; color: var(--text-2); }
 .lk-switch button { border: 0; background: none; padding: 1px 10px; border-radius: 999px; font-size: 12px; color: var(--text-2); }
 .lk-switch button.active { background: var(--text); color: var(--bg); }
 .lk-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 6px; border-top: 1px solid var(--line); font-size: 12px; color: var(--text-3); }
+
+
+/* --- Exploration workspace file cards (#295) --- */
+.dlg-files { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.dlg-file-card {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--bg-soft, var(--surface-2, rgba(127, 127, 127, 0.05)));
+}
+.dlg-file-info { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.dlg-file-icon { width: 18px; height: 18px; flex: none; color: var(--text-2); }
+.dlg-file-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.dlg-file-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.dlg-file-path { font-family: var(--font-mono, monospace); font-size: 13px; font-weight: 500; color: var(--text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dlg-file-op { font-size: 11px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--line); color: var(--text-2); flex: none; }
+.dlg-file-size { font-size: 12px; color: var(--text-3); }
+.dlg-file-acts { display: flex; align-items: center; gap: 4px; flex: none; }
+.dlg-file-acts button {
+  display: inline-flex; align-items: center; gap: 4px; padding: 4px 8px;
+  border: 1px solid var(--line); border-radius: 6px; background: transparent;
+  color: var(--text-2); font-size: 12px; cursor: pointer;
+}
+.dlg-file-acts button:hover:not(:disabled) { color: var(--text-1); border-color: var(--text-3); }
+.dlg-file-acts button svg { width: 14px; height: 14px; }
+.dlg-file-dialog { max-width: min(820px, 92vw); max-height: 85vh; display: flex; flex-direction: column; gap: 10px; }
+.dlg-file-dialog-acts { display: flex; gap: 8px; }
+.dlg-file-dialog-acts button {
+  display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px;
+  border: 1px solid var(--line); border-radius: 6px; background: transparent;
+  color: var(--text-2); font-size: 12px; cursor: pointer;
+}
+.dlg-file-dialog-acts button svg { width: 14px; height: 14px; }
+.dlg-file-source {
+  margin: 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px;
+  overflow: auto; max-height: 60vh; font-size: 12.5px; line-height: 1.5;
+  background: var(--bg-soft, rgba(127, 127, 127, 0.06));
+}

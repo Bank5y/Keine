@@ -155,6 +155,10 @@ const (
 	// EventSources carries sources the answer cites, besides those its
 	// searches found.
 	EventSources EventKind = "sources"
+	// EventPing signals upstream stream activity (empty thinking chunks,
+	// streamed tool arguments, SSE keepalive comments) that resets the
+	// idle timer without producing reader-visible output (#294).
+	EventPing EventKind = "ping"
 )
 
 type Event struct {

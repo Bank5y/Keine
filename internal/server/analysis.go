@@ -6,6 +6,8 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"sync"
+	"time"
 
 	"github.com/Bank5y/keine/internal/anchor"
 	"github.com/Bank5y/keine/internal/assistant"
@@ -102,11 +104,12 @@ func (s *Server) analyze(w http.ResponseWriter, r *http.Request) {
 	s.staged.drop(user)
 
 	run := assistant.Run{
-		Turn:     turn,
-		Tools:    append(assistant.CourseTools(lessonctx.NewLibrary(s.courses, currentUser(r), p.Course)), s.opts.ExtraTools...),
-		Web:      turn.Web,
-		Now:      s.opts.Now,
-		Deadline: s.opts.RunDeadline,
+		Turn:        turn,
+		Tools:       append(assistant.CourseTools(lessonctx.NewLibrary(s.courses, currentUser(r), p.Course)), s.opts.ExtraTools...),
+		Web:         turn.Web,
+		Now:         s.opts.Now,
+		Deadline:    s.opts.RunDeadline,
+		IdleTimeout: s.opts.IdleTimeout,
 	}
 	a, meta, err := assistant.Analyze(ctx, run, msgs, assistant.Sink{
 		Delta:    func(d assistant.Delta) error { return sse.send("delta", d) },
@@ -147,12 +150,13 @@ type analysisDone struct {
 
 // runMessages say what ended a run, in the reader's words.
 var runMessages = map[string]string{
-	assistant.CodeProviderError:   "模型服务暂时无法连接，请稍后再试。",
-	assistant.CodeRateLimited:     "模型服务正繁忙，请稍后再试。",
-	assistant.CodeTimeout:         "模型太久没有回应，请稍后再试。",
-	assistant.CodeMalformedOutput: "助手的回答格式不对，请重试。",
-	assistant.CodeOutputTruncated: "回答太长被截断了，请重试。",
-	assistant.CodeOwnModelError:   "你的自带模型出错了，没有改用站点的模型。请检查自带模型的设置，或稍后再试。",
+	assistant.CodeProviderError:     "模型服务暂时无法连接，请稍后再试。",
+	assistant.CodeRateLimited:       "模型服务正繁忙，请稍后再试。",
+	assistant.CodeTimeout:           "模型太久没有回应，请稍后再试。",
+	assistant.CodeMalformedOutput:   "助手的回答格式不对，请重试。",
+	assistant.CodeOutputTruncated:   "回答太长被截断了，请重试。",
+	assistant.CodeThinkingExhausted: "模型在思考阶段耗尽了输出额度，未能生成正文。请重试或简化问题。",
+	assistant.CodeOwnModelError:     "你的自带模型出错了，没有改用站点的模型。请检查自带模型的设置，或稍后再试。",
 }
 
 // runError is the error event of a run: its code, what it means, and
@@ -171,16 +175,26 @@ func failedRunEvent(ctx context.Context, turn assistant.Turn, what string, err e
 	return ev
 }
 
-// eventStream writes Server-Sent Events, each flushed as it is sent.
+const defaultSSEHeartbeat = 15 * time.Second
+
+// eventStream writes Server-Sent Events, each flushed as it is sent, and
+// emits periodic keep-alive comments during silence (#294).
 type eventStream struct {
-	w http.ResponseWriter
-	f http.Flusher
+	mu   sync.Mutex
+	w    http.ResponseWriter
+	f    http.Flusher
+	stop chan struct{}
+	done chan struct{}
+	once sync.Once
 }
 
-func startEvents(w http.ResponseWriter) (*eventStream, bool) {
+func startEvents(w http.ResponseWriter, heartbeat time.Duration) (*eventStream, bool) {
 	f, ok := w.(http.Flusher)
 	if !ok {
 		return nil, false
+	}
+	if heartbeat <= 0 {
+		heartbeat = defaultSSEHeartbeat
 	}
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
@@ -188,7 +202,36 @@ func startEvents(w http.ResponseWriter) (*eventStream, bool) {
 	h.Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 	f.Flush()
-	return &eventStream{w: w, f: f}, true
+	e := &eventStream{w: w, f: f, stop: make(chan struct{}), done: make(chan struct{})}
+	go func() {
+		defer close(e.done)
+		t := time.NewTicker(heartbeat)
+		defer t.Stop()
+		for {
+			select {
+			case <-e.stop:
+				return
+			case <-t.C:
+				e.mu.Lock()
+				_, err := e.w.Write([]byte(": keep-alive\n\n"))
+				if err == nil {
+					e.f.Flush()
+				}
+				e.mu.Unlock()
+				if err != nil {
+					return
+				}
+			}
+		}
+	}()
+	return e, true
+}
+
+func (e *eventStream) close() {
+	e.once.Do(func() {
+		close(e.stop)
+		<-e.done
+	})
 }
 
 func (e *eventStream) send(name string, data any) error {
@@ -196,6 +239,8 @@ func (e *eventStream) send(name string, data any) error {
 	if err != nil {
 		return err
 	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	if _, err := e.w.Write([]byte("event: " + name + "\ndata: " + string(b) + "\n\n")); err != nil {
 		return err
 	}

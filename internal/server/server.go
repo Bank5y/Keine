@@ -66,6 +66,11 @@ type Options struct {
 	// RunDeadline ends an assistant run (default assistant.DefaultDeadline),
 	// kept by Now.
 	RunDeadline time.Duration
+	// IdleTimeout fails a silent upstream model call (default 30s).
+	IdleTimeout time.Duration
+	// SSEHeartbeat is how often SSE responses send a keep-alive comment
+	// during silence (default 15s).
+	SSEHeartbeat time.Duration
 	// ExtraTools are offered to every run besides the course tools. Tests
 	// put tools that fail here.
 	ExtraTools []assistant.Tool
@@ -443,6 +448,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/explorations/{id}/turns/{turn}/retry", s.signedIn(s.retryTurn))
 	s.mux.HandleFunc("POST /api/explorations/{id}/nodes", s.signedIn(s.openNode))
 	s.mux.HandleFunc("DELETE /api/explorations/{id}/nodes/{node}", s.signedIn(s.deleteNode))
+	s.mux.HandleFunc("GET /api/explorations/{id}/files/{file}", s.signedIn(s.getExplorationFile))
 	s.mux.HandleFunc("POST /api/explorations/{id}/reports", s.signedIn(s.generateReport))
 	s.mux.HandleFunc("GET /api/explorations/{id}/reports", s.signedIn(s.listReports))
 	s.mux.HandleFunc("GET /api/explorations/{id}/reports/{version}", s.signedIn(s.showReport))
