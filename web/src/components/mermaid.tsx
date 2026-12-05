@@ -70,15 +70,15 @@ function toImage(svg: string): Drawn | null {
   return { src: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(el)), w, h };
 }
 
-// useTheme is the page's theme as it is now: the one the reader picked,
-// else the system's. It changes as either does.
+// useTheme is the page's theme and palette as they are now: what the reader
+// picked, else the system's. It changes as either does.
 function useTheme(): string {
-  const read = () => document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+  const read = () => `${document.documentElement.dataset.palette || 'graphite'}:${document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')}`;
   const [theme, setTheme] = useState(read);
   useEffect(() => {
     const update = () => setTheme(read());
     const mo = new MutationObserver(update);
-    mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-palette'] });
     const mq = matchMedia('(prefers-color-scheme: dark)');
     mq.addEventListener('change', update);
     return () => { mo.disconnect(); mq.removeEventListener('change', update); };
