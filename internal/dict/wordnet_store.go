@@ -169,13 +169,6 @@ func (r *wnEntryRows) Next() bool {
 func (r *wnEntryRows) Values() ([]any, error) { return r.cur, nil }
 func (r *wnEntryRows) Err() error             { return r.err }
 
-func marshalJSONOrEmpty[T any](s []T) ([]byte, error) {
-	if len(s) == 0 {
-		return []byte("[]"), nil
-	}
-	return json.Marshal(s)
-}
-
 type wnRelRows struct {
 	entries []ParsedWordNetEntry
 	eIdx    int

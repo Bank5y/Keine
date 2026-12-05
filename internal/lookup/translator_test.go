@@ -435,3 +435,252 @@ func TestYoudaoTranslator(t *testing.T) {
 		}
 	}
 }
+
+// Seam: lookup.Translator.TranslateBatchProtected across DeepL, Google, Microsoft, Youdao.
+// Catches: XML/HTML/opaque placeholder wrapping & unwrapping, XML/HTML escaping of < & > ",
+// literal tag-like text safety, reordering/whitespace/fullwidth tolerance, and keeping plain
+// Translate/TranslateBatch untouched.
+func TestTranslatorProtectedPlaceholders(t *testing.T) {
+	t.Run("deepl", func(t *testing.T) {
+		var gotReq struct {
+			Text        []string `json:"text"`
+			TargetLang  string   `json:"target_lang"`
+			TagHandling string   `json:"tag_handling"`
+			IgnoreTags  []string `json:"ignore_tags"`
+		}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotReq = struct {
+				Text        []string `json:"text"`
+				TargetLang  string   `json:"target_lang"`
+				TagHandling string   `json:"tag_handling"`
+				IgnoreTags  []string `json:"ignore_tags"`
+			}{}
+			if err := json.NewDecoder(r.Body).Decode(&gotReq); err != nil {
+				t.Fatal(err)
+			}
+			out := make([]map[string]string, len(gotReq.Text))
+			for i, s := range gotReq.Text {
+				switch i {
+				case 0:
+					// Reorder tags and preserve XML-escaped chars + whitespace inside tag.
+					out[i] = map[string]string{"text": `如果 x &lt; y &amp; z &gt; 0，关于 <x id="1" /> 参见 <x id="0"/>。`}
+				case 1:
+					out[i] = map[string]string{"text": "字面 &lt;x id=&#34;0&#34;/&gt; 和 <x id='0'></x>：" + s}
+				default:
+					out[i] = map[string]string{"text": "译:" + s}
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"translations": out})
+		}))
+		defer srv.Close()
+
+		ep := APIEndpoints{DeepLFree: srv.URL}
+		tr, err := NewTranslator(APIConfig{Provider: ProviderDeepL, Key: "dl-key:fx", DeepLTier: DeepLTierFree}, ep, testLoopbackClient())
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Plain TranslateBatch keeps no tag_handling.
+		if _, err := tr.TranslateBatch(context.Background(), []string{"plain <x>"}); err != nil {
+			t.Fatal(err)
+		}
+		if gotReq.TagHandling != "" || len(gotReq.IgnoreTags) != 0 || gotReq.Text[0] != "plain <x>" {
+			t.Fatalf("plain TranslateBatch altered request: %+v", gotReq)
+		}
+
+		got, err := tr.TranslateBatchProtected(context.Background(), []string{
+			"If x < y & z > 0, see ⟦c1⟧ and ⟦m1⟧.",
+			`Literal <x id="0"/> and ⟦m2⟧`,
+			"Only a < b & c > d.",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gotReq.TagHandling != "xml" || !reflect.DeepEqual(gotReq.IgnoreTags, []string{"x"}) {
+			t.Fatalf("protected deepl request flags: %+v", gotReq)
+		}
+		if !strings.Contains(gotReq.Text[0], "&lt;") || !strings.Contains(gotReq.Text[0], `<x id="0"/>`) || !strings.Contains(gotReq.Text[0], `<x id="1"/>`) {
+			t.Fatalf("unexpected encoded deepl payload: %q", gotReq.Text[0])
+		}
+		want := []string{
+			"如果 x < y & z > 0，关于 ⟦m1⟧ 参见 ⟦c1⟧。",
+			`字面 <x id="0"/> 和 ⟦m2⟧：Literal <x id="0"/> and ⟦m2⟧`,
+			"译:Only a < b & c > d.",
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("deepl protected:\n got: %#v\nwant: %#v", got, want)
+		}
+	})
+
+	t.Run("google", func(t *testing.T) {
+		var gotReq struct {
+			Q      []string `json:"q"`
+			Target string   `json:"target"`
+			Format string   `json:"format"`
+		}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotReq = struct {
+				Q      []string `json:"q"`
+				Target string   `json:"target"`
+				Format string   `json:"format"`
+			}{}
+			if err := json.NewDecoder(r.Body).Decode(&gotReq); err != nil {
+				t.Fatal(err)
+			}
+			tr := make([]map[string]string, len(gotReq.Q))
+			for i, q := range gotReq.Q {
+				switch i {
+				case 0:
+					tr[i] = map[string]string{"translatedText": `若 a &lt; b &amp; c &gt; 0，见 <span class="notranslate"> K1 </span> 与 <span class='notranslate' dir="ltr">k0</span>。`}
+				default:
+					tr[i] = map[string]string{"translatedText": "谷:" + q}
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"translations": tr}})
+		}))
+		defer srv.Close()
+
+		ep := APIEndpoints{Google: srv.URL}
+		tr, err := NewTranslator(APIConfig{Provider: ProviderGoogle, Key: "goog-key"}, ep, testLoopbackClient())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tr.TranslateBatch(context.Background(), []string{"plain <span>"}); err != nil {
+			t.Fatal(err)
+		}
+		if gotReq.Format != "text" || gotReq.Q[0] != "plain <span>" {
+			t.Fatalf("plain google request altered: %+v", gotReq)
+		}
+
+		got, err := tr.TranslateBatchProtected(context.Background(), []string{
+			"If a < b & c > 0, see ⟦r1⟧ and ⟦m1⟧.",
+			`Literal <span class="notranslate">K0</span> & ⟦n1⟧`,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gotReq.Format != "html" {
+			t.Fatalf("google protected format = %q, want html", gotReq.Format)
+		}
+		if !strings.Contains(gotReq.Q[0], `<span class="notranslate">K0</span>`) || !strings.Contains(gotReq.Q[0], "&lt;") {
+			t.Fatalf("unexpected encoded google payload: %q", gotReq.Q[0])
+		}
+		want := []string{
+			"若 a < b & c > 0，见 ⟦m1⟧ 与 ⟦r1⟧。",
+			`谷:Literal <span class="notranslate">K0</span> & ⟦n1⟧`,
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("google protected:\n got: %#v\nwant: %#v", got, want)
+		}
+	})
+
+	t.Run("microsoft", func(t *testing.T) {
+		var gotTextType string
+		var gotTexts []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotTextType = r.URL.Query().Get("textType")
+			var body []struct {
+				Text string `json:"Text"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			gotTexts = nil
+			out := make([]map[string]any, len(body))
+			for i, item := range body {
+				gotTexts = append(gotTexts, item.Text)
+				var reply string
+				if i == 0 {
+					reply = `对于 &quot;x &lt; y &amp; z &gt; 1&quot;，见 <span class="notranslate">K1</span> 和 <span class="notranslate"> K0 </span>。`
+				} else {
+					reply = "微:" + item.Text
+				}
+				out[i] = map[string]any{"translations": []map[string]string{{"text": reply, "to": "zh-Hans"}}}
+			}
+			_ = json.NewEncoder(w).Encode(out)
+		}))
+		defer srv.Close()
+
+		ep := APIEndpoints{Microsoft: srv.URL}
+		tr, err := NewTranslator(APIConfig{Provider: ProviderMicrosoft, Key: "ms-key"}, ep, testLoopbackClient())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tr.TranslateBatch(context.Background(), []string{"plain"}); err != nil {
+			t.Fatal(err)
+		}
+		if gotTextType != "" {
+			t.Fatalf("plain microsoft textType = %q, want empty", gotTextType)
+		}
+
+		got, err := tr.TranslateBatchProtected(context.Background(), []string{
+			`For "x < y & z > 1", see ⟦c1⟧ and ⟦m1⟧.`,
+			"Just <tags> & text",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gotTextType != "html" {
+			t.Fatalf("protected microsoft textType = %q, want html", gotTextType)
+		}
+		if !strings.Contains(gotTexts[0], `<span class="notranslate">K0</span>`) || !strings.Contains(gotTexts[0], "&amp;") {
+			t.Fatalf("unexpected encoded microsoft payload: %q", gotTexts[0])
+		}
+		want := []string{
+			`对于 "x < y & z > 1"，见 ⟦m1⟧ 和 ⟦c1⟧。`,
+			"微:Just <tags> & text",
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("microsoft protected:\n got: %#v\nwant: %#v", got, want)
+		}
+	})
+
+	t.Run("youdao", func(t *testing.T) {
+		var gotQs []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if err := r.ParseForm(); err != nil {
+				t.Fatal(err)
+			}
+			gotQs = append([]string(nil), r.PostForm["q"]...)
+			var res []map[string]string
+			for i, q := range gotQs {
+				var tr string
+				switch i {
+				case 0:
+					tr = "道: 【【 K 1 】】 与 [[ k 0 ]] 满足 x < y & z > 0"
+				case 1:
+					tr = "道: 【K0】 以及 ⟦ m2 ⟧"
+				default:
+					tr = "道: x[k0] 见 " + q
+				}
+				res = append(res, map[string]string{"query": q, "translation": tr})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"errorCode": "0", "errorIndex": []int{}, "translateResults": res})
+		}))
+		defer srv.Close()
+
+		ep := APIEndpoints{Youdao: srv.URL + "/api", YoudaoBatch: srv.URL + "/v2/api"}
+		tr, err := NewTranslator(APIConfig{Provider: ProviderYoudao, Key: "yd-key", Secret: "yd-sec"}, ep, testLoopbackClient())
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := tr.TranslateBatchProtected(context.Background(), []string{
+			"Both ⟦m1⟧ and ⟦c1⟧ satisfy x < y & z > 0",
+			"See ⟦t1⟧ and ⟦m2⟧",
+			"Compare x[k0] with ⟦m1⟧",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if gotQs[0] != "Both [[K0]] and [[K1]] satisfy x < y & z > 0" {
+			t.Fatalf("unexpected encoded youdao q[0] = %q", gotQs[0])
+		}
+		want := []string{
+			"道: ⟦c1⟧ 与 ⟦m1⟧ 满足 x < y & z > 0",
+			"道: ⟦t1⟧ 以及 ⟦m2⟧",
+			"道: x[k0] 见 Compare x[k0] with ⟦m1⟧",
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("youdao protected:\n got: %#v\nwant: %#v", got, want)
+		}
+	})
+}

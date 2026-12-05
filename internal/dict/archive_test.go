@@ -392,7 +392,7 @@ func TestUnpackUploadDetectsFormatsAndRewindsCSV(t *testing.T) {
 	}
 
 	writeTemp := func(b []byte) *os.File {
-		f, err := newUnlinkedTemp()
+		f, err := newUnlinkedTemp("keine-ecdict-test-*")
 		if err != nil {
 			t.Fatal(err)
 		}

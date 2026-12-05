@@ -36,10 +36,22 @@ func (m *microsoftTranslator) Translate(ctx context.Context, text string) (strin
 }
 
 func (m *microsoftTranslator) TranslateBatch(ctx context.Context, texts []string) ([]string, error) {
-	return chunkBatch(ctx, texts, microsoftMaxItems, m.send)
+	return chunkBatch(ctx, texts, microsoftMaxItems, func(ctx context.Context, batch []string) ([]string, error) {
+		return m.send(ctx, batch, "")
+	})
 }
 
-func (m *microsoftTranslator) requestURL() (string, error) {
+func (m *microsoftTranslator) TranslateBatchProtected(ctx context.Context, texts []string) ([]string, error) {
+	return translateBatchProtected(ctx, texts, microsoftMaxItems,
+		encodeHTMLNotranslate,
+		func(ctx context.Context, batch []string) ([]string, error) {
+			return m.send(ctx, batch, "html")
+		},
+		decodeHTMLNotranslate,
+	)
+}
+
+func (m *microsoftTranslator) requestURL(textType string) (string, error) {
 	u, err := url.Parse(m.endpoint)
 	if err != nil {
 		return "", err
@@ -51,12 +63,15 @@ func (m *microsoftTranslator) requestURL() (string, error) {
 	if q.Get("to") == "" {
 		q.Set("to", "zh-Hans")
 	}
+	if textType != "" {
+		q.Set("textType", textType)
+	}
 	u.RawQuery = q.Encode()
 	return u.String(), nil
 }
 
-func (m *microsoftTranslator) send(ctx context.Context, texts []string) ([]string, error) {
-	reqURL, err := m.requestURL()
+func (m *microsoftTranslator) send(ctx context.Context, texts []string, textType string) ([]string, error) {
+	reqURL, err := m.requestURL(textType)
 	if err != nil {
 		return nil, wrapTranslateErr(ReasonError, err, m.key)
 	}

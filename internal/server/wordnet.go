@@ -147,7 +147,14 @@ func writeWordNetUploadError(w http.ResponseWriter, r *http.Request, err error) 
 }
 
 func (s *Server) fillWordNet(w http.ResponseWriter, r *http.Request, why string, fill func(context.Context) error) bool {
-	return s.fillAsync(w, r, s.wordnet, "wordnet_busy", "WordNet 正在下载或导入", "wordnet not filled", why, s.wordnetState, fill)
+	return s.fillAsync(w, r, dictFillTarget{
+		target:   s.wordnet,
+		busyCode: "wordnet_busy",
+		busyMsg:  "WordNet 正在下载或导入",
+		logLabel: "wordnet not filled",
+		why:      why,
+		respond:  s.wordnetState,
+	}, fill)
 }
 
 func (s *Server) fetchWordNet(ctx context.Context, withOMW bool) error {

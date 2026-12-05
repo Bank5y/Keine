@@ -142,11 +142,14 @@ func TestTranslationAPICredentialsLifecycle(t *testing.T) {
 }
 
 type fakeTranslationServer struct {
-	mu       sync.Mutex
-	srv      *httptest.Server
-	status   int
-	calls    int
-	lastPath string
+	mu              sync.Mutex
+	srv             *httptest.Server
+	status          int
+	statusQueue     []int
+	calls           int
+	lastPath        string
+	mangleProtected bool
+	partialBadOnce  bool
 }
 
 func newFakeTranslationServer(t *testing.T) *fakeTranslationServer {
@@ -157,6 +160,15 @@ func newFakeTranslationServer(t *testing.T) *fakeTranslationServer {
 		f.calls++
 		f.lastPath = r.URL.Path
 		st := f.status
+		if len(f.statusQueue) > 0 {
+			st = f.statusQueue[0]
+			f.statusQueue = f.statusQueue[1:]
+		}
+		mangle := f.mangleProtected
+		partialOnce := f.partialBadOnce
+		if partialOnce {
+			f.partialBadOnce = false
+		}
 		f.mu.Unlock()
 		if st != http.StatusOK {
 			w.WriteHeader(st)
@@ -166,12 +178,32 @@ func newFakeTranslationServer(t *testing.T) *fakeTranslationServer {
 		switch r.URL.Path {
 		case "/deepl/free", "/deepl/pro":
 			var req struct {
-				Text []string `json:"text"`
+				Text        []string `json:"text"`
+				TagHandling string   `json:"tag_handling"`
+				IgnoreTags  []string `json:"ignore_tags"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&req)
+			if mangle && (req.TagHandling != "xml" || len(req.IgnoreTags) == 0 || req.IgnoreTags[0] != "x") {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"message":"missing xml tag protection"}`))
+				return
+			}
 			var tr []map[string]string
 			for _, s := range req.Text {
-				tr = append(tr, map[string]string{"text": "译:" + s})
+				if partialOnce && strings.Contains(s, `<x id=`) {
+					// Drop placeholders on sentences with placeholders to force per-unit retry.
+					tr = append(tr, map[string]string{"text": "漏了占位符的译文"})
+					continue
+				}
+				txt := "译:" + s
+				if mangle && strings.Contains(s, `<x id="0"/>`) && strings.Contains(s, `<x id="1"/>`) {
+					// Reorder tags and include an XML entity to verify unescaping & restoration.
+					txt = strings.ReplaceAll(txt, `<x id="0"/>`, `__TMP0__`)
+					txt = strings.ReplaceAll(txt, `<x id="1"/>`, `<x id="0"/>`)
+					txt = strings.ReplaceAll(txt, `__TMP0__`, `<x id="1" />`)
+					txt += " &amp; 核查"
+				}
+				tr = append(tr, map[string]string{"text": txt})
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"translations": tr})
 		case "/youdao/api":
@@ -181,7 +213,12 @@ func newFakeTranslationServer(t *testing.T) *fakeTranslationServer {
 			_ = r.ParseForm()
 			var res []map[string]string
 			for _, q := range r.PostForm["q"] {
-				res = append(res, map[string]string{"query": q, "translation": "道:" + q})
+				txt := "道:" + q
+				if mangle {
+					txt = strings.ReplaceAll(txt, "[[K0]]", "【【 K 0 】】")
+					txt = strings.ReplaceAll(txt, "[[K1]]", "[[ k 1 ]]")
+				}
+				res = append(res, map[string]string{"query": q, "translation": txt})
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"errorCode": "0", "errorIndex": []int{}, "translateResults": res})
 		default:
@@ -195,6 +232,37 @@ func newFakeTranslationServer(t *testing.T) *fakeTranslationServer {
 func (f *fakeTranslationServer) setStatus(code int) {
 	f.mu.Lock()
 	f.status = code
+	f.statusQueue = nil
+	f.mu.Unlock()
+}
+
+func (f *fakeTranslationServer) setStatusQueue(codes ...int) {
+	f.mu.Lock()
+	f.statusQueue = append([]int(nil), codes...)
+	f.mu.Unlock()
+}
+
+func (f *fakeTranslationServer) setMangleProtected(v bool) {
+	f.mu.Lock()
+	f.mangleProtected = v
+	f.mu.Unlock()
+}
+
+func (f *fakeTranslationServer) setPartialBadOnce(v bool) {
+	f.mu.Lock()
+	f.partialBadOnce = v
+	f.mu.Unlock()
+}
+
+func (f *fakeTranslationServer) callCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+func (f *fakeTranslationServer) resetCalls() {
+	f.mu.Lock()
+	f.calls = 0
 	f.mu.Unlock()
 }
 
@@ -305,7 +373,8 @@ func TestAPIPathFullPaperTranslationAndRetry(t *testing.T) {
 	}
 	expectError(t, alice.do("POST", fmt.Sprintf("/api/papers/%d/translation", id), nil), http.StatusConflict, "translation_api_unavailable")
 
-	// Configure Youdao.
+	// Configure Youdao with mangled protected placeholder spacing/brackets.
+	f.setMangleProtected(true)
 	alice.mustOK(alice.do("PUT", "/api/me/translation-api", map[string]any{
 		"provider": "youdao", "key": "yd-app-key-1234", "secret": "yd-secret-1234",
 	}))
@@ -367,17 +436,22 @@ func TestAPIPathFullPaperTranslationAndRetry(t *testing.T) {
 		t.Errorf("retry wrote usage_records: %v", runsOf(t, a, alice))
 	}
 
-	// Update outdated translation on ModeAPI, and test api_invalid_key / api_error / api_no_key.
-	asIfBefore(t, a, id, "UPDATE paper_translation_units SET prompt = 'paper-translation-0' WHERE position < 1 AND "+ofPaper)
+	// Update outdated translation on ModeAPI (now via DeepL with XML tag reordering/entities),
+	// and test api_invalid_key / api_error / api_no_key.
+	alice.mustOK(alice.do("PUT", "/api/me/translation-api", map[string]any{
+		"provider": "deepl", "key": "dl-free-key-12345678", "deeplTier": "free",
+	}))
+	asIfBefore(t, a, id, "UPDATE paper_translation_units SET prompt = 'paper-translation-0' WHERE position < 5 AND "+ofPaper)
 	upView := translation(t, alice, id)
 	if upEst, _ := upView["estimate"].(map[string]any); upEst == nil || upEst["api"] != true || upEst["credits"] != 0.0 {
 		t.Fatalf("update estimate on ModeAPI: %v", upView)
 	}
 	expectStatus(t, alice.do("POST", fmt.Sprintf("/api/papers/%d/translation/update", id), nil), http.StatusAccepted)
 	upDone := waitTranslation(t, alice, id, "done")
-	if upDone["outdated"] != 0.0 || len(runsOf(t, a, alice)) != 0 {
+	if upDone["outdated"] != 0.0 || upDone["failed"] != 0.0 || len(runsOf(t, a, alice)) != 0 {
 		t.Fatalf("after update: %v, runs=%v", upDone, runsOf(t, a, alice))
 	}
+	f.setMangleProtected(false)
 
 	// 401 -> api_invalid_key on retry; delete key -> translation_api_unavailable on retry.
 	secondFailed := failedList[1].(map[string]any)
@@ -405,4 +479,84 @@ func TestAPIPathFullPaperTranslationAndRetry(t *testing.T) {
 	}
 	expectStatus(t, alice.do("DELETE", "/api/me/translation-api/deepl", nil), http.StatusNoContent)
 	expectError(t, alice.do("POST", fmt.Sprintf("/api/papers/%d/translation/units/%s/retry", id2, secondFailed["id"]), nil), http.StatusConflict, "translation_api_unavailable")
+}
+
+// Seam: Full paper translation worker halting on no_key / invalid_key / quota across multi-batch papers.
+// Catches: stopping external API requests after the first 401/456 (including inside bad-unit retry),
+// failing all remaining batches with api_invalid_key / api_quota, and allowing subsequent retry once fixed.
+func TestAPIPathMultiBatchHaltsAfterFatalError(t *testing.T) {
+	t.Parallel()
+	f := newFakeTranslationServer(t)
+	a := newApp(t, withMasterKey(masterKey), withBackoff(time.Millisecond), withArxiv(fakeArxiv{}), f.endpoints())
+	alice := a.user("alice")
+	bob := a.user("bob")
+	setLookupMode(t, alice, "api")
+	setLookupMode(t, bob, "api")
+
+	alice.mustOK(alice.do("PUT", "/api/me/translation-api", map[string]any{
+		"provider": "deepl", "key": "dl-bad-key-12345678", "deeplTier": "free",
+	}))
+	bob.mustOK(bob.do("PUT", "/api/me/translation-api", map[string]any{
+		"provider": "deepl", "key": "dl-good-key-12345678", "deeplTier": "free",
+	}))
+
+	// 1. Multi-batch paper hitting 401 on batch 1 makes ONLY 1 HTTP call and marks every unit api_invalid_key.
+	p1 := readyPaper(t, alice, "hep-th/9711200")
+	f.setStatus(http.StatusUnauthorized)
+	f.resetCalls()
+	expectStatus(t, alice.do("POST", fmt.Sprintf("/api/papers/%d/translation", p1), nil), http.StatusAccepted)
+	st1 := waitTranslation(t, alice, p1, "done")
+	if got := f.callCount(); got != 1 {
+		t.Fatalf("expected exactly 1 HTTP request on multi-batch 401, got %d", got)
+	}
+	if st1["failed"] != st1["total"] || st1["done"] != 0.0 {
+		t.Fatalf("expected all units failed, got %v", st1)
+	}
+	for _, item := range st1["failedUnits"].([]any) {
+		if item.(map[string]any)["error"] != "api_invalid_key" {
+			t.Fatalf("expected api_invalid_key, got %v", item)
+		}
+	}
+	for _, u := range textUnits(t, alice, p1) {
+		if u["state"] != "failed" || u["error"] != "api_invalid_key" {
+			t.Fatalf("expected UnitView error=api_invalid_key on failed unit, got %v", u)
+		}
+	}
+
+	// Verify retrying one unit after fixing the key succeeds (apiHalted was scoped to the run).
+	firstID := st1["failedUnits"].([]any)[0].(map[string]any)["id"].(string)
+	f.setStatus(http.StatusOK)
+	alice.mustOK(alice.do("POST", fmt.Sprintf("/api/papers/%d/translation/units/%s/retry", p1, firstID), nil))
+	afterRetry := waitTranslation(t, alice, p1, "done")
+	if afterRetry["done"] != 1.0 {
+		t.Fatalf("expected retried unit done, got %v", afterRetry)
+	}
+	for _, u := range textUnits(t, alice, p1) {
+		if u["id"] == firstID {
+			if _, hasErr := u["error"]; hasErr || u["state"] != "done" {
+				t.Fatalf("expected retried done unit to omit error, got %v", u)
+			}
+		}
+	}
+
+	// 2. Batch 1 succeeds partially (producing >=2 bad units), then first bad-unit retry gets 456 (quota):
+	// remaining bad units AND subsequent batches stop immediately (only 2 HTTP calls total).
+	p2 := readyPaper(t, bob, "hep-th/9711200")
+	f.setStatus(456)
+	f.setStatusQueue(http.StatusOK)
+	f.setPartialBadOnce(true)
+	f.resetCalls()
+	expectStatus(t, bob.do("POST", fmt.Sprintf("/api/papers/%d/translation", p2), nil), http.StatusAccepted)
+	st2 := waitTranslation(t, bob, p2, "done")
+	if got := f.callCount(); got != 2 {
+		t.Fatalf("expected exactly 2 HTTP requests (batch1 + 1st bad retry -> 456), got %d", got)
+	}
+	if st2["done"].(float64) == 0 || st2["failed"].(float64) < 2 {
+		t.Fatalf("expected partial done + >=2 failed units, got %v", st2)
+	}
+	for _, item := range st2["failedUnits"].([]any) {
+		if item.(map[string]any)["error"] != "api_quota" {
+			t.Fatalf("expected api_quota on halted failed units, got %v", item)
+		}
+	}
 }

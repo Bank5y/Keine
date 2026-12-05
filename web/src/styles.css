@@ -564,7 +564,8 @@ html body[data-scroll-locked] { margin-right: 0 !important; --removed-body-scrol
 .ledger-row .quota { font-family: var(--mono); font-size: 13px; color: var(--text); }
 .tab-intro { margin: -8px 0 20px; font-size: 13px; color: var(--text-3); }
 .dict-section + .dict-section { margin-top: 28px; padding-top: 24px; border-top: 1px solid var(--rule); }
-.dict-section .tab-intro { margin-top: 0; }
+.dict-section .usage-h { margin-bottom: 14px; }
+.dict-section .tab-intro { margin-top: 0; margin-bottom: 14px; }
 .quota-row { display: flex; align-items: center; gap: 16px; }
 .quota-row input[type="number"] { max-width: 220px; }
 .check { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; letter-spacing: 0 !important; color: var(--text) !important; cursor: pointer; }
@@ -2830,6 +2831,7 @@ figure .cmp-run { padding-left: 0; border-left: 0; color: var(--text-2); }
 :is(.ltx_td, figure) .tr-busy-host > .tr-busy { position: static; display: inline-block; margin-right: 6px; vertical-align: -1px; }
 @keyframes tr-busy { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .tr-busy { animation: none; } }
+.tr-failed-note { margin-left: 8px; font-family: var(--sans); font-size: 12px; color: var(--danger); }
 .tr-retry { margin-left: 8px; border: 0; padding: 1px 8px; border-radius: var(--radius); font-family: var(--sans); font-size: 12px; color: var(--danger); background: var(--danger-soft); cursor: pointer; }
 .view-compare .ltx_s, .view-translated .ltx_s.whole { transition: background-color .12s; border-radius: 2px; }
 /* the highlight takes in the space around the words, half the gap between lines */
@@ -2874,9 +2876,6 @@ figure .cmp-run { padding-left: 0; border-left: 0; color: var(--text-2); }
 .lk-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 6px; border-top: 1px solid var(--line); font-size: 12px; color: var(--text-3); }
 .lk-foot > span { min-width: 0; line-height: 1.4; }
 .lk-foot .ann-btn { flex-shrink: 0; }
-.dict-section + .dict-section { margin-top: 28px; padding-top: 24px; border-top: 1px solid var(--line); }
-.dict-section .usage-h { margin-bottom: 14px; }
-.dict-section .tab-intro { margin-top: 0; margin-bottom: 14px; }
 
 
 /* --- Exploration workspace file cards (#295, #296) --- */

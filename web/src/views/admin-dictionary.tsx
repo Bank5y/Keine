@@ -54,7 +54,7 @@ const WIKTIONARY_SPEC: SourceSpec = {
   title: 'Wiktionary 英文补充词典',
   intro: (
     <p className="tab-intro">
-      ECDICT 查不到时（新词、学术词等），补充查询来自 kaikki.org 的英文 Wiktionary（CC BY-SA 4.0 许可）。仅下载本词典时也可独立查词；只有英文释义的词条同样显示。服务器可从 kaikki.org 下载并流式裁剪导入（约 3 GB），无法直连时可手动上传 <code>.jsonl</code> 或 <code>.jsonl.gz</code> 文件。
+      ECDICT 查不到时（新词、学术词等），补充查询来自 kaikki.org 的英文 Wiktionary（CC BY-SA 4.0 许可）。仅下载本词典时也可独立用于划词翻译；只有英文释义的词条同样显示。服务器可从 kaikki.org 下载并流式裁剪导入（约 3 GB），无法直连时可手动上传 <code>.jsonl</code> 或 <code>.jsonl.gz</code> 文件。
     </p>
   ),
   statePath: '/api/admin/dictionary/wiktionary',

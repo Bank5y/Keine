@@ -531,6 +531,7 @@ type UnitView struct {
 	ID     string   `json:"id"`
 	Kind   UnitKind `json:"kind"`
 	State  string   `json:"state"`
+	Error  string   `json:"error,omitempty"`
 	Source []string `json:"source"`
 	// Translating: it is with the model now, in the batch on its way (a
 	// unit being updated is done and translating)
@@ -548,7 +549,7 @@ func (s *Service) TranslationText(ctx context.Context, userID, paperID int64) ([
 	if id == 0 {
 		return nil, ErrNoTranslation
 	}
-	rows, err := s.db.Query(ctx, `SELECT unit_id, source->>'kind', state, jsonb_path_query_array(source, '$.sentences[*].id'), result, round
+	rows, err := s.db.Query(ctx, `SELECT unit_id, source->>'kind', state, error, jsonb_path_query_array(source, '$.sentences[*].id'), result, round
 		FROM paper_translation_units WHERE translation_id = $1 ORDER BY position`, id)
 	if err != nil {
 		return nil, err
@@ -557,8 +558,11 @@ func (s *Service) TranslationText(ctx context.Context, userID, paperID int64) ([
 		var u UnitView
 		var src, result []byte
 		var round int
-		if err := r.Scan(&u.ID, &u.Kind, &u.State, &src, &result, &round); err != nil {
+		if err := r.Scan(&u.ID, &u.Kind, &u.State, &u.Error, &src, &result, &round); err != nil {
 			return u, err
+		}
+		if u.State != "failed" {
+			u.Error = ""
 		}
 		u.Translating = u.State == "pending" && s.sent.has(id, u.ID, round)
 		if err := json.Unmarshal(src, &u.Source); err != nil {

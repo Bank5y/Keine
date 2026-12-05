@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { estimateText, failureText, progress, statusText, translating, updatable, type Translation } from '@/lib/translation';
+import { estimateText, failureText, progress, statusText, translating, translationProgressText, updatable, type Translation } from '@/lib/translation';
 
 const t = (over: Partial<Translation>): Translation => ({
   state: 'running', personal: false, requester: true, total: 10, done: 4, failed: 1, whole: 0, outdated: 0, sections: [], failedUnits: [], ...over,
@@ -39,5 +39,27 @@ describe('translation status', () => {
     expect(failureText('api_invalid_key')).toContain('无效');
     expect(failureText('api_quota')).toContain('额度');
     expect(failureText('api_error')).toContain('外接翻译 API');
+  });
+  it('formats compact reader progress text with API check hint when api_* failed', () => {
+    expect(translationProgressText(t({ state: 'running', done: 4, total: 10 }))).toBe('翻译中 4/10');
+    expect(translationProgressText(t({ state: 'paused', done: 4, total: 10 }))).toBe('翻译已暂停 4/10');
+    expect(translationProgressText(t({
+      state: 'done',
+      done: 9,
+      failed: 1,
+      failedUnits: [{ id: 'p1', section: 's1', error: 'misaligned' }],
+    }))).toBe('1 段未能翻译');
+    expect(translationProgressText(t({
+      state: 'done',
+      done: 8,
+      failed: 2,
+      failedUnits: [{ id: 'p1', section: 's1', error: 'api_invalid_key' }],
+    }))).toBe('2 段未能翻译（请检查 key 或额度）');
+    expect(translationProgressText(t({
+      state: 'done',
+      done: 8,
+      failed: 2,
+      failedUnits: [{ id: 'p1', section: 's1', error: 'api_quota' }],
+    }))).toBe('2 段未能翻译（请检查 key 或额度）');
   });
 });

@@ -96,6 +96,84 @@ type estimateView struct {
 	Provider string `json:"provider,omitempty"`
 }
 
+// translationEstimateView computes what starting or updating a translation is
+// expected to cost (nil when no model or API key is configured).
+func (s *Server) translationEstimateView(ctx context.Context, userID, paperID int64, st paper.TranslationStatus) (*estimateView, error) {
+	if st.State != paper.TranslationNone && (st.State != paper.TranslationDone || st.Outdated == 0) {
+		return nil, nil
+	}
+	mode, err := s.lookupModes.Of(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if mode == lookup.ModeAPI {
+		if tr, err := s.translationAPIs.TranslatorFor(ctx, userID); err == nil {
+			return &estimateView{Credits: 0, API: true, Provider: tr.Provider().DisplayName()}, nil
+		}
+		return nil, nil
+	}
+	turn, err := s.translationTurn(ctx, &userID)
+	if err != nil {
+		return nil, nil
+	}
+	var units []paper.TranslationUnit
+	if st.State == paper.TranslationNone {
+		units, err = s.papers.TranslationUnitsOf(ctx, userID, paperID)
+	} else {
+		units, err = s.papers.OutdatedUnits(ctx, userID, paperID, assistant.TranslationPrompt.Version)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &estimateView{Credits: translationEstimate(units, turn), Own: turn.Own}, nil
+}
+
+// ensureTranslationReady checks that the reader can translate on their current
+// path (ModeAPI credentials, or an AI translation model and sufficient credits).
+// When unitsFn is nil, it checks that positive credits remain.
+func (s *Server) ensureTranslationReady(
+	w http.ResponseWriter,
+	r *http.Request,
+	allowDict bool,
+	creditAction string,
+	unitsFn func(context.Context) ([]paper.TranslationUnit, error),
+) bool {
+	ctx, viewer := r.Context(), currentUser(r)
+	var mode lookup.Mode
+	var err error
+	if allowDict {
+		mode, err = s.lookupModes.Of(ctx, viewer.ID)
+		if err != nil {
+			writeInternal(w, r, err)
+			return false
+		}
+	} else {
+		mode, err = s.canTranslatePath(ctx, viewer.ID)
+		if !writeLookupError(w, r, err) {
+			return false
+		}
+	}
+	if mode == lookup.ModeAPI {
+		_, err := s.translationAPIs.TranslatorFor(ctx, viewer.ID)
+		return writeTranslationAPIError(w, r, err)
+	}
+	turn, err := s.translationTurn(ctx, &viewer.ID)
+	if !writeTranslationModelError(w, r, err) {
+		return false
+	}
+	if turn.Own {
+		return true
+	}
+	if unitsFn == nil {
+		return writeRunCreditsError(w, r, s.creditsLeft(ctx, viewer.ID), creditAction)
+	}
+	units, err := unitsFn(ctx)
+	if !writeTranslationError(w, r, err) {
+		return false
+	}
+	return writeRunCreditsError(w, r, s.credits.Afford(ctx, viewer.ID, translationEstimate(units, turn)), creditAction)
+}
+
 // showPaperTranslation is the reader's translation of a paper: its status
 // and progress, and what it is expected to cost before it starts, or to
 // update its outdated units once done (estimate null when no model or API
@@ -110,29 +188,9 @@ func (s *Server) showPaperTranslation(w http.ResponseWriter, r *http.Request) {
 	if !writeTranslationError(w, r, err) {
 		return
 	}
-	mode, err := s.lookupModes.Of(ctx, viewer.ID)
-	if err != nil {
-		writeInternal(w, r, err)
+	est, err := s.translationEstimateView(ctx, viewer.ID, id, st)
+	if !writeTranslationError(w, r, err) {
 		return
-	}
-	var est *estimateView
-	if st.State == paper.TranslationNone || st.State == paper.TranslationDone && st.Outdated > 0 {
-		if mode == lookup.ModeAPI {
-			if tr, err := s.translationAPIs.TranslatorFor(ctx, viewer.ID); err == nil {
-				est = &estimateView{Credits: 0, API: true, Provider: tr.Provider().DisplayName()}
-			}
-		} else if turn, err := s.translationTurn(ctx, &viewer.ID); err == nil {
-			var units []paper.TranslationUnit
-			if st.State == paper.TranslationNone {
-				units, err = s.papers.TranslationUnitsOf(ctx, viewer.ID, id)
-			} else {
-				units, err = s.papers.OutdatedUnits(ctx, viewer.ID, id, assistant.TranslationPrompt.Version)
-			}
-			if !writeTranslationError(w, r, err) {
-				return
-			}
-			est = &estimateView{Credits: translationEstimate(units, turn), Own: turn.Own}
-		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"translation": st, "estimate": est})
 }
@@ -166,26 +224,10 @@ func (s *Server) startPaperTranslation(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, viewer := r.Context(), currentUser(r)
 	// starting one is disallowed on the dict path (#276, #278); one under way may be finished
-	mode, err := s.canTranslatePath(ctx, viewer.ID)
-	if !writeLookupError(w, r, err) {
+	if !s.ensureTranslationReady(w, r, false, "全文翻译", func(ctx context.Context) ([]paper.TranslationUnit, error) {
+		return s.papers.TranslationUnitsOf(ctx, viewer.ID, id)
+	}) {
 		return
-	}
-	if mode == lookup.ModeAPI {
-		if _, err := s.translationAPIs.TranslatorFor(ctx, viewer.ID); !writeTranslationAPIError(w, r, err) {
-			return
-		}
-	} else {
-		turn, err := s.translationTurn(ctx, &viewer.ID)
-		if !writeTranslationModelError(w, r, err) {
-			return
-		}
-		units, err := s.papers.TranslationUnitsOf(ctx, viewer.ID, id)
-		if !writeTranslationError(w, r, err) {
-			return
-		}
-		if !turn.Own && !writeRunCreditsError(w, r, s.credits.Afford(ctx, viewer.ID, translationEstimate(units, turn)), "全文翻译") {
-			return
-		}
 	}
 	if !writeTranslationError(w, r, s.papers.StartTranslation(ctx, viewer.ID, id)) {
 		return
@@ -210,23 +252,8 @@ func (s *Server) continuePaperTranslation(w http.ResponseWriter, r *http.Request
 		return
 	}
 	ctx, viewer := r.Context(), currentUser(r)
-	mode, err := s.lookupModes.Of(ctx, viewer.ID)
-	if err != nil {
-		writeInternal(w, r, err)
+	if !s.ensureTranslationReady(w, r, true, "全文翻译", nil) {
 		return
-	}
-	if mode == lookup.ModeAPI {
-		if _, err := s.translationAPIs.TranslatorFor(ctx, viewer.ID); !writeTranslationAPIError(w, r, err) {
-			return
-		}
-	} else {
-		turn, err := s.translationTurn(ctx, &viewer.ID)
-		if !writeTranslationModelError(w, r, err) {
-			return
-		}
-		if !turn.Own && !writeRunCreditsError(w, r, s.creditsLeft(ctx, viewer.ID), "全文翻译") {
-			return
-		}
 	}
 	if !writeTranslationError(w, r, s.papers.ContinueTranslation(ctx, viewer.ID, id)) {
 		return
@@ -243,35 +270,21 @@ func (s *Server) retryPaperTranslationUnit(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	ctx, viewer := r.Context(), currentUser(r)
-	mode, err := s.lookupModes.Of(ctx, viewer.ID)
-	if err != nil {
-		writeInternal(w, r, err)
+	unitID := r.PathValue("unit")
+	if !s.ensureTranslationReady(w, r, true, "翻译", func(ctx context.Context) ([]paper.TranslationUnit, error) {
+		units, err := s.papers.TranslationUnitsOf(ctx, viewer.ID, id)
+		if err != nil {
+			return nil, err
+		}
+		i := slices.IndexFunc(units, func(u paper.TranslationUnit) bool { return u.ID == unitID })
+		if i < 0 {
+			return nil, paper.ErrNoTranslation
+		}
+		return units[i : i+1], nil
+	}) {
 		return
 	}
-	if mode == lookup.ModeAPI {
-		if _, err := s.translationAPIs.TranslatorFor(ctx, viewer.ID); !writeTranslationAPIError(w, r, err) {
-			return
-		}
-	} else {
-		turn, err := s.translationTurn(ctx, &viewer.ID)
-		if !writeTranslationModelError(w, r, err) {
-			return
-		}
-		units, err := s.papers.TranslationUnitsOf(ctx, viewer.ID, id)
-		if !writeTranslationError(w, r, err) {
-			return
-		}
-		i := slices.IndexFunc(units, func(u paper.TranslationUnit) bool { return u.ID == r.PathValue("unit") })
-		if i < 0 {
-			writeTranslationError(w, r, paper.ErrNoTranslation)
-			return
-		}
-		estimate := translationEstimate(units[i:i+1], turn)
-		if !turn.Own && !writeRunCreditsError(w, r, s.credits.Afford(ctx, viewer.ID, estimate), "翻译") {
-			return
-		}
-	}
-	if _, err := s.papers.RetryUnit(ctx, viewer.ID, id, r.PathValue("unit")); !writeTranslationError(w, r, err) {
+	if _, err := s.papers.RetryUnit(ctx, viewer.ID, id, unitID); !writeTranslationError(w, r, err) {
 		return
 	}
 	s.translateSoon()
@@ -287,26 +300,10 @@ func (s *Server) updatePaperTranslation(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	ctx, viewer := r.Context(), currentUser(r)
-	mode, err := s.canTranslatePath(ctx, viewer.ID)
-	if !writeLookupError(w, r, err) {
+	if !s.ensureTranslationReady(w, r, false, "更新译文", func(ctx context.Context) ([]paper.TranslationUnit, error) {
+		return s.papers.OutdatedUnits(ctx, viewer.ID, id, assistant.TranslationPrompt.Version)
+	}) {
 		return
-	}
-	if mode == lookup.ModeAPI {
-		if _, err := s.translationAPIs.TranslatorFor(ctx, viewer.ID); !writeTranslationAPIError(w, r, err) {
-			return
-		}
-	} else {
-		turn, err := s.translationTurn(ctx, &viewer.ID)
-		if !writeTranslationModelError(w, r, err) {
-			return
-		}
-		units, err := s.papers.OutdatedUnits(ctx, viewer.ID, id, assistant.TranslationPrompt.Version)
-		if !writeTranslationError(w, r, err) {
-			return
-		}
-		if !turn.Own && !writeRunCreditsError(w, r, s.credits.Afford(ctx, viewer.ID, translationEstimate(units, turn)), "更新译文") {
-			return
-		}
 	}
 	if !writeTranslationError(w, r, s.papers.UpdateTranslation(ctx, viewer.ID, id, assistant.TranslationPrompt.Version)) {
 		return
@@ -380,6 +377,7 @@ func (s *Server) translateSoon() {
 // running then, and the next start puts it back in the queue).
 func (s *Server) runTranslation(ctx context.Context, j paper.TranslationJob) {
 	keep := context.WithoutCancel(ctx)
+	apiHalted := map[int64]string{}
 	for ctx.Err() == nil {
 		pending, err := s.papers.PendingUnits(ctx, j.ID)
 		if err != nil {
@@ -408,8 +406,14 @@ func (s *Server) runTranslation(ctx context.Context, j paper.TranslationJob) {
 				return
 			}
 			if mode == lookup.ModeAPI {
+				if code, halted := apiHalted[*payer]; halted {
+					if !s.failUnits(keep, j, batch, code) {
+						return
+					}
+					continue
+				}
 				done := s.papers.Sending(j.ID, batch)
-				ok := s.translateBatchAPI(ctx, j, *payer, batch)
+				ok := s.translateBatchAPI(ctx, j, *payer, batch, apiHalted)
 				done()
 				if !ok {
 					return
@@ -495,21 +499,25 @@ func sources(units []paper.PendingUnit) []paper.TranslationUnit {
 // It tells whether the translation goes on: not once what it found could
 // not be kept (the translation is paused then, so it does not spin).
 func (s *Server) translateBatch(ctx context.Context, j paper.TranslationJob, turn assistant.Turn, batch []paper.PendingUnit) bool {
-	return s.translateBatchWith(ctx, j, batch, func(units []paper.PendingUnit) ([]paper.SourceSentence, string, bool) {
+	return s.translateBatchWith(ctx, j, batch, func(units []paper.PendingUnit) ([]paper.SourceSentence, string, bool, bool) {
 		reply, err := s.askTranslation(ctx, j, turn, units)
 		if err != nil {
 			if ctx.Err() != nil {
-				return nil, "", false
+				return nil, "", false, false
 			}
 			code, _ := runFailure(ctx, "paper translation", err)
-			return nil, code, false
+			return nil, code, false, false
 		}
 		items, _ := paper.ReadReply(reply)
-		return items, "", true
+		return items, "", false, true
 	})
 }
 
-func (s *Server) translateBatchAPI(ctx context.Context, j paper.TranslationJob, userID int64, batch []paper.PendingUnit) bool {
+func isHaltingAPIReason(r lookup.Reason) bool {
+	return r == lookup.ReasonNoKey || r == lookup.ReasonInvalidKey || r == lookup.ReasonQuota
+}
+
+func (s *Server) translateBatchAPI(ctx context.Context, j paper.TranslationJob, userID int64, batch []paper.PendingUnit, apiHalted map[int64]string) bool {
 	keep := context.WithoutCancel(ctx)
 	tr, err := s.translationAPIs.TranslatorFor(ctx, userID)
 	if err != nil {
@@ -518,30 +526,40 @@ func (s *Server) translateBatchAPI(ctx context.Context, j paper.TranslationJob, 
 		}
 		var te *lookup.TranslateError
 		if errors.As(err, &te) {
-			return s.failUnits(keep, j, batch, apiFailureCode(te.Reason))
+			code := apiFailureCode(te.Reason)
+			if isHaltingAPIReason(te.Reason) && apiHalted != nil {
+				apiHalted[userID] = code
+			}
+			return s.failUnits(keep, j, batch, code)
 		}
 		slog.Error("translation api not read", "translation", j.ID, "err", err)
 		s.pauseBroken(keep, j)
 		return false
 	}
-	return s.translateBatchWith(ctx, j, batch, func(units []paper.PendingUnit) ([]paper.SourceSentence, string, bool) {
+	return s.translateBatchWith(ctx, j, batch, func(units []paper.PendingUnit) ([]paper.SourceSentence, string, bool, bool) {
 		items, err := s.askAPITranslation(ctx, tr, units)
 		if err != nil {
 			if ctx.Err() != nil {
-				return nil, "", false
+				return nil, "", false, false
 			}
 			slog.Warn("api paper translation failed", "provider", tr.Provider(), "err", err)
-			return nil, apiFailureCode(lookup.ErrorReason(err)), false
+			reason := lookup.ErrorReason(err)
+			code := apiFailureCode(reason)
+			halted := isHaltingAPIReason(reason)
+			if halted && apiHalted != nil {
+				apiHalted[userID] = code
+			}
+			return nil, code, halted, false
 		}
-		return items, "", true
+		return items, "", false, true
 	})
 }
 
-type batchSender func(units []paper.PendingUnit) (items []paper.SourceSentence, failCode string, ok bool)
+type batchSender func(units []paper.PendingUnit) (items []paper.SourceSentence, failCode string, halt bool, ok bool)
 
 func (s *Server) translateBatchWith(ctx context.Context, j paper.TranslationJob, batch []paper.PendingUnit, ask batchSender) bool {
 	keep := context.WithoutCancel(ctx)
-	items, failCode, ok := ask(batch)
+	items, failCode, _, ok := ask(batch)
 	if !ok {
 		if ctx.Err() == nil {
 			return s.failUnits(keep, j, batch, failCode)
@@ -558,15 +576,22 @@ func (s *Server) translateBatchWith(ctx context.Context, j paper.TranslationJob,
 			return false
 		}
 	}
-	for _, b := range bad {
+	for idx, b := range bad {
 		if ctx.Err() != nil {
 			return false
 		}
 		u := byID[b.ID]
-		items, failCode, ok := ask([]paper.PendingUnit{u})
+		items, failCode, halt, ok := ask([]paper.PendingUnit{u})
 		if !ok {
 			if ctx.Err() != nil {
 				return false
+			}
+			if halt {
+				rem := make([]paper.PendingUnit, 0, len(bad)-idx)
+				for _, rb := range bad[idx:] {
+					rem = append(rem, byID[rb.ID])
+				}
+				return s.failUnits(keep, j, rem, failCode)
 			}
 			if !s.failUnits(keep, j, []paper.PendingUnit{u}, failCode) {
 				return false
@@ -619,7 +644,7 @@ func (s *Server) askAPITranslation(ctx context.Context, tr lookup.Translator, un
 	}
 	backoff := s.translationBackoff()
 	for attempt := 1; ; attempt++ {
-		translated, err := tr.TranslateBatch(ctx, texts)
+		translated, err := tr.TranslateBatchProtected(ctx, texts)
 		if err == nil {
 			items := make([]paper.SourceSentence, len(sent))
 			for i, src := range sent {

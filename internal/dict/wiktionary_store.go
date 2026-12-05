@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"slices"
 	"strings"
 
@@ -60,13 +59,13 @@ type stagedFormRow struct {
 // ImportWiktionary streams a Wiktionary JSONL (or .jsonl.gz) source, prunes
 // entries before acquiring DB locks, and replaces the Wiktionary tables.
 func (s *Store) ImportWiktionary(ctx context.Context, r io.Reader, unpackedLimit int64) error {
-	entriesTmp, err := createUnlinkedTemp("keine-wikt-entries-*")
+	entriesTmp, err := newUnlinkedTemp("keine-wikt-entries-*")
 	if err != nil {
 		return err
 	}
 	defer entriesTmp.Close()
 
-	formsTmp, err := createUnlinkedTemp("keine-wikt-forms-*")
+	formsTmp, err := newUnlinkedTemp("keine-wikt-forms-*")
 	if err != nil {
 		return err
 	}
@@ -79,11 +78,11 @@ func (s *Store) ImportWiktionary(ctx context.Context, r io.Reader, unpackedLimit
 	var formCount int
 
 	if err := ReadWiktionary(r, unpackedLimit, func(rec WiktionaryRecord) error {
-		phonJSON, err := marshalJSONOrEmptyArray(rec.Phonetics)
+		phonJSON, err := marshalJSONOrEmpty(rec.Phonetics)
 		if err != nil {
 			return err
 		}
-		formsJSON, err := marshalJSONOrEmptyArray(rec.Forms)
+		formsJSON, err := marshalJSONOrEmpty(rec.Forms)
 		if err != nil {
 			return err
 		}
@@ -185,22 +184,6 @@ func (s *Store) ImportWiktionary(ctx context.Context, r io.Reader, unpackedLimit
 	}
 	s.wikt.clear()
 	return nil
-}
-
-func createUnlinkedTemp(pattern string) (*os.File, error) {
-	f, err := os.CreateTemp("", pattern)
-	if err != nil {
-		return nil, err
-	}
-	_ = os.Remove(f.Name())
-	return f, nil
-}
-
-func marshalJSONOrEmptyArray[T any](items []T) ([]byte, error) {
-	if len(items) == 0 {
-		return []byte("[]"), nil
-	}
-	return json.Marshal(items)
 }
 
 type gobWiktRows struct {

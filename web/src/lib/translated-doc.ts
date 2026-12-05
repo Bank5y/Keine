@@ -1,4 +1,5 @@
 import type { UnitView } from '@/lib/translation-align';
+import { failureText } from '@/lib/translation';
 
 // translatedDoc lays a paper's text out in the translated or the
 // side-by-side view (#256), from its stored markup and its translation so
@@ -38,7 +39,7 @@ export function translatedDoc(html: string, units: UnitView[], mode: 'translated
     if (!u) continue;
     if (mode === 'translated') {
       if (u.state === 'done') translateParagraph(p, u, byId);
-      else if (u.state === 'failed') p.append(retry(doc, id));
+      else if (u.state === 'failed') p.append(failedNote(doc, u.error), retry(doc, id));
       // a footnote's text shows only in its note's box
       if (u.translating && u.kind !== 'footnote') markBusy(p);
       continue;
@@ -137,13 +138,18 @@ function translateParagraph(p: HTMLElement, u: UnitView, byId: Map<string, UnitV
   }
 }
 
+// failedUnitLabel formats a failed translation unit's user-facing reason.
+export function failedUnitLabel(error?: string): string {
+  return error ? `未能翻译：${failureText(error)}` : '未能翻译';
+}
+
 // placeholder is what stands for a translation not there: 翻译中 while
 // it is with the model, a skeleton while it waits, 重试 when it failed.
 function placeholder(doc: Document, u: UnitView, tag: 'div' | 'span'): HTMLElement {
   const side = doc.createElement(tag);
   if (u.state === 'failed') {
     side.className = 'cmp-failed';
-    side.append('未能翻译', retry(doc, u.id));
+    side.append(failedUnitLabel(u.error), retry(doc, u.id));
   } else if (u.translating) {
     side.className = 'cmp-busy';
     side.append(busy(doc), '翻译中');
@@ -252,6 +258,14 @@ export function originalCopy(html: string): string {
   }
   stripIds(root);
   return root.innerHTML;
+}
+
+function failedNote(doc: Document, error?: string): HTMLElement {
+  const s = doc.createElement('span');
+  s.className = 'tr-failed-note';
+  s.dataset.chrome = '';
+  s.textContent = failedUnitLabel(error);
+  return s;
 }
 
 function retry(doc: Document, unit: string): HTMLElement {

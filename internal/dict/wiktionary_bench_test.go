@@ -45,6 +45,15 @@ func makeSyntheticWiktionaryGzip(n int) (gzBytes []byte, rawBytes int) {
 
 // TestWiktionaryImportMetrics measures import duration and PostgreSQL storage
 // footprint for 1,000 English Wiktionary entries from .jsonl.gz.
+//
+// Measured baseline (AMD Ryzen 7 7840H, postgres:17-alpine):
+//   - Sample (1,000 English entries + 250 skipped non-English lines):
+//     raw=388,225 B, gz=21,544 B, import=36 ms,
+//     wiktionary_entries=491,520 B, wiktionary_forms=139,264 B,
+//     total=630,784 B (630.8 B/entry); prune-stream CPU ~5.65 ms / 1,000 entries.
+//   - Extrapolated full English dump (~1.4M-1.5M English entries):
+//     ~883-946 MB PostgreSQL footprint (tables + indexes) and ~50-60 s COPY import
+//     (plus gzip decompression time when streaming raw-wiktextract-data.jsonl.gz).
 func TestWiktionaryImportMetrics(t *testing.T) {
 	t.Parallel()
 	const sampleEntries = 1000

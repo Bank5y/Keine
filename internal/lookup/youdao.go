@@ -74,6 +74,10 @@ func (y *youdaoTranslator) TranslateBatch(ctx context.Context, texts []string) (
 	return chunkBatch(ctx, texts, youdaoMaxItems, y.sendBatch)
 }
 
+func (y *youdaoTranslator) TranslateBatchProtected(ctx context.Context, texts []string) ([]string, error) {
+	return translateBatchProtected(ctx, texts, youdaoMaxItems, encodeOpaque, y.sendBatch, decodeOpaque)
+}
+
 func (y *youdaoTranslator) sendBatch(ctx context.Context, texts []string) ([]string, error) {
 	raw, err := y.post(ctx, y.batchEndpoint, texts)
 	if err != nil {

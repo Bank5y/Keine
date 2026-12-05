@@ -34,46 +34,53 @@ func normalizeLimit(limit int64) int64 {
 	return limit
 }
 
+type archiveKind uint8
+
+const (
+	archiveNone archiveKind = iota
+	archiveZip
+	archiveTarGz
+)
+
+type archiveEntryKind uint8
+
+const (
+	entryNone archiveEntryKind = iota
+	entryEntries
+	entryLemmas
+)
+
 // classifyArchivePath checks whether rawName refers to ecdict.csv or
-// lemma.en.txt (outside __MACOSX/), returning ("entries"|"lemmas", depth, true).
-func classifyArchivePath(rawName string) (kind string, depth int, ok bool) {
+// lemma.en.txt (outside __MACOSX/), returning its entry kind and depth.
+func classifyArchivePath(rawName string) (kind archiveEntryKind, depth int, ok bool) {
 	normalized := strings.ReplaceAll(rawName, "\\", "/")
 	if strings.HasSuffix(normalized, "/") {
-		return "", 0, false
+		return entryNone, 0, false
 	}
 	for _, part := range strings.Split(normalized, "/") {
 		if part == "__MACOSX" {
-			return "", 0, false
+			return entryNone, 0, false
 		}
 	}
 	cleaned := strings.TrimPrefix(path.Clean("/"+normalized), "/")
 	if cleaned == "" || cleaned == "." {
-		return "", 0, false
+		return entryNone, 0, false
 	}
 	switch path.Base(cleaned) {
 	case "ecdict.csv":
-		return "entries", strings.Count(cleaned, "/"), true
+		return entryEntries, strings.Count(cleaned, "/"), true
 	case "lemma.en.txt":
-		return "lemmas", strings.Count(cleaned, "/"), true
+		return entryLemmas, strings.Count(cleaned, "/"), true
 	default:
-		return "", 0, false
+		return entryNone, 0, false
 	}
-}
-
-func newUnlinkedTemp() (*os.File, error) {
-	f, err := os.CreateTemp("", "keine-ecdict-*")
-	if err != nil {
-		return nil, err
-	}
-	_ = os.Remove(f.Name())
-	return f, nil
 }
 
 // copyBounded copies from r into a new unlinked temp file rewound to 0,
 // capping bytes read at remaining+1 and returning ErrArchiveTooLarge if
 // remaining is exceeded.
 func copyBounded(r io.Reader, remaining int64) (*os.File, int64, error) {
-	f, err := newUnlinkedTemp()
+	f, err := newUnlinkedTemp("keine-ecdict-*")
 	if err != nil {
 		return nil, 0, err
 	}
@@ -127,11 +134,11 @@ func ExtractZip(r io.ReaderAt, size, limit int64) (entries, lemmas *os.File, err
 			continue
 		}
 		switch kind {
-		case "entries":
+		case entryEntries:
 			if entriesPick == nil || depth < entriesDepth {
 				entriesPick, entriesDepth = f, depth
 			}
-		case "lemmas":
+		case entryLemmas:
 			if lemmasPick == nil || depth < lemmasDepth {
 				lemmasPick, lemmasDepth = f, depth
 			}
@@ -173,38 +180,6 @@ func ExtractZip(r io.ReaderAt, size, limit int64) (entries, lemmas *os.File, err
 	return entries, lemmas, nil
 }
 
-// limitCounter bounds total decompressed bytes read from a stream (e.g.
-// gzip output) so tar headers/padding bombs cannot bypass per-entry checks.
-type limitCounter struct {
-	r        io.Reader
-	read     int64
-	limit    int64
-	exceeded bool
-}
-
-func (l *limitCounter) Read(p []byte) (int, error) {
-	if l.exceeded {
-		return 0, ErrArchiveTooLarge
-	}
-	rem := l.limit - l.read
-	if rem < 0 {
-		l.exceeded = true
-		return 0, ErrArchiveTooLarge
-	}
-	if int64(len(p)) > rem+1 {
-		p = p[:rem+1]
-	}
-	n, err := l.r.Read(p)
-	l.read += int64(n)
-	if l.read > l.limit {
-		l.exceeded = true
-		n -= int(l.read - l.limit)
-		l.read = l.limit
-		return n, ErrArchiveTooLarge
-	}
-	return n, err
-}
-
 func tarStreamLimit(limit int64) int64 {
 	slack := min(max(limit/4, 16<<10), 32<<20)
 	if limit > math.MaxInt64-slack {
@@ -224,7 +199,7 @@ func ExtractTarGz(r io.Reader, limit int64) (entries, lemmas *os.File, err error
 	}
 	defer gz.Close()
 
-	lr := &limitCounter{r: gz, limit: tarStreamLimit(limit)}
+	lr := newLimitedReader(gz, tarStreamLimit(limit), ErrArchiveTooLarge)
 	tr := tar.NewReader(lr)
 
 	var entriesDepth, lemmasDepth = -1, -1
@@ -242,7 +217,7 @@ func ExtractTarGz(r io.Reader, limit int64) (entries, lemmas *os.File, err error
 
 	for {
 		hdr, err := tr.Next()
-		if lr.exceeded || errors.Is(err, ErrArchiveTooLarge) {
+		if lr.budget.exceeded || errors.Is(err, ErrArchiveTooLarge) {
 			cleanup()
 			return nil, nil, ErrArchiveTooLarge
 		}
@@ -270,13 +245,13 @@ func ExtractTarGz(r io.Reader, limit int64) (entries, lemmas *os.File, err error
 		if !ok {
 			continue
 		}
-		if (kind == "entries" && entries != nil && depth >= entriesDepth) ||
-			(kind == "lemmas" && lemmas != nil && depth >= lemmasDepth) {
+		if (kind == entryEntries && entries != nil && depth >= entriesDepth) ||
+			(kind == entryLemmas && lemmas != nil && depth >= lemmasDepth) {
 			continue
 		}
 
 		f, n, err := copyBounded(tr, limit-copied)
-		if lr.exceeded || errors.Is(err, ErrArchiveTooLarge) {
+		if lr.budget.exceeded || errors.Is(err, ErrArchiveTooLarge) {
 			cleanup()
 			return nil, nil, ErrArchiveTooLarge
 		}
@@ -285,7 +260,7 @@ func ExtractTarGz(r io.Reader, limit int64) (entries, lemmas *os.File, err error
 			return nil, nil, fmt.Errorf("%w: %v", ErrBadArchive, err)
 		}
 		copied += n
-		if kind == "entries" {
+		if kind == entryEntries {
 			if entries != nil {
 				entries.Close()
 			}
@@ -305,35 +280,35 @@ func ExtractTarGz(r io.Reader, limit int64) (entries, lemmas *os.File, err error
 	return entries, lemmas, nil
 }
 
-func detectArchiveKind(r io.ReadSeeker, filename string) (string, error) {
+func detectArchiveKind(r io.ReadSeeker, filename string) (archiveKind, error) {
 	if _, err := r.Seek(0, io.SeekStart); err != nil {
-		return "", err
+		return archiveNone, err
 	}
 	var hdr [4]byte
 	n, err := io.ReadFull(r, hdr[:])
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-		return "", err
+		return archiveNone, err
 	}
 	if _, err := r.Seek(0, io.SeekStart); err != nil {
-		return "", err
+		return archiveNone, err
 	}
 	b := hdr[:n]
 	if bytes.HasPrefix(b, []byte{0x50, 0x4b, 0x03, 0x04}) ||
 		bytes.HasPrefix(b, []byte{0x50, 0x4b, 0x05, 0x06}) ||
 		bytes.HasPrefix(b, []byte{0x50, 0x4b, 0x07, 0x08}) {
-		return "zip", nil
+		return archiveZip, nil
 	}
 	if len(b) >= 2 && b[0] == 0x1f && b[1] == 0x8b {
-		return "targz", nil
+		return archiveTarGz, nil
 	}
 	lower := strings.ToLower(filename)
 	switch {
 	case strings.HasSuffix(lower, ".zip"):
-		return "zip", nil
+		return archiveZip, nil
 	case strings.HasSuffix(lower, ".tar.gz"), strings.HasSuffix(lower, ".tgz"):
-		return "targz", nil
+		return archiveTarGz, nil
 	default:
-		return "", nil
+		return archiveNone, nil
 	}
 }
 
@@ -347,16 +322,16 @@ func UnpackUpload(f *os.File, filename string, limit int64) (entries, lemmas *os
 		return nil, nil, false, err
 	}
 	switch kind {
-	case "":
+	case archiveNone:
 		return nil, nil, false, nil
-	case "zip":
+	case archiveZip:
 		fi, err := f.Stat()
 		if err != nil {
 			return nil, nil, true, err
 		}
 		entries, lemmas, err = ExtractZip(f, fi.Size(), limit)
 		return entries, lemmas, true, err
-	case "targz":
+	case archiveTarGz:
 		entries, lemmas, err = ExtractTarGz(f, limit)
 		return entries, lemmas, true, err
 	default:

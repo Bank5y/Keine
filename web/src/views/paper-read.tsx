@@ -22,8 +22,8 @@ import { cn } from '@/lib/utils';
 import { originalCopy, spanOf, translatedDoc, translatedSentences } from '@/lib/translated-doc';
 import { alignment, findAcross, headingTitles, linkedOf, originalSentences, type Linked, type UnitView } from '@/lib/translation-align';
 import { TextMap } from '@/lib/annotations';
-import { estimateText, translating, updatable, type Translation, type TranslationView } from '@/lib/translation';
-import { useLookupMode, useUser } from '@/lib/session';
+import { estimateText, translating, translationProgressText, updatable, type Translation, type TranslationView } from '@/lib/translation';
+import { translationApiState, useLookupMode, useUser } from '@/lib/session';
 
 interface PaperText { id: number; source: string; version?: number; html: string; outline: OutlineEntry[] }
 
@@ -318,9 +318,7 @@ function Dock({ view, onChoose, t, onStart, onUpdate, wide, onWide, onToc, slot 
 function TranslationProgress({ t }: { t: Translation }) {
   if (t.state === 'done' && !t.failed) return null;
   const pct = t.total ? Math.round(((t.done + t.failed) / t.total) * 100) : 0;
-  let what = `翻译中 ${t.done}/${t.total}`;
-  if (t.state === 'paused') what = `翻译已暂停 ${t.done}/${t.total}`;
-  if (t.state === 'done') what = `${t.failed} 段未能翻译`;
+  const what = translationProgressText(t);
   return (
     <span className={cn('paper-tr-progress', t.state)} role="status">
       {t.state !== 'done' ? <span className="bar"><span style={{ width: `${pct}%` }} /></span> : null}
@@ -335,7 +333,7 @@ function TranslationProgress({ t }: { t: Translation }) {
 function useTranslation(id: number, ready: boolean) {
   const user = useUser();
   const mode = useLookupMode();
-  const apiKey = `${user?.translationApi?.provider ?? ''}:${user?.translationApi?.configured ?? false}`;
+  const translationApiDep = translationApiState(user);
   const [view, setView] = useState<TranslationView | null>(null);
   const [units, setUnits] = useState<UnitView[] | null>(null);
   const url = `/api/papers/${id}/translation`;
@@ -351,7 +349,7 @@ function useTranslation(id: number, ready: boolean) {
       setView(v);
       if (v.translation.state !== 'none') void loadText().catch(() => {});
     }).catch(() => {});
-  }, [url, ready, mode, apiKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [url, ready, mode, translationApiDep]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!view || !translating(view.translation)) return undefined;
     const t = setTimeout(() => { loadText().catch(() => {}); }, 3000);

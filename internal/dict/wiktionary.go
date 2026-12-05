@@ -121,34 +121,9 @@ func openWiktionaryStream(r io.Reader, unpackedLimit int64) (io.Reader, func(), 
 		src = gz
 	}
 	if unpackedLimit > 0 {
-		src = &cappedReader{r: src, left: unpackedLimit}
+		src = newLimitedReader(src, unpackedLimit, ErrWiktionaryTooLarge)
 	}
 	return src, cleanup, nil
-}
-
-type cappedReader struct {
-	r    io.Reader
-	left int64
-}
-
-func (c *cappedReader) Read(p []byte) (int, error) {
-	if c.left <= 0 {
-		var one [1]byte
-		n, err := c.r.Read(one[:])
-		if n > 0 {
-			return 0, ErrWiktionaryTooLarge
-		}
-		if err == nil {
-			return 0, ErrWiktionaryTooLarge
-		}
-		return 0, err
-	}
-	if int64(len(p)) > c.left {
-		p = p[:c.left]
-	}
-	n, err := c.r.Read(p)
-	c.left -= int64(n)
-	return n, err
 }
 
 // readJSONLine reads the next non-empty trimmed JSONL line, supporting lines

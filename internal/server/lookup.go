@@ -302,11 +302,25 @@ func writeDictionaryUploadError(w http.ResponseWriter, r *http.Request, err erro
 // background, answering with its state; false (answered) when it could
 // not begin. A failure is told by why.
 func (s *Server) fillDictionary(w http.ResponseWriter, r *http.Request, why string, fill func(context.Context) error) bool {
-	return s.fillAsync(w, r, s.dict, "dictionary_busy", "词典正在下载或导入", "dictionary not filled", why, s.dictionaryState, fill)
+	return s.fillAsync(w, r, dictFillTarget{
+		target:   s.dict,
+		busyCode: "dictionary_busy",
+		busyMsg:  "词典正在下载或导入",
+		logLabel: "dictionary not filled",
+		why:      why,
+		respond:  s.dictionaryState,
+	}, fill)
 }
 
 func (s *Server) fillWiktionary(w http.ResponseWriter, r *http.Request, why string, fill func(context.Context) error) bool {
-	return s.fillAsync(w, r, wiktionaryFillTarget{s.dict}, "dictionary_busy", "词典正在下载或导入", "dictionary not filled", why, s.wiktionaryState, fill)
+	return s.fillAsync(w, r, dictFillTarget{
+		target:   wiktionaryFillTarget{s.dict},
+		busyCode: "dictionary_busy",
+		busyMsg:  "词典正在下载或导入",
+		logLabel: "dictionary not filled",
+		why:      why,
+		respond:  s.wiktionaryState,
+	}, fill)
 }
 
 type asyncFillTarget interface {
@@ -314,17 +328,24 @@ type asyncFillTarget interface {
 	Fail(context.Context, string) error
 }
 
+type dictFillTarget struct {
+	target   asyncFillTarget
+	busyCode string
+	busyMsg  string
+	logLabel string
+	why      string
+	respond  http.HandlerFunc
+}
+
 func (s *Server) fillAsync(
 	w http.ResponseWriter,
 	r *http.Request,
-	target asyncFillTarget,
-	busyCode, busyMsg, logLabel, why string,
-	respond http.HandlerFunc,
+	spec dictFillTarget,
 	fill func(context.Context) error,
 ) bool {
-	switch err := target.Begin(r.Context()); {
+	switch err := spec.target.Begin(r.Context()); {
 	case errors.Is(err, dict.ErrBusy):
-		writeError(w, http.StatusConflict, busyCode, busyMsg)
+		writeError(w, http.StatusConflict, spec.busyCode, spec.busyMsg)
 		return false
 	case err != nil:
 		writeInternal(w, r, err)
@@ -335,8 +356,8 @@ func (s *Server) fillAsync(
 		defer s.building.Done()
 		ctx := s.buildCtx
 		if err := fill(ctx); err != nil {
-			slog.Warn(logLabel, "err", err)
-			msg := why
+			slog.Warn(spec.logLabel, "err", err)
+			msg := spec.why
 			switch {
 			case ctx.Err() != nil:
 				msg = "被服务重启打断了"
@@ -345,10 +366,10 @@ func (s *Server) fillAsync(
 			case errors.Is(err, dict.ErrNotWiktionary):
 				msg = "文件不是有效的 Wiktionary JSONL 词典"
 			}
-			_ = target.Fail(context.WithoutCancel(ctx), msg)
+			_ = spec.target.Fail(context.WithoutCancel(ctx), msg)
 		}
 	}()
-	respond(w, r)
+	spec.respond(w, r)
 	return true
 }
 
@@ -618,8 +639,11 @@ func (s *Server) lookUp(w http.ResponseWriter, r *http.Request) {
 // untold is a selection of the kind with nothing told of it, on the
 // dictionary path or fallen back to it.
 func (s *Server) untold(ctx context.Context, kind dict.Kind, fallback *lookup.Fallback) lookup.Result {
-	ready := s.dict.Ready(ctx) || s.dict.WiktionaryReady(ctx) || s.wordnet.Ready(ctx)
-	return lookup.Result{Source: lookup.SourceDict, Kind: string(kind), DictionaryReady: ready, Fallback: fallback}
+	return lookup.Result{Source: lookup.SourceDict, Kind: string(kind), DictionaryReady: s.dictionaryReady(ctx), Fallback: fallback}
+}
+
+func (s *Server) dictionaryReady(ctx context.Context) bool {
+	return s.dict.Ready(ctx) || s.dict.WiktionaryReady(ctx) || s.wordnet.Ready(ctx)
 }
 
 // onTranslationModel makes call on the reader's translation model (their
@@ -729,7 +753,7 @@ func (s *Server) translateSelectionAPI(ctx context.Context, userID int64, kind d
 		Credit:          tr.Provider().DisplayName(),
 		Kind:            string(kind),
 		Found:           true,
-		DictionaryReady: s.dict.Ready(ctx) || s.wordnet.Ready(ctx),
+		DictionaryReady: s.dictionaryReady(ctx),
 		Translation:     translated,
 	}
 	if kind != dict.Sentence {

@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path"
 	"slices"
 	"strings"
@@ -218,7 +217,7 @@ func ParseWordNet(oewn []WordNetInput, omw *WordNetInput, maxUnpacked int64) (*W
 	var entries []orderedEntry
 	seenEntries := map[string]int{} // lemma -> index in entries
 
-	var budget unpackBudget
+	var budget byteBudget
 	budget.limit = maxUnpacked
 
 	consumeOEWNFile := func(name string, _ bool, r io.Reader) error {
@@ -330,7 +329,7 @@ func ParseOMW(r io.Reader, name string, maxUnpacked int64) (map[string][]string,
 	if maxUnpacked <= 0 {
 		maxUnpacked = MaxWordNetUnpacked
 	}
-	var budget unpackBudget
+	var budget byteBudget
 	budget.limit = maxUnpacked
 
 	synsetWords := map[string][]string{}
@@ -705,37 +704,7 @@ func lemmaFromSenseID(id string) string {
 	return strings.TrimSpace(strings.ReplaceAll(before, "_", " "))
 }
 
-type unpackBudget struct {
-	limit int64
-	used  int64
-}
-
-func (b *unpackBudget) reader(r io.Reader) io.Reader {
-	return &budgetReader{r: r, b: b}
-}
-
-type budgetReader struct {
-	r io.Reader
-	b *unpackBudget
-}
-
-func (br *budgetReader) Read(p []byte) (int, error) {
-	rem := br.b.limit - br.b.used
-	if rem < 0 {
-		return 0, ErrArchiveTooLarge
-	}
-	if int64(len(p)) > rem+1 {
-		p = p[:rem+1]
-	}
-	n, err := br.r.Read(p)
-	br.b.used += int64(n)
-	if br.b.used > br.b.limit {
-		return 0, ErrArchiveTooLarge
-	}
-	return n, err
-}
-
-func extractFiles(r io.Reader, name string, budget *unpackBudget, handle func(fileName string, fromArchive bool, fr io.Reader) error) error {
+func extractFiles(r io.Reader, name string, budget *byteBudget, handle func(fileName string, fromArchive bool, fr io.Reader) error) error {
 	var peek [6]byte
 	if rs, ok := r.(io.ReadSeeker); ok {
 		if rAt, ok := r.(io.ReaderAt); ok {
@@ -758,11 +727,10 @@ func extractFiles(r io.Reader, name string, budget *unpackBudget, handle func(fi
 
 	switch {
 	case bytes.HasPrefix(p, []byte("PK\x03\x04")) || bytes.HasPrefix(p, []byte("PK\x05\x06")):
-		tmp, err := os.CreateTemp("", "keine-wordnet-zip-*")
+		tmp, err := newUnlinkedTemp("keine-wordnet-zip-*")
 		if err != nil {
 			return err
 		}
-		os.Remove(tmp.Name())
 		defer tmp.Close()
 		rem := budget.limit - budget.used
 		n, err := io.Copy(tmp, io.LimitReader(br, rem+1))
@@ -779,19 +747,19 @@ func extractFiles(r io.Reader, name string, budget *unpackBudget, handle func(fi
 			return err
 		}
 		defer gz.Close()
-		return extractTarOrSingle(budget.reader(gz), name, budget, handle)
+		return extractTarOrSingle(budget.reader(gz, ErrArchiveTooLarge), name, budget, handle)
 	case bytes.HasPrefix(p, []byte("\xfd7zXZ\x00")):
 		xr, err := xz.NewReader(br)
 		if err != nil {
 			return err
 		}
-		return extractTarOrSingle(budget.reader(xr), name, budget, handle)
+		return extractTarOrSingle(budget.reader(xr, ErrArchiveTooLarge), name, budget, handle)
 	default:
-		return handle(name, false, budget.reader(br))
+		return handle(name, false, budget.reader(br, ErrArchiveTooLarge))
 	}
 }
 
-func extractZipReaderAt(ra io.ReaderAt, size int64, budget *unpackBudget, handle func(fileName string, fromArchive bool, fr io.Reader) error) error {
+func extractZipReaderAt(ra io.ReaderAt, size int64, budget *byteBudget, handle func(fileName string, fromArchive bool, fr io.Reader) error) error {
 	zr, err := zip.NewReader(ra, size)
 	if err != nil {
 		return err
@@ -808,7 +776,7 @@ func extractZipReaderAt(ra io.ReaderAt, size int64, budget *unpackBudget, handle
 		if err != nil {
 			return err
 		}
-		err = handle(f.Name, true, budget.reader(rc))
+		err = handle(f.Name, true, budget.reader(rc, ErrArchiveTooLarge))
 		_ = rc.Close()
 		if err != nil {
 			return err
@@ -817,7 +785,7 @@ func extractZipReaderAt(ra io.ReaderAt, size int64, budget *unpackBudget, handle
 	return nil
 }
 
-func extractTarOrSingle(r io.Reader, name string, budget *unpackBudget, handle func(fileName string, fromArchive bool, fr io.Reader) error) error {
+func extractTarOrSingle(r io.Reader, name string, budget *byteBudget, handle func(fileName string, fromArchive bool, fr io.Reader) error) error {
 	br := bufio.NewReaderSize(r, 4096)
 	hdr, err := br.Peek(512)
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, bufio.ErrBufferFull) {
@@ -827,6 +795,9 @@ func extractTarOrSingle(r io.Reader, name string, budget *unpackBudget, handle f
 		tr := tar.NewReader(br)
 		for {
 			h, err := tr.Next()
+			if budget.exceeded || errors.Is(err, ErrArchiveTooLarge) {
+				return ErrArchiveTooLarge
+			}
 			if errors.Is(err, io.EOF) {
 				return nil
 			}

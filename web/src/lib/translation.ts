@@ -68,6 +68,17 @@ const FAILURES: Record<string, string> = {
 };
 export const failureText = (code: string) => FAILURES[code] ?? '模型出错';
 
+// translationProgressText formats the compact reader dock status line for an
+// in-flight, paused, or partially failed translation.
+export function translationProgressText(t: Translation): string {
+  if (t.state === 'paused') return `翻译已暂停 ${t.done}/${t.total}`;
+  if (t.state === 'done') {
+    const apiFailed = t.failedUnits.some((u) => u.error.startsWith('api_'));
+    return apiFailed ? `${t.failed} 段未能翻译（请检查 key 或额度）` : `${t.failed} 段未能翻译`;
+  }
+  return `翻译中 ${t.done}/${t.total}`;
+}
+
 // statusText is the card's line for a translation under way, paused or
 // done.
 export function statusText(t: Translation): string {

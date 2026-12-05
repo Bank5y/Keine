@@ -39,16 +39,40 @@ func (d *deeplTranslator) Translate(ctx context.Context, text string) (string, e
 }
 
 func (d *deeplTranslator) TranslateBatch(ctx context.Context, texts []string) ([]string, error) {
-	return chunkBatch(ctx, texts, deeplMaxItems, d.send)
+	return chunkBatch(ctx, texts, deeplMaxItems, func(ctx context.Context, batch []string) ([]string, error) {
+		return d.send(ctx, batch, false)
+	})
 }
 
-func (d *deeplTranslator) send(ctx context.Context, texts []string) ([]string, error) {
+func (d *deeplTranslator) TranslateBatchProtected(ctx context.Context, texts []string) ([]string, error) {
+	return translateBatchProtected(ctx, texts, deeplMaxItems,
+		func(s string) (string, []string) {
+			return encodeTagged(s, func(i int) string { return fmt.Sprintf(`<x id="%d"/>`, i) })
+		},
+		func(ctx context.Context, batch []string) ([]string, error) {
+			return d.send(ctx, batch, true)
+		},
+		func(s string, tokens []string) string {
+			return decodeTagged(s, tokens, deeplTagPattern)
+		},
+	)
+}
+
+func (d *deeplTranslator) send(ctx context.Context, texts []string, xmlTags bool) ([]string, error) {
+	type deeplRequest struct {
+		Text        []string `json:"text"`
+		TargetLang  string   `json:"target_lang"`
+		TagHandling string   `json:"tag_handling,omitempty"`
+		IgnoreTags  []string `json:"ignore_tags,omitempty"`
+	}
+	req := deeplRequest{Text: texts, TargetLang: "ZH-HANS"}
+	if xmlTags {
+		req.TagHandling = "xml"
+		req.IgnoreTags = []string{"x"}
+	}
 	status, raw, err := postJSON(ctx, d.client, d.endpoint,
 		map[string]string{"Authorization": "DeepL-Auth-Key " + d.key},
-		struct {
-			Text       []string `json:"text"`
-			TargetLang string   `json:"target_lang"`
-		}{Text: texts, TargetLang: "ZH-HANS"},
+		req,
 		d.key,
 	)
 	if err != nil {

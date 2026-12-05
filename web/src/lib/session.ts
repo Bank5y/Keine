@@ -44,6 +44,12 @@ export function useLookupMode(): LookupMode {
   return useUser()?.lookupMode ?? 'ai';
 }
 
+// translationApiState returns a stable string summarizing the reader's
+// active external translation API for effect dependencies.
+export function translationApiState(user?: User | null): string {
+  return `${user?.translationApi?.provider ?? ''}:${user?.translationApi?.configured ?? false}`;
+}
+
 export async function loadUser() {
   try {
     set(await api<User>('GET', '/api/me'));

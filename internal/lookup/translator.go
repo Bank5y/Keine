@@ -67,10 +67,12 @@ func (p Provider) DisplayName() string {
 }
 
 // Translator translates single selections or batches of sentences into Simplified Chinese.
+// TranslateBatchProtected preserves ⟦...⟧ placeholders across providers for full-paper translation.
 type Translator interface {
 	Provider() Provider
 	Translate(ctx context.Context, text string) (string, error)
 	TranslateBatch(ctx context.Context, texts []string) ([]string, error)
+	TranslateBatchProtected(ctx context.Context, texts []string) ([]string, error)
 }
 
 // APIConfig holds decrypted credentials and provider options for building a Translator.

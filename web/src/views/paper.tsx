@@ -7,7 +7,7 @@ import { Skeleton } from '@/components/skeleton';
 import { api, ApiError } from '@/lib/api';
 import { arxivURL, day, fetchingText, SHARING_NOTE, textSource, type PaperDetail, type TextStatus } from '@/lib/papers';
 import { Link, navigate } from '@/lib/router';
-import { useLookupMode, useUser } from '@/lib/session';
+import { translationApiState, useLookupMode, useUser } from '@/lib/session';
 import { estimateText, failureText, progress, statusText, translating, type TranslationView } from '@/lib/translation';
 import { Confirm } from '@/components/confirm';
 import { AssessmentPanel } from '@/components/difficulty';
@@ -136,8 +136,8 @@ function TranslationPanel({ id }: { id: number }) {
   const [busy, setBusy] = useState(false);
   const [redo, setRedo] = useState(false);
   const url = `/api/papers/${id}/translation`;
-  const apiKey = `${user?.translationApi?.provider ?? ''}:${user?.translationApi?.configured ?? false}`;
-  useEffect(() => { api<TranslationView>('GET', url).then(setV).catch(() => {}); }, [url, mode, apiKey]);
+  const translationApiDep = translationApiState(user);
+  useEffect(() => { api<TranslationView>('GET', url).then(setV).catch(() => {}); }, [url, mode, translationApiDep]);
   useEffect(() => {
     if (!v || !translating(v.translation)) return;
     const t = setTimeout(() => { api<TranslationView>('GET', url).then(setV).catch(() => {}); }, 3000);

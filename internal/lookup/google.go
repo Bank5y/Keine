@@ -35,7 +35,19 @@ func (g *googleTranslator) Translate(ctx context.Context, text string) (string, 
 }
 
 func (g *googleTranslator) TranslateBatch(ctx context.Context, texts []string) ([]string, error) {
-	return chunkBatch(ctx, texts, googleMaxItems, g.send)
+	return chunkBatch(ctx, texts, googleMaxItems, func(ctx context.Context, batch []string) ([]string, error) {
+		return g.send(ctx, batch, "text")
+	})
+}
+
+func (g *googleTranslator) TranslateBatchProtected(ctx context.Context, texts []string) ([]string, error) {
+	return translateBatchProtected(ctx, texts, googleMaxItems,
+		encodeHTMLNotranslate,
+		func(ctx context.Context, batch []string) ([]string, error) {
+			return g.send(ctx, batch, "html")
+		},
+		decodeHTMLNotranslate,
+	)
 }
 
 func (g *googleTranslator) requestURL() (string, error) {
@@ -49,7 +61,7 @@ func (g *googleTranslator) requestURL() (string, error) {
 	return u.String(), nil
 }
 
-func (g *googleTranslator) send(ctx context.Context, texts []string) ([]string, error) {
+func (g *googleTranslator) send(ctx context.Context, texts []string, format string) ([]string, error) {
 	reqURL, err := g.requestURL()
 	if err != nil {
 		return nil, wrapTranslateErr(ReasonError, err, g.key)
@@ -60,7 +72,7 @@ func (g *googleTranslator) send(ctx context.Context, texts []string) ([]string, 
 			Q      []string `json:"q"`
 			Target string   `json:"target"`
 			Format string   `json:"format"`
-		}{Q: texts, Target: "zh-CN", Format: "text"},
+		}{Q: texts, Target: "zh-CN", Format: format},
 		g.key, escaped,
 	)
 	if err != nil {
