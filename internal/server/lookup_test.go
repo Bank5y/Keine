@@ -610,8 +610,8 @@ func uploadWiktionary(c *client, filename string, data []byte) resp {
 
 func TestWiktionaryLayeringWithAndWithoutECDICT(t *testing.T) {
 	t.Parallel()
-	// Start with ONLY Wiktionary downloaded (no ECDICT).
-	a := aiAppWith(t, newScriptedModel(), false, withDictionary(t), withWiktionary(t, "wiktionary.jsonl.gz"))
+	// Start with ONLY Wiktionary downloaded (no ECDICT, no WordNet).
+	a := aiAppWith(t, newScriptedModel(), false, withDictionary(t), withWiktionary(t, "wiktionary.jsonl.gz"), withWordNet(t))
 	downloadWiktionary(t, a)
 	bob := a.user("bob")
 	setLookupMode(t, bob, "dict")
@@ -648,10 +648,23 @@ func TestWiktionaryLayeringWithAndWithoutECDICT(t *testing.T) {
 		t.Fatalf("miss = %v", miss)
 	}
 
-	// 5. Now download ECDICT: ECDICT hits ("give") MUST return ECDICT without querying/merging Wiktionary!
+	// 5. Download WordNet (still no ECDICT):
+	//    - "give" hits Wiktionary (Layer 1b) and is enriched with WordNet relations (Layer 2)
+	//    - "took" misses Wiktionary and falls back to standalone WordNet
+	downloadWordNet(t, a)
+	giveWiktWN := bob.mustOK(bob.do("POST", path, map[string]any{"text": "give"})).json()
+	if giveWiktWN["credit"] != "Wiktionary（CC BY-SA 4.0）· WordNet（CC BY 4.0）" || len(giveWiktWN["relations"].([]any)) == 0 {
+		t.Fatalf("Wiktionary + WordNet layered give = %v", giveWiktWN)
+	}
+	took := bob.mustOK(bob.do("POST", path, map[string]any{"text": "took"})).json()
+	if took["found"] != true || took["lemma"] != "take" || !strings.Contains(took["credit"].(string), lookup.CreditWordNet) {
+		t.Fatalf("standalone WordNet took = %v", took)
+	}
+
+	// 6. Now download ECDICT: ECDICT hits ("give") MUST return ECDICT + WordNet without querying/merging Wiktionary!
 	downloadDictionary(t, a)
 	giveEC := bob.mustOK(bob.do("POST", path, map[string]any{"text": "give"})).json()
-	if giveEC["credit"] != lookup.CreditECDICT || giveEC["found"] != true {
+	if giveEC["credit"] != "ECDICT（MIT）· WordNet（CC BY 4.0）" || giveEC["found"] != true {
 		t.Fatalf("with ECDICT ready, give = %v", giveEC)
 	}
 	// Verify Wiktionary English gloss was NOT merged into ECDICT result.
@@ -663,12 +676,11 @@ func TestWiktionaryLayeringWithAndWithoutECDICT(t *testing.T) {
 		}
 	}
 
-	// 6. ECDICT miss ("agentic", "tokenizations") STILL falls back to Wiktionary!
+	// 7. ECDICT miss ("agentic", "tokenizations") STILL falls back to Wiktionary!
 	agenticAfter := bob.mustOK(bob.do("POST", path, map[string]any{"text": "agentic"})).json()
 	if agenticAfter["found"] != true || agenticAfter["credit"] != lookup.CreditWiktionary {
 		t.Fatalf("ECDICT miss -> Wiktionary hit = %v", agenticAfter)
 	}
-	// ECDICT dict_lemmas fallback works with Wiktionary when Wiktionary forms omitted it ("reranked" -> "rerank" not in ecdict.csv, wait: use "retrieving" or test with custom upload).
 }
 
 func TestWiktionaryAdminDownloadProgressUploadValidationAndRestart(t *testing.T) {

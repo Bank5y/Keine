@@ -43,18 +43,14 @@ const (
 	defaultWiktionaryUnpacked int64 = 32 << 30
 )
 
-type dictSource struct {
-	state func(context.Context) (dict.State, error)
-	begin func(context.Context) error
-	fail  func(context.Context, string) error
+type wiktionaryFillTarget struct{ store *dict.Store }
+
+func (t wiktionaryFillTarget) Begin(ctx context.Context) error {
+	return t.store.BeginWiktionary(ctx)
 }
 
-func (s *Server) ecdictSource() dictSource {
-	return dictSource{state: s.dict.State, begin: s.dict.Begin, fail: s.dict.Fail}
-}
-
-func (s *Server) wiktionarySource() dictSource {
-	return dictSource{state: s.dict.WiktionaryState, begin: s.dict.BeginWiktionary, fail: s.dict.FailWiktionary}
+func (t wiktionaryFillTarget) Fail(ctx context.Context, why string) error {
+	return t.store.FailWiktionary(ctx, why)
 }
 
 func (s *Server) wiktionaryUploadLimit() int64 {
@@ -72,11 +68,11 @@ func (s *Server) wiktionaryUnpackedLimit() int64 {
 }
 
 func (s *Server) dictionaryState(w http.ResponseWriter, r *http.Request) {
-	s.writeDictState(w, r, s.ecdictSource().state)
+	s.writeDictState(w, r, s.dict.State)
 }
 
 func (s *Server) wiktionaryState(w http.ResponseWriter, r *http.Request) {
-	s.writeDictState(w, r, s.wiktionarySource().state)
+	s.writeDictState(w, r, s.dict.WiktionaryState)
 }
 
 func (s *Server) writeDictState(w http.ResponseWriter, r *http.Request, get func(context.Context) (dict.State, error)) {
@@ -90,12 +86,12 @@ func (s *Server) writeDictState(w http.ResponseWriter, r *http.Request, get func
 
 // downloadDictionary fetches ECDICT and imports it, in the background.
 func (s *Server) downloadDictionary(w http.ResponseWriter, r *http.Request) {
-	s.fillDictSource(w, r, s.ecdictSource(), "下载或导入词典时出错", s.fetchDictionary)
+	s.fillDictionary(w, r, "下载或导入词典时出错", s.fetchDictionary)
 }
 
 // downloadWiktionary fetches English Wiktionary and imports it, in the background.
 func (s *Server) downloadWiktionary(w http.ResponseWriter, r *http.Request) {
-	s.fillDictSource(w, r, s.wiktionarySource(), "下载或导入 Wiktionary 时出错", s.fetchWiktionary)
+	s.fillWiktionary(w, r, "下载或导入 Wiktionary 时出错", s.fetchWiktionary)
 }
 
 func (s *Server) dictionaryLimit() int64 {
@@ -193,7 +189,7 @@ func (s *Server) uploadDictionary(w http.ResponseWriter, r *http.Request) {
 		writeInternal(w, r, err)
 		return
 	}
-	owned = s.fillDictSource(w, r, s.ecdictSource(), "导入词典时出错", func(ctx context.Context) error {
+	owned = s.fillDictionary(w, r, "导入词典时出错", func(ctx context.Context) error {
 		for _, f := range files {
 			defer f.Close()
 		}
@@ -268,7 +264,7 @@ func (s *Server) uploadWiktionary(w http.ResponseWriter, r *http.Request) {
 		writeInternal(w, r, err)
 		return
 	}
-	owned = s.fillDictSource(w, r, s.wiktionarySource(), "导入 Wiktionary 时出错", func(ctx context.Context) error {
+	owned = s.fillWiktionary(w, r, "导入 Wiktionary 时出错", func(ctx context.Context) error {
 		defer file.Close()
 		return s.importWiktionary(ctx, fileName, file)
 	})
@@ -302,13 +298,33 @@ func writeDictionaryUploadError(w http.ResponseWriter, r *http.Request, err erro
 	return false
 }
 
-// fillDictSource marks a dictionary source busy and fills it in the
+// fillDictionary marks the dictionary busy and fills it by fill, in the
 // background, answering with its state; false (answered) when it could
-// not begin.
-func (s *Server) fillDictSource(w http.ResponseWriter, r *http.Request, src dictSource, why string, fill func(context.Context) error) bool {
-	switch err := src.begin(r.Context()); {
+// not begin. A failure is told by why.
+func (s *Server) fillDictionary(w http.ResponseWriter, r *http.Request, why string, fill func(context.Context) error) bool {
+	return s.fillAsync(w, r, s.dict, "dictionary_busy", "词典正在下载或导入", "dictionary not filled", why, s.dictionaryState, fill)
+}
+
+func (s *Server) fillWiktionary(w http.ResponseWriter, r *http.Request, why string, fill func(context.Context) error) bool {
+	return s.fillAsync(w, r, wiktionaryFillTarget{s.dict}, "dictionary_busy", "词典正在下载或导入", "dictionary not filled", why, s.wiktionaryState, fill)
+}
+
+type asyncFillTarget interface {
+	Begin(context.Context) error
+	Fail(context.Context, string) error
+}
+
+func (s *Server) fillAsync(
+	w http.ResponseWriter,
+	r *http.Request,
+	target asyncFillTarget,
+	busyCode, busyMsg, logLabel, why string,
+	respond http.HandlerFunc,
+	fill func(context.Context) error,
+) bool {
+	switch err := target.Begin(r.Context()); {
 	case errors.Is(err, dict.ErrBusy):
-		writeError(w, http.StatusConflict, "dictionary_busy", "词典正在下载或导入")
+		writeError(w, http.StatusConflict, busyCode, busyMsg)
 		return false
 	case err != nil:
 		writeInternal(w, r, err)
@@ -319,7 +335,7 @@ func (s *Server) fillDictSource(w http.ResponseWriter, r *http.Request, src dict
 		defer s.building.Done()
 		ctx := s.buildCtx
 		if err := fill(ctx); err != nil {
-			slog.Warn("dictionary not filled", "err", err)
+			slog.Warn(logLabel, "err", err)
 			msg := why
 			switch {
 			case ctx.Err() != nil:
@@ -329,10 +345,10 @@ func (s *Server) fillDictSource(w http.ResponseWriter, r *http.Request, src dict
 			case errors.Is(err, dict.ErrNotWiktionary):
 				msg = "文件不是有效的 Wiktionary JSONL 词典"
 			}
-			_ = src.fail(context.WithoutCancel(ctx), msg)
+			_ = target.Fail(context.WithoutCancel(ctx), msg)
 		}
 	}()
-	s.writeDictState(w, r, src.state)
+	respond(w, r)
 	return true
 }
 
@@ -372,12 +388,15 @@ func (s *Server) importWiktionary(ctx context.Context, fileName string, entries 
 	return s.dict.ImportWiktionary(ctx, s.dict.TrackWiktionary("import", fileName, fi.Size(), entries), s.wiktionaryUnpackedLimit())
 }
 
-func (s *Server) fetchDictFile(ctx context.Context, rawURL, name string, track func(phase, file string, total int64, r io.Reader) io.Reader) (*os.File, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+// fetchTrackedTemp downloads url into an unlinked temp file, reporting byte
+// progress through track and capping the response body at limit bytes.
+func fetchTrackedTemp(ctx context.Context, url, name string, limit int64, track func(total int64, r io.Reader) io.Reader) (*os.File, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
-	// uncompressed transport encoding, so Content-Length stays intact for progress
+	// uncompressed, so the response tells its length for the progress
+	// (Go drops it when it unzips a gzipped body)
 	req.Header.Set("Accept-Encoding", "identity")
 	client := &http.Client{Transport: &http.Transport{ResponseHeaderTimeout: 60 * time.Second}}
 	resp, err := client.Do(req)
@@ -388,7 +407,24 @@ func (s *Server) fetchDictFile(ctx context.Context, rawURL, name string, track f
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("%s: %s", name, resp.Status)
 	}
-	return tempFile(track("download", name, resp.ContentLength, resp.Body))
+	body := io.Reader(resp.Body)
+	if track != nil {
+		body = track(resp.ContentLength, body)
+	}
+	if limit > 0 {
+		body = io.LimitReader(body, limit+1)
+	}
+	f, err := tempFile(body)
+	if err != nil {
+		return nil, err
+	}
+	if limit > 0 {
+		if fi, err := f.Stat(); err == nil && fi.Size() > limit {
+			f.Close()
+			return nil, dict.ErrArchiveTooLarge
+		}
+	}
+	return f, nil
 }
 
 func (s *Server) fetchDictionary(ctx context.Context) error {
@@ -398,12 +434,17 @@ func (s *Server) fetchDictionary(ctx context.Context) error {
 	}
 	// each file is downloaded whole before the import, which then holds
 	// the dictionary's tables only as long as it reads local files
-	lemmas, err := s.fetchDictFile(ctx, base+"lemma.en.txt", "lemma.en.txt", s.dict.Track)
+	get := func(name string) (*os.File, error) {
+		return fetchTrackedTemp(ctx, base+name, name, 0, func(total int64, r io.Reader) io.Reader {
+			return s.dict.Track("download", name, total, r)
+		})
+	}
+	lemmas, err := get("lemma.en.txt")
 	if err != nil {
 		return err
 	}
 	defer lemmas.Close()
-	entries, err := s.fetchDictFile(ctx, base+"ecdict.csv", "ecdict.csv", s.dict.Track)
+	entries, err := get("ecdict.csv")
 	if err != nil {
 		return err
 	}
@@ -425,7 +466,9 @@ func (s *Server) fetchWiktionary(ctx context.Context) error {
 			name = base
 		}
 	}
-	entries, err := s.fetchDictFile(ctx, rawURL, name, s.dict.TrackWiktionary)
+	entries, err := fetchTrackedTemp(ctx, rawURL, name, 0, func(total int64, r io.Reader) io.Reader {
+		return s.dict.TrackWiktionary("download", name, total, r)
+	})
 	if err != nil {
 		return err
 	}
@@ -501,10 +544,11 @@ func (s *Server) lookUp(w http.ResponseWriter, r *http.Request) {
 	}
 	ecdictReady := s.dict.Ready(ctx)
 	wiktReady := s.dict.WiktionaryReady(ctx)
+	wordnetReady := s.wordnet.Ready(ctx)
 	res := lookup.Result{
 		Source:          lookup.SourceDict,
 		Kind:            string(kind),
-		DictionaryReady: ecdictReady || wiktReady,
+		DictionaryReady: ecdictReady || wiktReady || wordnetReady,
 		Fallback:        fallback,
 	}
 	if ecdictReady {
@@ -515,12 +559,11 @@ func (s *Server) lookUp(w http.ResponseWriter, r *http.Request) {
 		}
 		if found {
 			res = lookup.FromEntry(e)
+			res.DictionaryReady = true
 			res.Fallback = fallback
-			writeJSON(w, http.StatusOK, res)
-			return
 		}
 	}
-	if wiktReady {
+	if !res.Found && wiktReady {
 		we, found, err := s.dict.LookWiktionary(ctx, in.Text)
 		if err != nil {
 			writeInternal(w, r, err)
@@ -528,9 +571,32 @@ func (s *Server) lookUp(w http.ResponseWriter, r *http.Request) {
 		}
 		if found {
 			res = lookup.FromWiktionary(we)
+			res.DictionaryReady = true
 			res.Fallback = fallback
-			writeJSON(w, http.StatusOK, res)
-			return
+		}
+	}
+	if wordnetReady {
+		if res.Found {
+			target := res.Lemma
+			if target == "" {
+				target = res.Headword
+			}
+			rels, err := s.wordnet.Relations(ctx, target)
+			if err != nil {
+				writeInternal(w, r, err)
+				return
+			}
+			res = lookup.WithWordNetRelations(res, rels)
+		} else {
+			we, found, err := s.wordnet.Look(ctx, in.Text)
+			if err != nil {
+				writeInternal(w, r, err)
+				return
+			}
+			if found {
+				res = lookup.FromWordNet(we)
+				res.Fallback = fallback
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -539,12 +605,8 @@ func (s *Server) lookUp(w http.ResponseWriter, r *http.Request) {
 // untold is a selection of the kind with nothing told of it, on the
 // dictionary path or fallen back to it.
 func (s *Server) untold(ctx context.Context, kind dict.Kind, fallback *lookup.Fallback) lookup.Result {
-	return lookup.Result{
-		Source:          lookup.SourceDict,
-		Kind:            string(kind),
-		DictionaryReady: s.dict.Ready(ctx) || s.dict.WiktionaryReady(ctx),
-		Fallback:        fallback,
-	}
+	ready := s.dict.Ready(ctx) || s.dict.WiktionaryReady(ctx) || s.wordnet.Ready(ctx)
+	return lookup.Result{Source: lookup.SourceDict, Kind: string(kind), DictionaryReady: ready, Fallback: fallback}
 }
 
 // onTranslationModel makes call on the reader's translation model (their

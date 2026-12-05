@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Languages, Sparkles, X } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
-import { cardOf, creditLine, fallbackNote, fromTranslation, RELATION_LABEL, splitSenses, type Card, type LookupMode, type Result, type Sense } from '@/lib/lookup';
+import { cardOf, creditText, fallbackNote, fromTranslation, RELATION_LABEL, splitSenses, type Card, type LookupMode, type Result, type Sense } from '@/lib/lookup';
 import { useLookupMode } from '@/lib/session';
 import type { UnitView } from '@/lib/translation-align';
 import { cn } from '@/lib/utils';
@@ -60,7 +60,7 @@ export function LookupCard({ paperId, text, sentence, sentenceIds, wordSentenceI
     <div className="lookup-card">
       {head}{body}
       <div className="lk-foot">
-        <span>{creditLine(look)}</span>
+        <span>{creditText(look)}</span>
         <button type="button" className="ann-btn analyze" onClick={onAnalyze}><Sparkles />分析</button>
       </div>
     </div>
@@ -103,7 +103,16 @@ function EntryBody({ r }: { r: Result }) {
         </details>
       ) : null}
       {r.forms?.length ? <p className="lk-forms">{r.forms.map((f) => `${f.name} ${f.words.join(' / ')}`).join('　')}</p> : null}
-      {r.relations?.length ? <p className="lk-forms">{r.relations.map((x) => `${RELATION_LABEL[x.type]} ${x.words.join(', ')}`).join('　')}</p> : null}
+      {r.relations?.length ? (
+        <ul className="lk-relations" aria-label="语义关系">
+          {r.relations.map((x) => (
+            <li key={x.type}>
+              <span className="lk-rel-type">{RELATION_LABEL[x.type]}</span>
+              <span>{x.words.join(', ')}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
     </>
   );
 }

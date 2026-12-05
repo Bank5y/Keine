@@ -2,16 +2,20 @@ import { describe, expect, it } from 'vitest';
 import {
   DICTIONARY_ACCEPT,
   WIKTIONARY_ACCEPT,
+  dictProgressLine,
   dictProgressRatio,
   dictStatusLine,
   pickDictionaryFiles,
   pickWiktionaryFile,
+  wordnetStatusLine,
   type DictState,
 } from '@/lib/dictionary';
 
-// Seam under test: web/src/lib/dictionary.ts (file selection, accept filters, status & progress helpers).
-// Catches: selecting ECDICT .zip/.tar.gz/.tgz/.csv (+ optional .txt) or Wiktionary .jsonl/.jsonl.gz/.gz,
-// rejecting unsupported picks, and formatting upload/download/import/ready/failed status lines and ratios.
+// Seam under test: web/src/lib/dictionary.ts (file selection, accept filters,
+// status & progress helpers across ECDICT, Wiktionary, and WordNet).
+// Catches: selecting ECDICT .zip/.tar.gz/.tgz/.csv (+ optional .txt) or
+// Wiktionary .jsonl/.jsonl.gz/.gz, rejecting unsupported picks, status formatting
+// across upload/download/import/ready/failed states and import-count vs download-byte progress.
 // Misses: DOM rendering, file dialog interaction, and XHR upload progress UI.
 describe('dictionary upload file selection and status helpers', () => {
   it('accepts csv, txt, zip, tar.gz and tgz in the ECDICT file picker', () => {
@@ -90,5 +94,28 @@ describe('dictionary upload file selection and status helpers', () => {
     };
     expect(dictStatusLine(importing, null)).toBe('正在导入数据库 · 75%');
     expect(dictProgressRatio(importing, null)).toBe(0.75);
+  });
+});
+
+describe('admin dictionary WordNet helpers', () => {
+  it('formats WordNet ready, downloading, failed, and uploading status lines', () => {
+    expect(wordnetStatusLine(null, null)).toBe('正在加载…');
+    expect(wordnetStatusLine({ state: 'none', entries: 0, relations: 0, hasOmw: false }, null)).toBe('还没有下载');
+    expect(wordnetStatusLine({ state: 'ready', entries: 120, relations: 450, hasOmw: true }, null))
+      .toBe('已就绪 · 120 个词条 · 450 组关系 · 含 OMW 中文');
+    expect(wordnetStatusLine({ state: 'ready', entries: 120, relations: 450, hasOmw: false }, null))
+      .toBe('已就绪 · 120 个词条 · 450 组关系 · 仅英文');
+    expect(wordnetStatusLine({ state: 'failed', error: '网络超时', entries: 0, relations: 0, hasOmw: false }, null))
+      .toBe('失败：网络超时');
+    expect(wordnetStatusLine(null, 0.42)).toBe('正在上传 42%');
+    expect(wordnetStatusLine(null, 1)).toBe('上传完成，正在校验…');
+  });
+
+  it('formats download bytes and database import counts distinctly', () => {
+    expect(dictProgressLine(undefined)).toBe('正在准备…');
+    expect(dictProgressLine({ phase: 'download', file: 'english-wordnet-2025-json.zip', done: 1024, total: 2048 }))
+      .toBe('正在下载 english-wordnet-2025-json.zip · 1.0 KB / 2.0 KB');
+    expect(dictProgressLine({ phase: 'import', file: 'wordnet', done: 500, total: 1000 }))
+      .toBe('正在导入数据库 · 50%');
   });
 });

@@ -122,6 +122,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.reply("text/plain; charset=utf-8", f.read_bytes())
             else:
                 self.send_error(404)
+        elif u.path == "/wordnet/english-wordnet-2025-json.zip":
+            f = ROOT / "internal" / "dict" / "testdata" / "wordnet-oewn.zip"
+            self.reply("application/zip", f.read_bytes()) if f.is_file() else self.send_error(404)
+        elif u.path == "/wordnet/omw-cmn-2.0.tar.xz":
+            f = ROOT / "internal" / "dict" / "testdata" / "omw-cmn-sample.tar.xz"
+            self.reply("application/x-xz", f.read_bytes()) if f.is_file() else self.send_error(404)
         elif u.path in PAGES:
             self.reply("text/html; charset=utf-8", gzip.decompress((ARXIV / "html" / PAGES[u.path]).read_bytes()))
         elif u.path.startswith("/arxiv/html/") and u.path.count("/") > 3:

@@ -42,6 +42,10 @@ type Config struct {
 	// WiktionaryURL, when set, is where English Wiktionary JSONL (.jsonl
 	// or .jsonl.gz) is downloaded from instead of kaikki.org (#279).
 	WiktionaryURL string
+	// WordNetURL and WordNetOMWURL override the default OEWN and OMW
+	// download URLs for tests and offline demos (#280).
+	WordNetURL    string
+	WordNetOMWURL string
 
 	// Storage is "s3" (the default: media goes to the bucket the S3
 	// settings name, once they name one) or "local" (it starts off). It
@@ -67,6 +71,8 @@ func FromEnv() (Config, error) {
 		ArxivMirror:   strings.TrimSuffix(os.Getenv("KEINE_ARXIV_MIRROR"), "/"),
 		DictionaryURL: os.Getenv("KEINE_DICTIONARY_URL"),
 		WiktionaryURL: os.Getenv("KEINE_WIKTIONARY_URL"),
+		WordNetURL:    os.Getenv("KEINE_WORDNET_URL"),
+		WordNetOMWURL: os.Getenv("KEINE_WORDNET_OMW_URL"),
 		DataDir:       env("KEINE_DATA_DIR", "./data"),
 		Storage:       env("KEINE_STORAGE", "s3"),
 		S3: S3{

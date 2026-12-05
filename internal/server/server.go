@@ -100,6 +100,10 @@ type Options struct {
 	// Wiktionary uploads and decompressed streams (defaults: 4 GiB / 32 GiB).
 	MaxWiktionaryUploadBytes   int64
 	MaxWiktionaryUnpackedBytes int64
+	// WordNetURL and WordNetOMWURL override the OEWN and OMW Chinese
+	// archive URLs (default: GitHub releases).
+	WordNetURL    string
+	WordNetOMWURL string
 	// ModelsDir is where local embedding models are downloaded to (#227).
 	ModelsDir string
 	// Arxiv tells what arXiv says of a paper (default: arXiv itself, at
@@ -116,6 +120,8 @@ type Server struct {
 	papers        *paper.Service
 	// dict is the dictionary of selection translation (#258)
 	dict *dict.Store
+	// wordnet is WordNet semantic relations and standalone entries (#280)
+	wordnet *dict.WordNetStore
 	// lookupModes keeps each reader's selection translation path (#276)
 	lookupModes *lookup.Modes
 	models      *assistant.Models
@@ -195,8 +201,13 @@ func New(ctx context.Context, opts Options) (*Server, error) {
 	}
 	s.papers = paper.NewService(pool, opts.Arxiv)
 	s.dict = dict.NewStore(pool)
+	s.wordnet = dict.NewWordNetStore(pool)
 	s.lookupModes = lookup.NewModes(pool)
 	if err := s.dict.ResumeDownloads(ctx); err != nil {
+		pool.Close()
+		return nil, err
+	}
+	if err := s.wordnet.ResumeDownloads(ctx); err != nil {
 		pool.Close()
 		return nil, err
 	}
@@ -543,6 +554,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/admin/dictionary/wiktionary", s.adminOnly(s.wiktionaryState))
 	s.mux.HandleFunc("POST /api/admin/dictionary/wiktionary/download", s.adminOnly(s.downloadWiktionary))
 	s.mux.HandleFunc("POST /api/admin/dictionary/wiktionary/upload", s.adminOnly(s.uploadWiktionary))
+	s.mux.HandleFunc("GET /api/admin/dictionary/wordnet", s.adminOnly(s.wordnetState))
+	s.mux.HandleFunc("POST /api/admin/dictionary/wordnet/download", s.adminOnly(s.downloadWordNet))
+	s.mux.HandleFunc("POST /api/admin/dictionary/wordnet/upload", s.adminOnly(s.uploadWordNet))
 	s.mux.HandleFunc("GET /api/my/papers", s.signedIn(s.myPapers))
 	s.mux.HandleFunc("POST /api/courses/{id}/subscribe", s.signedIn(s.courseAction(s.subscribe)))
 	s.mux.HandleFunc("DELETE /api/courses/{id}/subscribe", s.signedIn(s.courseAction(s.unsubscribe)))

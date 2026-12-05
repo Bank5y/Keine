@@ -2853,6 +2853,9 @@ figure .cmp-run { padding-left: 0; border-left: 0; color: var(--text-2); }
 .lk-contextual-label { font-size: 11px; letter-spacing: .04em; color: var(--text-3); }
 .lk-contextual p { margin: 0; color: var(--text); }
 .lk-forms, .lk-source, .lk-wait { margin: 0; font-size: 12px; color: var(--text-3); }
+.lk-relations { margin: 0; padding: 0; list-style: none; display: grid; gap: 3px; font-size: 12px; line-height: 1.5; color: var(--text-2); }
+.lk-relations li { display: flex; align-items: baseline; gap: 6px; }
+.lk-rel-type { flex-shrink: 0; padding: 0 5px; border-radius: 3px; font-size: 11px; color: var(--text-3); background: var(--block); }
 .lk-wait { font-size: 14px; color: var(--text-2); }
 .lk-name { margin: 0; font-size: 16px; font-weight: 500; }
 .lk-intro { margin: 0; color: var(--text-2); }
@@ -2866,6 +2869,11 @@ figure .cmp-run { padding-left: 0; border-left: 0; color: var(--text-2); }
 .lk-switch button { border: 0; background: none; padding: 1px 10px; border-radius: 999px; font-size: 12px; color: var(--text-2); }
 .lk-switch button.active { background: var(--text); color: var(--bg); }
 .lk-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 6px; border-top: 1px solid var(--line); font-size: 12px; color: var(--text-3); }
+.lk-foot > span { min-width: 0; line-height: 1.4; }
+.lk-foot .ann-btn { flex-shrink: 0; }
+.dict-section + .dict-section { margin-top: 28px; padding-top: 24px; border-top: 1px solid var(--line); }
+.dict-section .usage-h { margin-bottom: 14px; }
+.dict-section .tab-intro { margin-top: 0; margin-bottom: 14px; }
 
 
 /* --- Exploration workspace file cards (#295, #296) --- */

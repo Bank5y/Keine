@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cardOf, creditLine, fallbackNote, fromTranslation, splitSenses, type Result } from '@/lib/lookup';
+import { cardOf, creditText, fallbackNote, fromTranslation, splitSenses, type Result } from '@/lib/lookup';
 import type { UnitView } from '@/lib/translation-align';
 
 const units: UnitView[] = [
@@ -39,12 +39,13 @@ describe('a selection translation card', () => {
     expect(fromTranslation(['p1.s1'], null)).toBeNull();
     expect(fromTranslation([], units)).toBeNull();
   });
-  it('formats dictionary and AI credits at the bottom of the card', () => {
-    expect(creditLine({ source: 'dict', kind: 'word', found: true, credit: 'Wiktionary（CC BY-SA 4.0）' })).toBe('释义来自 Wiktionary（CC BY-SA 4.0）');
-    expect(creditLine({ source: 'dict', kind: 'word', found: true, credit: 'ECDICT（MIT）' })).toBe('释义来自 ECDICT（MIT）');
-    expect(creditLine({ source: 'ai', kind: 'word', found: true, credit: 'AI 生成' })).toBe('AI 生成');
-    expect(creditLine({ source: 'dict', kind: 'word', found: false, credit: 'Wiktionary（CC BY-SA 4.0）' })).toBe('');
-    expect(creditLine({ source: 'dict', kind: 'sentence', found: true, credit: 'Wiktionary（CC BY-SA 4.0）' })).toBe('');
-    expect(creditLine(null)).toBe('');
+  it('formats attribution lines for layered and standalone dictionary results', () => {
+    expect(creditText({ source: 'dict', kind: 'word', found: true, credit: 'Wiktionary（CC BY-SA 4.0）' })).toBe('释义来自 Wiktionary（CC BY-SA 4.0）');
+    expect(creditText({ source: 'dict', kind: 'word', found: true, credit: 'ECDICT（MIT）· WordNet（CC BY 4.0）' })).toBe('释义来自 ECDICT（MIT）· WordNet（CC BY 4.0）');
+    expect(creditText({ source: 'dict', kind: 'word', found: true, credit: 'WordNet（CC BY 4.0）· OMW' })).toBe('释义来自 WordNet（CC BY 4.0）· OMW');
+    expect(creditText({ source: 'ai', kind: 'word', found: true, credit: 'AI 生成' })).toBe('AI 生成');
+    expect(creditText({ source: 'dict', kind: 'word', found: false, credit: 'ECDICT（MIT）' })).toBe('');
+    expect(creditText({ source: 'dict', kind: 'sentence', found: true, credit: 'AI 生成' })).toBe('');
+    expect(creditText(null)).toBe('');
   });
 });

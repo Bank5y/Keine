@@ -22,16 +22,9 @@ var ErrNotECDICT = errors.New("not ECDICT's CSV")
 
 // Store keeps the dictionaries (ECDICT and Wiktionary).
 type Store struct {
-	db     *pgxpool.Pool
-	ecdict tracker
-	wikt   tracker
-}
-
-// tracker guards prog, how far a source's download or import under way has
-// come; kept in memory, as a restart ends it anyway.
-type tracker struct {
-	mu   sync.Mutex
-	prog *Progress
+	db   *pgxpool.Pool
+	box  progressBox
+	wikt progressBox
 }
 
 func NewStore(db *pgxpool.Pool) *Store { return &Store{db: db} }
@@ -54,61 +47,78 @@ type Progress struct {
 	Total int64  `json:"total"`
 }
 
-func (s *Store) State(ctx context.Context) (State, error) {
-	return s.stateOf(ctx, "dict_state", &s.ecdict)
+type progressBox struct {
+	// mu guards prog, how far the download or import under way has come;
+	// kept in memory, as a restart ends it anyway
+	mu   sync.Mutex
+	prog *Progress
 }
 
-func (s *Store) stateOf(ctx context.Context, table string, tr *tracker) (State, error) {
+func (b *progressBox) get() *Progress {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.prog == nil {
+		return nil
+	}
+	p := *b.prog
+	return &p
+}
+
+func (b *progressBox) track(phase, file string, total int64, r io.Reader) io.Reader {
+	b.mu.Lock()
+	b.prog = &Progress{Phase: phase, File: file, Total: max(total, 0)}
+	b.mu.Unlock()
+	return &tracked{b: b, r: r}
+}
+
+func (b *progressBox) set(phase, file string, done, total int64) {
+	b.mu.Lock()
+	b.prog = &Progress{Phase: phase, File: file, Done: done, Total: max(total, 0)}
+	b.mu.Unlock()
+}
+
+func (b *progressBox) add(delta int64) {
+	b.mu.Lock()
+	if b.prog != nil {
+		b.prog.Done += delta
+	}
+	b.mu.Unlock()
+}
+
+func (b *progressBox) clear() {
+	b.mu.Lock()
+	b.prog = nil
+	b.mu.Unlock()
+}
+
+func (s *Store) State(ctx context.Context) (State, error) {
+	return s.stateOf(ctx, "dict_state", &s.box)
+}
+
+func (s *Store) stateOf(ctx context.Context, table string, box *progressBox) (State, error) {
 	var st State
 	err := s.db.QueryRow(ctx, "SELECT state, error, entries FROM "+table+" WHERE id = 1").Scan(&st.State, &st.Error, &st.Entries)
 	if err == nil && st.State == "downloading" {
-		st.Progress = tr.copy()
+		st.Progress = box.get()
 	}
 	return st, err
-}
-
-func (tr *tracker) copy() *Progress {
-	tr.mu.Lock()
-	defer tr.mu.Unlock()
-	if tr.prog == nil {
-		return nil
-	}
-	p := *tr.prog
-	return &p
 }
 
 // Track reads r, counting what is read as the progress of phase on file
 // (total bytes, 0 when not known).
 func (s *Store) Track(phase, file string, total int64, r io.Reader) io.Reader {
-	return s.ecdict.track(phase, file, total, r)
-}
-
-func (tr *tracker) track(phase, file string, total int64, r io.Reader) io.Reader {
-	tr.mu.Lock()
-	tr.prog = &Progress{Phase: phase, File: file, Total: max(total, 0)}
-	tr.mu.Unlock()
-	return &tracked{tr: tr, r: r}
+	return s.box.track(phase, file, total, r)
 }
 
 type tracked struct {
-	tr *tracker
-	r  io.Reader
+	b *progressBox
+	r io.Reader
 }
 
 func (t *tracked) Read(p []byte) (int, error) {
 	n, err := t.r.Read(p)
-	t.tr.mu.Lock()
-	if t.tr.prog != nil {
-		t.tr.prog.Done += int64(n)
-	}
-	t.tr.mu.Unlock()
+	t.b.add(int64(n))
 	return n, err
-}
-
-func (tr *tracker) clear() {
-	tr.mu.Lock()
-	tr.prog = nil
-	tr.mu.Unlock()
 }
 
 // Ready tells whether the dictionary can be looked up.
@@ -119,27 +129,27 @@ func (s *Store) Ready(ctx context.Context) bool {
 
 // Begin marks a download under way; ErrBusy when one is.
 func (s *Store) Begin(ctx context.Context) error {
-	return s.begin(ctx, "dict_state", &s.ecdict)
+	return s.begin(ctx, "dict_state", &s.box)
 }
 
-func (s *Store) begin(ctx context.Context, table string, tr *tracker) error {
+func (s *Store) begin(ctx context.Context, table string, box *progressBox) error {
 	tag, err := s.db.Exec(ctx, "UPDATE "+table+" SET state = 'downloading', error = '', updated_at = now() WHERE id = 1 AND state <> 'downloading'")
 	if err == nil && tag.RowsAffected() == 0 {
 		return ErrBusy
 	}
 	if err == nil {
-		tr.clear()
+		box.clear()
 	}
 	return err
 }
 
 // Fail marks the download failed, and why.
 func (s *Store) Fail(ctx context.Context, why string) error {
-	return s.fail(ctx, "dict_state", &s.ecdict, why)
+	return s.fail(ctx, "dict_state", &s.box, why)
 }
 
-func (s *Store) fail(ctx context.Context, table string, tr *tracker, why string) error {
-	tr.clear()
+func (s *Store) fail(ctx context.Context, table string, box *progressBox, why string) error {
+	box.clear()
 	_, err := s.db.Exec(ctx, "UPDATE "+table+" SET state = 'failed', error = $1, updated_at = now() WHERE id = 1", why)
 	return err
 }
@@ -201,7 +211,7 @@ func (s *Store) Import(ctx context.Context, entries, lemmas io.Reader) error {
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	s.ecdict.clear()
+	s.box.clear()
 	return nil
 }
 

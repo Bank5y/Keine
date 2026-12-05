@@ -47,12 +47,6 @@ export function cardOf(r: Result): Card {
   return r.found ? r.kind : 'none';
 }
 
-// creditLine formats the source attribution at the bottom of a card.
-export function creditLine(r: Pick<Result, 'kind' | 'found' | 'source' | 'credit'> | null): string {
-  if (!r || r.kind === 'sentence' || !r.found || !r.credit) return '';
-  return r.source === 'dict' ? `释义来自 ${r.credit}` : r.credit;
-}
-
 const FELL_BACK: Record<Fallback['reason'], string> = {
   unavailable: '站点还没有配置翻译模型',
   credits: '今天的积分不够',
@@ -68,6 +62,12 @@ export function fallbackNote(f: Fallback | undefined, kind: LookupKind): string 
 }
 
 export const RELATION_LABEL: Record<Relation['type'], string> = { synonym: '近义', antonym: '反义', hypernym: '上位', hyponym: '下位' };
+
+// creditText formats the attribution footer of a lookup card.
+export function creditText(r: Pick<Result, 'source' | 'credit' | 'kind' | 'found'> | null): string {
+  if (!r || r.kind === 'sentence' || !r.found || !r.credit) return '';
+  return r.source === 'dict' ? `释义来自 ${r.credit}` : r.credit;
+}
 
 // fromTranslation is the full translation of the sentences (by id), when
 // each of them is translated: free, no model asked. A sentence of a
