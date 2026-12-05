@@ -62,12 +62,12 @@ export function DialogueToggles({
   }
 
   return (
-    <div className="dlg-toggles">
+    <div className="dlg-toggles" role="group" aria-label="对话能力开关">
       <div className="dlg-tip-host">
         <button
           type="button"
           className={cn('dlg-toggle-btn', webOn && 'on', !canWeb && 'is-disabled')}
-          aria-label="切换联网搜索"
+          aria-label={!canWeb ? `联网搜索不可用：${webReason}` : webOn ? '关闭联网搜索' : '开启联网搜索'}
           aria-pressed={webOn}
           aria-disabled={!canWeb || disabled}
           onClick={toggleWeb}
@@ -75,7 +75,7 @@ export function DialogueToggles({
           <Globe />
         </button>
         <span className="dlg-toggle-tip" role="tooltip">
-          {!canWeb ? webReason : webOn ? '联网搜索：已开启（点击关闭）' : '联网搜索：已关闭（点击开启）'}
+          {!canWeb ? webReason : webOn ? '联网搜索：已开启' : '联网搜索：已关闭'}
         </span>
       </div>
 
@@ -83,7 +83,7 @@ export function DialogueToggles({
         <button
           type="button"
           className={cn('dlg-toggle-btn', thinkOn && 'on', !canThink && 'is-disabled')}
-          aria-label="切换思考"
+          aria-label={!canThink ? `思考不可用：${thinkReason}` : thinkOn ? '关闭思考' : '开启思考'}
           aria-pressed={thinkOn}
           aria-disabled={!canThink || disabled}
           onClick={toggleThink}
@@ -91,7 +91,7 @@ export function DialogueToggles({
           <Brain />
         </button>
         <span className="dlg-toggle-tip" role="tooltip">
-          {!canThink ? thinkReason : thinkOn ? '思考：已开启（点击关闭）' : '思考：已关闭（点击开启）'}
+          {!canThink ? thinkReason : thinkOn ? '思考：已开启' : '思考：已关闭'}
         </span>
       </div>
     </div>

@@ -132,6 +132,20 @@ export function defaultModelDisplayName(providerName: string, modelId: string): 
   return `${p}/${m}`;
 }
 
+// extractProviderPrefix recovers the provider label from a saved model's
+// displayName ("Provider/model") so edit mode starts with the same clean
+// provider prefix + optional alias split as add mode.
+export function extractProviderPrefix(displayName: string, modelId: string, fallback: string): string {
+  const name = displayName.trim();
+  const model = modelId.trim();
+  if (model && name.endsWith(`/${model}`)) {
+    return name.slice(0, -(model.length + 1)).trim();
+  }
+  if (fallback.trim()) return fallback.trim();
+  const slash = name.indexOf('/');
+  return slash > 0 ? name.slice(0, slash).trim() : '';
+}
+
 export type RateKey = keyof Rates;
 export const RATE_KEYS: RateKey[] = ['input', 'cacheRead', 'cacheWrite', 'output', 'search'];
 
@@ -150,6 +164,8 @@ export interface ModelDraftRow {
   testError?: string;
 }
 
+const EMPTY_RATES: Record<RateKey, string> = { input: '', cacheRead: '', cacheWrite: '', output: '', search: '' };
+
 export function createModelDraftRow(
   providerName: string,
   providerId: string,
@@ -161,18 +177,76 @@ export function createModelDraftRow(
   const catalog = lookupModelDefault(presets, providerId, modelId);
   const merged = fetchedDefault ?? catalog;
   const searchRoute = (merged?.searchRoute ?? preset?.defaultSearchRoute ?? '') as SearchRoute;
+  const cleanModel = modelId.trim();
   return {
-    uid: `${modelId}-${Math.random().toString(36).slice(2, 8)}`,
-    model: modelId.trim(),
-    displayName: defaultModelDisplayName(providerName || preset?.displayName || '', modelId),
+    uid: `${cleanModel || 'row'}-${Math.random().toString(36).slice(2, 8)}`,
+    model: cleanModel,
+    displayName: cleanModel ? defaultModelDisplayName(providerName || preset?.displayName || '', cleanModel) : '',
     displayNameCustomized: false,
     contextWindow: String(merged?.contextWindow ?? 128000),
     maxOutput: String(merged?.maxOutput ?? 8192),
     searchRoute,
     supportsThinking: merged?.supportsThinking ?? false,
-    rates: { input: '', cacheRead: '', cacheWrite: '', output: '', search: '' },
+    rates: { ...EMPTY_RATES },
     officialRates: merged?.rates ?? null,
     ratesMode: 'zero',
+  };
+}
+
+// selectDraftRowModel applies a picked model (from preset or upstream fetch) to
+// an existing draft row: syncing its default displayName unless a custom alias
+// was set, filling official context/output/capability defaults, and updating
+// reference rates without discarding manually edited custom rates.
+export function selectDraftRowModel(
+  row: ModelDraftRow,
+  modelId: string,
+  providerName: string,
+  providerId: string,
+  format: string,
+  presets: Preset[],
+  fetchedDefault?: Partial<ModelDefault> | null,
+): ModelDraftRow {
+  const clean = modelId.trim();
+  const preset = presets.find((p) => p.id === providerId);
+  const effectiveProvider = preset && allowsFormat(preset, format) ? providerId : '';
+  const catalog = lookupModelDefault(presets, providerId, clean);
+  const merged = fetchedDefault ?? catalog;
+  const nextOfficial = merged?.rates ?? null;
+  const nextDisplayName = row.displayNameCustomized
+    ? row.displayName
+    : defaultModelDisplayName(providerName, clean);
+
+  let nextRates = row.rates;
+  let nextRatesMode = row.ratesMode;
+  if (row.ratesMode === 'official') {
+    if (nextOfficial) {
+      nextRates = {
+        input: String(nextOfficial.input),
+        cacheRead: String(nextOfficial.cacheRead),
+        cacheWrite: String(nextOfficial.cacheWrite),
+        output: String(nextOfficial.output),
+        search: String(nextOfficial.search),
+      };
+    } else {
+      nextRates = { ...EMPTY_RATES };
+      nextRatesMode = 'zero';
+    }
+  }
+
+  return {
+    ...row,
+    model: clean,
+    displayName: nextDisplayName,
+    contextWindow: merged?.contextWindow ? String(merged.contextWindow) : (row.contextWindow || '128000'),
+    maxOutput: merged?.maxOutput ? String(merged.maxOutput) : (row.maxOutput || '8192'),
+    searchRoute: merged?.searchRoute !== undefined
+      ? keepRoute(merged.searchRoute, format, effectiveProvider)
+      : keepRoute(row.searchRoute, format, effectiveProvider),
+    supportsThinking: merged?.supportsThinking ?? row.supportsThinking,
+    officialRates: nextOfficial,
+    rates: nextRates,
+    ratesMode: nextRatesMode,
+    testError: undefined,
   };
 }
 
@@ -199,13 +273,14 @@ export function draftRowToPayload(
     output: parseNonNegOrZero(row.rates.output),
     search: parseNonNegOrZero(row.rates.search),
   };
+  const cleanModel = row.model.trim();
   return {
     format: base.format,
     provider,
     baseUrl: base.baseUrl.trim(),
     key: base.key,
-    model: row.model.trim(),
-    displayName: row.displayName.trim(),
+    model: cleanModel,
+    displayName: row.displayName.trim() || cleanModel,
     contextWindow: cw === '' ? null : Number(cw),
     maxOutput: mo === '' ? null : Number(mo),
     searchRoute: keepRoute(row.searchRoute, base.format, provider),

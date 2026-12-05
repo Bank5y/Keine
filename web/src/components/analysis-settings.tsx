@@ -12,8 +12,10 @@ import { cn } from '@/lib/utils';
 // currently active site or own model (#308).
 export function AnalysisSettingsSection() {
   const user = useUser();
-  const [busy, setBusy] = useState(false);
-  const settings = user?.analysisSettings ?? DEFAULT_ANALYSIS_SETTINGS;
+  const [pending, setPending] = useState<AnalysisSettings | null>(null);
+  const busy = pending !== null;
+  const saved = user?.analysisSettings ?? DEFAULT_ANALYSIS_SETTINGS;
+  const settings = pending ?? saved;
   const cap = user?.aiCapabilities?.analysis;
   const canWeb = cap?.webSearch ?? true;
   const canThink = cap?.thinking ?? true;
@@ -22,31 +24,37 @@ export function AnalysisSettingsSection() {
 
   async function update(next: AnalysisSettings) {
     if (busy) return;
-    setBusy(true);
+    setPending(next);
     try {
       await saveAnalysisSettings(next);
     } catch (ex) {
       toast.error(ex instanceof ApiError ? ex.message : '保存分析设置失败');
     } finally {
-      setBusy(false);
+      setPending(null);
     }
   }
 
   const sourceLabel = cap?.source === 'own' ? '自带模型' : '站内模型';
-  const modelText = cap?.modelName ? `${cap.modelName} · ${sourceLabel}` : '尚未配置分析模型';
 
   return (
     <section className="me-section analysis-settings" aria-labelledby="as-head">
       <div className="as-head">
-        <div>
+        <div className="as-head-top">
           <h2 id="as-head">分析设置</h2>
-          <p>控制阅读页「分析」的默认联网与思考行为；「问询」会以此为初始默认值并支持单次临时切换。</p>
+          {cap?.modelName ? (
+            <span className="as-model-chip" title={`${cap.modelName} · ${sourceLabel}`}>
+              <span className="as-model-name">{cap.modelName}</span>
+              <span className="as-model-src">{sourceLabel}</span>
+            </span>
+          ) : (
+            <span className="as-model-chip is-empty">尚未配置分析模型</span>
+          )}
         </div>
-        <span className="as-model-chip" title={modelText}>{modelText}</span>
+        <p>控制阅读页「分析」的默认联网与思考行为；「问询」以此为初始值，并支持单次临时切换。</p>
       </div>
 
       <div className="as-tiles">
-        <div className={cn('as-tile', effectiveWeb && 'on', !canWeb && 'is-disabled')}>
+        <label className={cn('as-tile', effectiveWeb && 'on', !canWeb && 'is-disabled')}>
           <div className="as-tile-top">
             <span className="as-tile-icon" aria-hidden="true"><Globe size={17} /></span>
             <Switch.Root
@@ -54,21 +62,27 @@ export function AnalysisSettingsSection() {
               aria-label="分析默认联网搜索"
               checked={effectiveWeb}
               disabled={!canWeb || busy}
-              onCheckedChange={(v) => void update({ ...settings, webSearch: v })}
+              onCheckedChange={(v) => void update({ ...saved, webSearch: v })}
             >
               <Switch.Thumb className="switch-thumb" />
             </Switch.Root>
           </div>
-          <h3>联网搜索</h3>
-          <p>默认开启。关闭时，不挂载搜索/抓取工具，积分预估也不再计入搜索费用。</p>
-          <div className="as-tile-foot">
-            {canWeb
-              ? <span className="st ok">模型支持 · 当前{effectiveWeb ? '开启' : '关闭'}</span>
-              : <span className="st warn">{cap?.webSearchReason || '当前生效模型不支持联网搜索'}</span>}
+          <div className="as-tile-body">
+            <h3>联网搜索</h3>
+            <p>默认开启。关闭后不挂载搜索与抓取工具，积分预估也不再计入搜索费用。</p>
           </div>
-        </div>
+          <div className="as-tile-foot">
+            {canWeb ? (
+              <span className={cn('st', effectiveWeb ? 'ok' : '')}>
+                {effectiveWeb ? '已开启 · 模型支持' : '已关闭 · 模型支持'}
+              </span>
+            ) : (
+              <span className="st warn">{cap?.webSearchReason || '当前生效模型不支持联网搜索'}</span>
+            )}
+          </div>
+        </label>
 
-        <div className={cn('as-tile', effectiveThink && 'on', !canThink && 'is-disabled')}>
+        <label className={cn('as-tile', effectiveThink && 'on', !canThink && 'is-disabled')}>
           <div className="as-tile-top">
             <span className="as-tile-icon" aria-hidden="true"><Brain size={17} /></span>
             <Switch.Root
@@ -76,19 +90,25 @@ export function AnalysisSettingsSection() {
               aria-label="分析默认思考"
               checked={effectiveThink}
               disabled={!canThink || busy}
-              onCheckedChange={(v) => void update({ ...settings, thinking: v })}
+              onCheckedChange={(v) => void update({ ...saved, thinking: v })}
             >
               <Switch.Thumb className="switch-thumb" />
             </Switch.Root>
           </div>
-          <h3>思考</h3>
-          <p>默认关闭。开启后模型会先进行显式推理，分析更深入但耗时和积分消耗更高。</p>
-          <div className="as-tile-foot">
-            {canThink
-              ? <span className="st ok">模型支持 · 当前{effectiveThink ? '开启' : '关闭'}</span>
-              : <span className="st warn">{cap?.thinkingReason || '当前生效模型不支持思考'}</span>}
+          <div className="as-tile-body">
+            <h3>思考</h3>
+            <p>默认关闭。开启后模型会先进行显式推理，解读更深入但耗时和积分消耗更高。</p>
           </div>
-        </div>
+          <div className="as-tile-foot">
+            {canThink ? (
+              <span className={cn('st', effectiveThink ? 'ok' : '')}>
+                {effectiveThink ? '已开启 · 模型支持' : '已关闭 · 模型支持'}
+              </span>
+            ) : (
+              <span className="st warn">{cap?.thinkingReason || '当前生效模型不支持思考'}</span>
+            )}
+          </div>
+        </label>
       </div>
     </section>
   );

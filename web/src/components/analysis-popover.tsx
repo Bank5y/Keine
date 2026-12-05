@@ -90,6 +90,7 @@ export function AnalysisPopover({ place, quote, at, mode = 'analyze', onClose, o
   useContainScroll(box);
 
   const askToggles = resolveAskToggles(user?.analysisSettings, askOverride, user?.aiCapabilities?.analysis);
+  const analyzeWillSearch = askToggles.canWeb && (user?.analysisSettings?.webSearch ?? true);
 
   useEffect(() => {
     if (!started || (isAsk && submittedQuestion === null)) return undefined;
@@ -179,56 +180,80 @@ export function AnalysisPopover({ place, quote, at, mode = 'analyze', onClose, o
           }}
         />
         <div className="ask-toggle-bar">
-          <div className="ask-toggle-pills">
-            <button
-              type="button"
-              className={cn('ask-toggle-pill', askToggles.webSearch && 'on', !askToggles.canWeb && 'is-disabled')}
-              aria-pressed={askToggles.webSearch}
-              aria-disabled={!askToggles.canWeb}
-              title={!askToggles.canWeb ? askToggles.webReason : '切换本次问询是否联网搜索'}
-              onClick={() => {
-                if (!askToggles.canWeb) { toast.info(askToggles.webReason); return; }
-                setAskOverride((o) => ({ ...o, webSearch: !askToggles.webSearch }));
-              }}
-            >
-              <Globe size={13} />
-              <span>联网</span>
-              {askToggles.webOverridden ? <em>临时</em> : null}
-            </button>
+          <div className="ask-toggle-row">
+            <div className="ask-toggle-pills">
+              <button
+                type="button"
+                className={cn(
+                  'ask-toggle-pill',
+                  askToggles.webSearch && 'on',
+                  !askToggles.canWeb && 'is-disabled',
+                  askToggles.webOverridden && 'is-overridden',
+                )}
+                aria-pressed={askToggles.webSearch}
+                aria-disabled={!askToggles.canWeb}
+                title={
+                  !askToggles.canWeb
+                    ? askToggles.webReason
+                    : askToggles.webOverridden
+                      ? '已单次临时调整，本次问询生效'
+                      : '切换本次问询是否联网搜索'
+                }
+                onClick={() => {
+                  if (!askToggles.canWeb) { toast.info(askToggles.webReason); return; }
+                  setAskOverride((o) => ({ ...o, webSearch: !askToggles.webSearch }));
+                }}
+              >
+                <Globe size={13} />
+                <span>联网</span>
+                {askToggles.webOverridden ? <span className="ask-toggle-dot" aria-label="本次临时修改" /> : null}
+              </button>
 
-            <button
-              type="button"
-              className={cn('ask-toggle-pill', askToggles.thinking && 'on', !askToggles.canThink && 'is-disabled')}
-              aria-pressed={askToggles.thinking}
-              aria-disabled={!askToggles.canThink}
-              title={!askToggles.canThink ? askToggles.thinkReason : '切换本次问询是否开启思考'}
-              onClick={() => {
-                if (!askToggles.canThink) { toast.info(askToggles.thinkReason); return; }
-                setAskOverride((o) => ({ ...o, thinking: !askToggles.thinking }));
-              }}
-            >
-              <Brain size={13} />
-              <span>思考</span>
-              {askToggles.thinkOverridden ? <em>临时</em> : null}
-            </button>
+              <button
+                type="button"
+                className={cn(
+                  'ask-toggle-pill',
+                  askToggles.thinking && 'on',
+                  !askToggles.canThink && 'is-disabled',
+                  askToggles.thinkOverridden && 'is-overridden',
+                )}
+                aria-pressed={askToggles.thinking}
+                aria-disabled={!askToggles.canThink}
+                title={
+                  !askToggles.canThink
+                    ? askToggles.thinkReason
+                    : askToggles.thinkOverridden
+                      ? '已单次临时调整，本次问询生效'
+                      : '切换本次问询是否开启思考'
+                }
+                onClick={() => {
+                  if (!askToggles.canThink) { toast.info(askToggles.thinkReason); return; }
+                  setAskOverride((o) => ({ ...o, thinking: !askToggles.thinking }));
+                }}
+              >
+                <Brain size={13} />
+                <span>思考</span>
+                {askToggles.thinkOverridden ? <span className="ask-toggle-dot" aria-label="本次临时修改" /> : null}
+              </button>
+            </div>
+
+            <div className="ask-toggle-meta">
+              {askToggles.webOverridden || askToggles.thinkOverridden ? (
+                <button type="button" className="ask-toggle-reset" onClick={() => setAskOverride({})}>
+                  <RotateCcw size={11} />
+                  恢复默认
+                </button>
+              ) : (
+                <span className="ask-toggle-hint">跟随个人设置</span>
+              )}
+            </div>
           </div>
 
           {(!askToggles.canWeb || !askToggles.canThink) ? (
-            <span
-              className="ask-toggle-reason"
-              title={[!askToggles.canWeb ? askToggles.webReason : '', !askToggles.canThink ? askToggles.thinkReason : ''].filter(Boolean).join('；')}
-            >
+            <div className="ask-toggle-note" role="status">
               <Info size={12} />
               <span>{[!askToggles.canWeb ? askToggles.webReason : '', !askToggles.canThink ? askToggles.thinkReason : ''].filter(Boolean).join('；')}</span>
-            </span>
-          ) : null}
-          {askToggles.webOverridden || askToggles.thinkOverridden ? (
-            <button type="button" className="ask-toggle-reset" onClick={() => setAskOverride({})}>
-              <RotateCcw size={11} />
-              恢复个人默认
-            </button>
-          ) : askToggles.canWeb && askToggles.canThink ? (
-            <span className="ask-toggle-hint">默认继承个人设置</span>
+            </div>
           ) : null}
         </div>
         {!user?.aiNoticeRead ? (
@@ -249,7 +274,7 @@ export function AnalysisPopover({ place, quote, at, mode = 'analyze', onClose, o
     main = (
       <div className="analysis-body">
         <p className="analysis-lead">分析会把下面这些内容发给 {user?.aiProvider || '模型服务'}，由它生成解读。</p>
-        <Notice search={user?.aiSearch} className="analysis-notice" paper={'paperId' in place} />
+        <Notice search={analyzeWillSearch ? user?.aiSearch : undefined} className="analysis-notice" paper={'paperId' in place} />
       </div>
     );
     foot = (
@@ -286,7 +311,7 @@ export function AnalysisPopover({ place, quote, at, mode = 'analyze', onClose, o
             <div className="analysis-notice-panel" id="analysis-notice">
               <div className="analysis-notice-title">发给第三方服务的内容</div>
               <Notice
-                search={isAsk ? ((submittedToggles?.webSearch ?? askToggles.webSearch) ? user?.aiSearch : undefined) : user?.aiSearch}
+                search={isAsk ? ((submittedToggles?.webSearch ?? askToggles.webSearch) ? user?.aiSearch : undefined) : (analyzeWillSearch ? user?.aiSearch : undefined)}
                 paper={'paperId' in place}
               />
             </div>

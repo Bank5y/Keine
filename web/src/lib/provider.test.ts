@@ -4,11 +4,13 @@ import {
   chooseProvider,
   createModelDraftRow,
   draftRowToPayload,
+  extractProviderPrefix,
   keepRoute,
   lookupModelDefault,
   mapBatchFailures,
   searchLabel,
   searchRoutes,
+  selectDraftRowModel,
   type Format,
   type Preset,
 } from '@/lib/provider';
@@ -162,5 +164,22 @@ describe('openai_responses and batch model draft helpers (#306)', () => {
     const mapped = mapBatchFailures([r0, r1], [{ index: 1, model: 'gpt-4.1', displayName: 'OpenAI/gpt-4.1', message: '认证失败' }]);
     expect(mapped[0].testError).toBeUndefined();
     expect(mapped[1].testError).toBe('认证失败');
+  });
+
+  it('extracts provider prefix cleanly for edit mode and preserves custom aliases on model switch', () => {
+    expect(extractProviderPrefix('OpenAI/gpt-5.4', 'gpt-5.4', 'OpenAI')).toBe('OpenAI');
+    expect(extractProviderPrefix('OpenRouter/openai/gpt-5.4', 'openai/gpt-5.4', '')).toBe('OpenRouter');
+    expect(extractProviderPrefix('教学主力', 'gpt-5.4', 'OpenAI')).toBe('OpenAI');
+
+    const base = createModelDraftRow('OpenAI', 'openai', 'gpt-5.4', [openaiPreset]);
+    const switched = selectDraftRowModel(base, 'gpt-4.1', 'OpenAI', 'openai', 'openai_responses', [openaiPreset]);
+    expect(switched.model).toBe('gpt-4.1');
+    expect(switched.displayName).toBe('OpenAI/gpt-4.1');
+    expect(switched.supportsThinking).toBe(false);
+    expect(switched.maxOutput).toBe('32768');
+
+    const aliased = { ...base, displayName: '主力模型', displayNameCustomized: true };
+    const switchedAliased = selectDraftRowModel(aliased, 'gpt-4.1', 'OpenAI', 'openai', 'openai_responses', [openaiPreset]);
+    expect(switchedAliased.displayName).toBe('主力模型');
   });
 });

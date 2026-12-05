@@ -476,6 +476,7 @@ export function ExplorationDialogue({ detail: d, initialNodeId, onDetail, onClos
                         openings={openings} runningNodeIds={runningNodeIds} onOpenOpening={openOpening}
                         onOpen={open} onSend={(next) => void send(n, next)} onStop={() => void stop(l.key)} onRetry={(t) => void retry(n.id, t)}
                         onBack={pop} onDelete={() => setDeleting(n)} onOpenFile={openFile}
+                        searchEnabled={effectiveToggles.webSearch}
                         toggles={<DialogueToggles prefs={togglePrefs} capability={followupCap} disabled={!!nodePending} onChange={updateTogglePrefs} />} />
                     ) : null}
                   </div>
@@ -659,7 +660,7 @@ export function useFollow(scroller: RefObject<HTMLDivElement | null>, pending: P
 // ask the next question. The box is the node's own, kept while the reader
 // is in a node above it: what is typed (the passages quoted from replies
 // among the words), the kind of node to open with it and the turn marked.
-function NodeView({ d, node, pending, refused, busy, stopping, atEndFirst, activeFileId, fileCache, openings, runningNodeIds, onOpenOpening, onOpen, onSend, onStop, onRetry, onBack, onDelete, onOpenFile, toggles }: {
+function NodeView({ d, node, pending, refused, busy, stopping, atEndFirst, activeFileId, fileCache, openings, runningNodeIds, onOpenOpening, onOpen, onSend, onStop, onRetry, onBack, onDelete, onOpenFile, searchEnabled, toggles }: {
   d: ExplorationDetail; node: DialogueNode; pending: Pending | null; refused: Refused | null; busy: boolean; stopping: boolean;
   // a node just opened from a reply the reader followed to its end opens at its end
   atEndFirst: boolean;
@@ -670,6 +671,7 @@ function NodeView({ d, node, pending, refused, busy, stopping, atEndFirst, activ
   onOpenOpening: (key: string) => void;
   onOpen: (id: number) => void; onSend: (next: Next) => void; onStop: () => void; onRetry: (t: Turn) => void;
   onBack: () => boolean; onDelete: () => void; onOpenFile: (f: TurnFile) => void;
+  searchEnabled?: boolean;
   toggles?: ReactNode;
 }) {
   const hint = carried(node);
@@ -742,7 +744,7 @@ function NodeView({ d, node, pending, refused, busy, stopping, atEndFirst, activ
           </>
         ) : null}
         onKind={(k) => { carryDo({ type: 'kind', kind: k }); setMenu(false); field.current?.focus(); }} onChange={setAsked} onSend={submit} onStop={onStop}
-        toggles={toggles} />
+        searchEnabled={searchEnabled} toggles={toggles} />
     </div>
   );
 }
@@ -1002,10 +1004,10 @@ export function KindMenu({ head, full, kind, onKind }: { head: string; full: boo
 // (the kind of node, the turn marked) on a line of their own at its top,
 // the field with the quotes among the words, and under them ＋ for the
 // kinds of node (menu), why it cannot be sent (blocked), and send.
-function Composer({ field, busy, stopping, blocked, ready, placeholder, turnNo, menu, onMenu, menuHead, full, kind, menuDisabled, onKind, tags, onChange, onSend, onStop, toggles }: {
+function Composer({ field, busy, stopping, blocked, ready, placeholder, turnNo, menu, onMenu, menuHead, full, kind, menuDisabled, onKind, tags, onChange, onSend, onStop, searchEnabled, toggles }: {
   field: RefObject<FieldHandle | null>; busy: boolean; stopping: boolean; blocked: string; ready: boolean; placeholder: string; turnNo: TurnNo;
   menu: boolean; onMenu: (on: boolean) => void; menuHead: string; full: boolean; kind: NewKind | null; menuDisabled?: boolean;
-  onKind: (k: NewKind) => void; tags: ReactNode; onChange: (q: Question) => void; onSend: () => void; onStop: () => void; toggles?: ReactNode;
+  onKind: (k: NewKind) => void; tags: ReactNode; onChange: (q: Question) => void; onSend: () => void; onStop: () => void; searchEnabled?: boolean; toggles?: ReactNode;
 }) {
   const box = useRef<HTMLDivElement>(null);
   // the kinds go on a press anywhere else
@@ -1030,20 +1032,20 @@ function Composer({ field, busy, stopping, blocked, ready, placeholder, turnNo, 
           </button>
         </div>
       </div>
-      <CreditLine />
+      <CreditLine searchEnabled={searchEnabled} />
     </div>
   );
 }
 
 // CreditLine names the service that writes the replies; it opens what is
 // sent to it. It stays at the foot of every drawer.
-export function CreditLine() {
+export function CreditLine({ searchEnabled = true }: { searchEnabled?: boolean } = {}) {
   const [notice, setNotice] = useState(false);
   const user = useUser();
   return (
     <div className="dlg-composer dlg-credit">
       <Credit provider={user?.aiProvider} own={user?.ownModels} open={notice} onToggle={() => setNotice((v) => !v)} />
-      {notice ? <Notice search={user?.aiSearch} className="dlg-notice" /> : null}
+      {notice ? <Notice search={searchEnabled ? user?.aiSearch : undefined} className="dlg-notice" /> : null}
     </div>
   );
 }
