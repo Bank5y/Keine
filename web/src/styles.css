@@ -2960,13 +2960,20 @@ figure .cmp-run { padding-left: 0; border-left: 0; color: var(--text-2); }
 .dlg-preview-slot.phase-enter .dlg-preview, .dlg-preview-slot.phase-leave .dlg-preview {
   transform: translateX(24px);
 }
+@keyframes dlg-backdrop-in {
+  from { opacity: 0; }
+}
 .dlg-preview-backdrop {
   position: fixed; inset: 0; z-index: 69;
   background: color-mix(in srgb, #1a1a1a 32%, transparent);
   opacity: 1; transition: opacity 220ms ease;
+  animation: dlg-backdrop-in 220ms ease;
 }
 .dlg-preview-backdrop.phase-enter, .dlg-preview-backdrop.phase-leave {
   opacity: 0; pointer-events: none;
+}
+.dlg-preview-backdrop.phase-leave {
+  animation: none;
 }
 .dlg-preview.overlay {
   position: fixed; inset: 0; z-index: 70; width: 100%; min-width: 0;

@@ -26,6 +26,8 @@ var (
 	// ErrNotRetriable: only a turn that failed or stopped short is tried
 	// again, and only while nothing follows it.
 	ErrNotRetriable = errors.New("turn cannot be tried again")
+	// ErrQuestionTooLong: a question exceeds MaxQuestion characters.
+	ErrQuestionTooLong = errors.New("question too long")
 )
 
 // MaxNodes is how many nodes an exploration holds, the main one too (#118).

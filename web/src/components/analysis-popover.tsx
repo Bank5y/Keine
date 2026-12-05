@@ -9,7 +9,7 @@ import { LazyMarkdown } from '@/components/lazy-markdown';
 import { Mermaid } from '@/components/mermaid';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
-import { analyze, hasContent, initial, pinRefusals, step, type AnalysisState, type LessonLength, type Length, type Part, type Parts, type Refusal } from '@/lib/analysis';
+import { analyze, hasContent, initial, MAX_QUESTION, pinRefusals, step, type AnalysisState, type LessonLength, type Length, type Part, type Parts, type Refusal } from '@/lib/analysis';
 import { ApiError } from '@/lib/api';
 import { useContainScroll } from '@/lib/contain-scroll';
 import { pinAnalysis, placePath, type Exploration, type Place } from '@/lib/explorations';
@@ -102,7 +102,7 @@ export function AnalysisPopover({ place, quote, at, mode = 'analyze', onClose, o
 
   const submitAsk = () => {
     const q = draft.trim();
-    if (!q) return;
+    if (!q || q.length > MAX_QUESTION) return;
     setSubmittedQuestion(q);
     setStarted(true);
     if (!user?.aiNoticeRead) readNotice().catch(() => {});
@@ -152,6 +152,7 @@ export function AnalysisPopover({ place, quote, at, mode = 'analyze', onClose, o
           className="analysis-ask-input"
           autoFocus
           rows={3}
+          maxLength={MAX_QUESTION}
           placeholder="针对这段内容，你想问什么？"
           aria-label="问询问题"
           value={draft}
@@ -174,7 +175,7 @@ export function AnalysisPopover({ place, quote, at, mode = 'analyze', onClose, o
     foot = (
       <div className="analysis-foot">
         {user?.aiNoticeRead ? credit : <span>{creditLine(user?.aiProvider, user?.ownModels)}</span>}
-        <Button size="sm" variant="default" disabled={!draft.trim()} onClick={submitAsk}><MessageCircleQuestionMark />提问</Button>
+        <Button size="sm" variant="default" disabled={!draft.trim() || draft.trim().length > MAX_QUESTION} onClick={submitAsk}><MessageCircleQuestionMark />提问</Button>
       </div>
     );
   } else if (!started) {

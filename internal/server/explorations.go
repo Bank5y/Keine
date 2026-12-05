@@ -168,6 +168,8 @@ func writeExplorationError(w http.ResponseWriter, r *http.Request, err error) bo
 		writeError(w, http.StatusNotFound, "exploration_not_found", "探索不存在。")
 	case errors.Is(err, assistant.ErrAnalysisExpired):
 		writeError(w, http.StatusGone, "analysis_expired", "分析结束已超过 30 分钟，或者你又开始了新的分析。重新分析后再固定。")
+	case errors.Is(err, course.ErrQuestionTooLong):
+		writeError(w, http.StatusBadRequest, "question_too_long", "问题太长，请精简后再试。")
 	default:
 		return writeAnnotationError(w, r, err)
 	}

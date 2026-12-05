@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/Bank5y/keine/internal/anchor"
 	"github.com/Bank5y/keine/internal/assistant"
@@ -57,9 +56,8 @@ func (s *Server) analyzePaper(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	question := strings.TrimSpace(in.Question)
-	if utf8.RuneCountInString(question) > course.MaxQuestion {
-		writeError(w, http.StatusBadRequest, "bad_request", "问题太长，请精简后再试。")
+	question, ok := s.parseInquiryQuestion(w, r, in.Question)
+	if !ok {
 		return
 	}
 	ctx := r.Context()
@@ -124,11 +122,7 @@ func (s *Server) analyzePaper(w http.ResponseWriter, r *http.Request) {
 		analysis: a, snapshot: buildSnapshot(prompt, "section", msgs),
 		until: s.opts.Now().Add(analysisTTL), meta: newTurnMeta(turn, prompt, meta),
 	})
-	doneAnalysis := a
-	if question != "" {
-		doneAnalysis = assistant.Analysis{Explanation: reply}
-	}
-	_ = sse.send("done", analysisDone{AnalysisID: analysisID, Analysis: doneAnalysis, Degraded: meta.Degraded, Sources: meta.Sources})
+	_ = sse.send("done", analysisDone{AnalysisID: analysisID, Analysis: analysisDoneOf(a, question, reply), Degraded: meta.Degraded, Sources: meta.Sources})
 }
 
 func (s *Server) listPaperExplorations(w http.ResponseWriter, r *http.Request) {

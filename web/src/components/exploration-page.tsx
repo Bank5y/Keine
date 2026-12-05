@@ -4,13 +4,12 @@ import { toast } from 'sonner';
 import { documentParts } from '@/components/analysis-popover';
 import { CitedMarkdown } from '@/components/cited-markdown';
 import { Confirm } from '@/components/confirm';
-import { AnswerLinks, Asking, CreditLine, deleteText, Dot, ForkHead, KindMenu, nameOf, OpeningHead, Refusal, Tag, TakeSelection, useFollow, useRuns, withTurn } from '@/components/exploration-dialogue';
+import { AnswerLinks, Asking, CreditLine, deleteText, Dot, FirstTurnReply, ForkChips, ForkHead, KindMenu, nameOf, OpeningHead, Refusal, Tag, TakeSelection, useFollow, useRuns, withTurn } from '@/components/exploration-dialogue';
 import { QuotedWords, type TurnNo } from '@/components/quote-field';
 import { ReportView } from '@/components/exploration-report';
 import { FilePreviewPane } from '@/components/file-preview-pane';
 import { TurnFiles } from '@/components/turn-files';
 import { MathText } from '@/components/math-text';
-import { LazyMarkdown } from '@/components/lazy-markdown';
 import { ApiError } from '@/lib/api';
 import { setViewingExploration } from '@/lib/background-tasks-store';
 import { citationTable } from '@/lib/citations';
@@ -163,6 +162,8 @@ function Dialogue({ d, initialNodeId, tree, send, onDetail, onDeleted }: {
   // a node being opened shows in the node's place while its first reply
   // runs, and is the node once it is kept; reader can still switch nodes
   const [opening, setOpening] = useState<Opening | null>(null);
+  const openingRef = useRef<Opening | null>(null);
+  openingRef.current = opening;
   const [viewingOpening, setViewingOpening] = useState(false);
   const viewingOpeningRef = useRef(false);
   viewingOpeningRef.current = viewingOpening;
@@ -171,10 +172,13 @@ function Dialogue({ d, initialNodeId, tree, send, onDetail, onDeleted }: {
     onAttach: (summary) => {
       const target = layerForRun(summary);
       if (target.opening) {
+        const reconnectingSame = !!openingRef.current;
         setOpening(target.opening);
-        setViewingOpening(true);
-        const pid = forkParentId(detailRef.current.nodes, target.opening.fork);
-        if (pid != null) setCurrent(pid);
+        if (!reconnectingSame) {
+          setViewingOpening(true);
+          const pid = forkParentId(detailRef.current.nodes, target.opening.fork);
+          if (pid != null) setCurrent(pid);
+        }
       } else if (summary.nodeId && detailRef.current.nodes.some((n) => n.id === summary.nodeId)) {
         setCurrent(summary.nodeId);
       }
@@ -577,18 +581,7 @@ function TurnView({ d, turn: t, first, last, busy, full, forking, selected, turn
       <AskedBubble question={first ? { text: d.firstQuestion, attachments: [] } : t.question} turnNo={turnNo} />
       {forking ? <div className="exp-page-here"><GitBranch aria-hidden />从此处岔出{selected ? ' · 已带上一段' : ''}</div> : null}
       {first ? (
-        d.concept ? (
-          <div className="dlg-reply dlg-analysis">
-            <h3 className="analysis-title"><MathText text={d.title} /></h3>
-            <p className="analysis-concept"><MathText text={d.concept} /></p>
-            <div className="analysis-label">概念解释</div>
-            <div className="analysis-explanation"><LazyMarkdown math text={d.explanation} components={documentParts} /></div>
-          </div>
-        ) : (
-          <div className="dlg-reply prose-wrap">
-            <LazyMarkdown math text={d.explanation} components={documentParts} />
-          </div>
-        )
+        <FirstTurnReply d={d} />
       ) : t.reply ? (
         <div className="dlg-reply prose-wrap">
           <CitedMarkdown text={t.reply} table={table} components={documentParts} />
@@ -608,20 +601,7 @@ function TurnView({ d, turn: t, first, last, busy, full, forking, selected, turn
           <button type="button" className={cn(forking && 'on')} aria-label="从这一轮岔出" title={full ? FULL_TEXT : '从这一轮岔出'} disabled={full || busy} onClick={onFork}><GitBranch /></button>
         </div>
       ) : null}
-      {forks.length || openingHere ? (
-        <div className="exp-page-forks">
-          {forks.map((n) => (
-            <button type="button" key={n.id} className={cn('dlg-chip', `kind-${n.kind}`)} onClick={() => onOpen(n.id)} title={`${KINDS[n.kind].label}：${n.name}`}>
-              <Dot kind={n.kind} /><span>{n.name}</span><small>{n.turns.length} 轮</small>
-            </button>
-          ))}
-          {openingHere ? (
-            <button type="button" className={cn('dlg-chip', `kind-${openingHere.kind}`)} onClick={onOpenOpening} title={`${openingName(openingHere.kind)}（生成中）`}>
-              <Dot kind={openingHere.kind} /><span>{openingName(openingHere.kind)}</span><small>生成中…</small>
-            </button>
-          ) : null}
-        </div>
-      ) : null}
+      <ForkChips forks={forks} openingHere={openingHere} onOpen={onOpen} onOpenOpening={onOpenOpening} />
     </div>
   );
 }

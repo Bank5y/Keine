@@ -78,9 +78,8 @@ func (s *Server) analyze(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "请求格式不正确")
 		return
 	}
-	question := strings.TrimSpace(in.Question)
-	if utf8.RuneCountInString(question) > course.MaxQuestion {
-		writeError(w, http.StatusBadRequest, "bad_request", "问题太长，请精简后再试。")
+	question, ok := s.parseInquiryQuestion(w, r, in.Question)
+	if !ok {
 		return
 	}
 	ctx := r.Context()
@@ -148,11 +147,23 @@ func (s *Server) analyze(w http.ResponseWriter, r *http.Request) {
 		question: question, reply: reply, analysis: a, snapshot: buildSnapshot(prompt, lessonText, msgs),
 		until: s.opts.Now().Add(analysisTTL), meta: newTurnMeta(turn, prompt, meta),
 	})
-	doneAnalysis := a
-	if question != "" {
-		doneAnalysis = assistant.Analysis{Explanation: reply}
+	_ = sse.send("done", analysisDone{AnalysisID: analysisID, Analysis: analysisDoneOf(a, question, reply), Degraded: meta.Degraded, Sources: meta.Sources})
+}
+
+func (s *Server) parseInquiryQuestion(w http.ResponseWriter, r *http.Request, raw string) (string, bool) {
+	q := strings.TrimSpace(raw)
+	if utf8.RuneCountInString(q) > course.MaxQuestion {
+		writeExplorationError(w, r, course.ErrQuestionTooLong)
+		return "", false
 	}
-	_ = sse.send("done", analysisDone{AnalysisID: analysisID, Analysis: doneAnalysis, Degraded: meta.Degraded, Sources: meta.Sources})
+	return q, true
+}
+
+func analysisDoneOf(a assistant.Analysis, question, reply string) assistant.Analysis {
+	if question != "" {
+		return assistant.Analysis{Explanation: reply}
+	}
+	return a
 }
 
 func questionTitle(q string) string {

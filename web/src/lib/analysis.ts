@@ -10,6 +10,8 @@ import { placePath, type Place } from '@/lib/explorations';
 export type Part = 'title' | 'concept' | 'explanation';
 export type Parts = Record<Part, string>;
 
+export const MAX_QUESTION = 4000;
+
 export type AnalysisEvent =
   // reset (with no text) throws away the draft streamed so far
   | { type: 'delta'; section: Part | ''; text: string; reset?: boolean }
