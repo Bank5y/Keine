@@ -198,6 +198,270 @@
   color-scheme: dark;
 }
 
+/* 慧音: cool silver-mist paper, scholarly kon-iro indigo, Hakutaku pine-green
+   for explorations. */
+:root[data-palette="keine"] {
+  --bg: #eef1f5; --surface: #f5f7fa; --surface-2: #e1e5ec; --block: #e6eaf0; --sidebar: #e7ebf1; --line: #d6dde6; --rule: #c4cdd9;
+  --text: #2d3440; --text-2: #4c5666; --text-3: #616d7d;
+  --brand: #3f5880; --brand-hover: #314668; --brand-soft: #dfe6f0; --on-brand: #f6f8fb; --ink-accent: #3f5880;
+  --success: #3a6b54; --success-soft: #dfebe5; --danger: #a3434c; --danger-soft: #f1e1e3;
+  --info: #3f5880; --info-soft: #dfe6f0; --warn: #7d5e24; --warn-soft: #eee7d8;
+  --explore: #3d6956; --explore-line: #c0d1c9;
+  --kind-child: #5c7999; --kind-branch: #517863; --kind-divergent: #967542;
+  --cloth-1: #3b5073; --cloth-2: #365c4b; --cloth-3: #4a586b; --cloth-4: #783f47;
+  --cloth-5: #4d4b6b; --cloth-6: #6b5a3d; --cloth-7: #365966; --cloth-8: #505a66;
+  --code-bg: #e6eaf0; --code-bar: #dde3eb; --code-line: #cdd5e0; --code-text: #2b323d; --code-dim: #5d6878;
+  --code-keyword: #8a444e; --code-string: #3c6651; --code-number: #3b587d; --code-title: #755a22;
+  --code-type: #5d4e80; --code-attr: #7a5333; --code-comment: #667182; --code-del: #a3434c; --code-add: #3a6b54;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-palette="keine"]:not([data-theme="light"]) {
+    --bg: #181b21; --surface: #1f232b; --surface-2: #2b303b; --block: #252a34; --sidebar: #1d2128; --line: #2c323e; --rule: #3a4252;
+    --text: #d5dbe4; --text-2: #a8b1c0; --text-3: #858fa1;
+    --brand: #8da6cf; --brand-hover: #a2b8dc; --brand-soft: #263040; --on-brand: #171a20; --ink-accent: #8da6cf;
+    --success: #86b59e; --success-soft: #213029; --danger: #d67f86; --danger-soft: #382327;
+    --info: #8da6cf; --info-soft: #232d3d; --warn: #c9a768; --warn-soft: #332b1e;
+    --explore: #80b099; --explore-line: #31443c;
+    --code-bg: #232832; --code-bar: #292f3b; --code-line: #353d4c; --code-text: #d4dae3; --code-dim: #848fa1;
+    --code-keyword: #d68f95; --code-string: #91bfa6; --code-number: #8daed6; --code-title: #d1b882;
+    --code-type: #b3a2d1; --code-attr: #cfa17a; --code-comment: #808b9e; --code-del: #d67f86; --code-add: #86b59e;
+    color-scheme: dark;
+  }
+}
+:root[data-palette="keine"][data-theme="dark"] {
+  --bg: #181b21; --surface: #1f232b; --surface-2: #2b303b; --block: #252a34; --sidebar: #1d2128; --line: #2c323e; --rule: #3a4252;
+  --text: #d5dbe4; --text-2: #a8b1c0; --text-3: #858fa1;
+  --brand: #8da6cf; --brand-hover: #a2b8dc; --brand-soft: #263040; --on-brand: #171a20; --ink-accent: #8da6cf;
+  --success: #86b59e; --success-soft: #213029; --danger: #d67f86; --danger-soft: #382327;
+  --info: #8da6cf; --info-soft: #232d3d; --warn: #c9a768; --warn-soft: #332b1e;
+  --explore: #80b099; --explore-line: #31443c;
+  --code-bg: #232832; --code-bar: #292f3b; --code-line: #353d4c; --code-text: #d4dae3; --code-dim: #848fa1;
+  --code-keyword: #d68f95; --code-string: #91bfa6; --code-number: #8daed6; --code-title: #d1b882;
+  --code-type: #b3a2d1; --code-attr: #cfa17a; --code-comment: #808b9e; --code-del: #d67f86; --code-add: #86b59e;
+  color-scheme: dark;
+}
+
+/* 灵梦: clean gohei washi paper, serene akane-crimson, blue shrine-tie slate
+   for explorations. */
+:root[data-palette="reimu"] {
+  --bg: #f5f3f1; --surface: #faf9f7; --surface-2: #e9e4e1; --block: #ede8e5; --sidebar: #eeeae7; --line: #dfd9d6; --rule: #cfc8c4;
+  --text: #322b2b; --text-2: #554c4c; --text-3: #6f6363;
+  --brand: #9c333c; --brand-hover: #822830; --brand-soft: #f1e0e2; --on-brand: #faf7f7; --ink-accent: #9c333c;
+  --success: #3e6b54; --success-soft: #e0ebe5; --danger: #a6333d; --danger-soft: #f2dfe1;
+  --info: #415a82; --info-soft: #e1e6f0; --warn: #805e22; --warn-soft: #efe7d7;
+  --explore: #415a82; --explore-line: #c3cde0;
+  --kind-child: #627899; --kind-branch: #557a62; --kind-divergent: #997542;
+  --cloth-1: #7d333b; --cloth-2: #3a4f70; --cloth-3: #664d3e; --cloth-4: #3b5949;
+  --cloth-5: #754539; --cloth-6: #524c52; --cloth-7: #4f5e45; --cloth-8: #634252;
+  --code-bg: #ede8e5; --code-bar: #e3dedb; --code-line: #d4cdc9; --code-text: #302929; --code-dim: #6b5f5f;
+  --code-keyword: #99343d; --code-string: #3f664a; --code-number: #3e5880; --code-title: #785820;
+  --code-type: #664e7a; --code-attr: #825032; --code-comment: #746868; --code-del: #a6333d; --code-add: #3e6b54;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-palette="reimu"]:not([data-theme="light"]) {
+    --bg: #1b1717; --surface: #231e1f; --surface-2: #30292a; --block: #292324; --sidebar: #211c1d; --line: #332b2c; --rule: #413739;
+    --text: #ded7d5; --text-2: #b4aaa8; --text-3: #928786;
+    --brand: #d1777c; --brand-hover: #de8d91; --brand-soft: #3b2426; --on-brand: #1a1414; --ink-accent: #d1777c;
+    --success: #8ab89f; --success-soft: #223028; --danger: #df7b82; --danger-soft: #3c2225;
+    --info: #849ec7; --info-soft: #242c3b; --warn: #cca768; --warn-soft: #342b1e;
+    --explore: #849ec7; --explore-line: #343f52;
+    --code-bg: #272122; --code-bar: #2e2728; --code-line: #3c3335; --code-text: #dcd5d3; --code-dim: #908584;
+    --code-keyword: #db868b; --code-string: #9ac2a0; --code-number: #8ba8d1; --code-title: #d4b781;
+    --code-type: #b8a1cc; --code-attr: #d49f79; --code-comment: #887d7c; --code-del: #df7b82; --code-add: #8ab89f;
+    color-scheme: dark;
+  }
+}
+:root[data-palette="reimu"][data-theme="dark"] {
+  --bg: #1b1717; --surface: #231e1f; --surface-2: #30292a; --block: #292324; --sidebar: #211c1d; --line: #332b2c; --rule: #413739;
+  --text: #ded7d5; --text-2: #b4aaa8; --text-3: #928786;
+  --brand: #d1777c; --brand-hover: #de8d91; --brand-soft: #3b2426; --on-brand: #1a1414; --ink-accent: #d1777c;
+  --success: #8ab89f; --success-soft: #223028; --danger: #df7b82; --danger-soft: #3c2225;
+  --info: #849ec7; --info-soft: #242c3b; --warn: #cca768; --warn-soft: #342b1e;
+  --explore: #849ec7; --explore-line: #343f52;
+  --code-bg: #272122; --code-bar: #2e2728; --code-line: #3c3335; --code-text: #dcd5d3; --code-dim: #908584;
+  --code-keyword: #db868b; --code-string: #9ac2a0; --code-number: #8ba8d1; --code-title: #d4b781;
+  --code-type: #b8a1cc; --code-attr: #d49f79; --code-comment: #887d7c; --code-del: #df7b82; --code-add: #8ab89f;
+  color-scheme: dark;
+}
+
+/* 魔理沙: monochrome chalk-ivory and witch charcoal with muted starlight gold,
+   night-sky slate for explorations. */
+:root[data-palette="marisa"] {
+  --bg: #f3f1eb; --surface: #f9f7f3; --surface-2: #e5e1d7; --block: #eae6dc; --sidebar: #ebe7de; --line: #dad4c7; --rule: #cac3b3;
+  --text: #2f2d29; --text-2: #524e47; --text-3: #6c675d;
+  --brand: #8c6520; --brand-hover: #735218; --brand-soft: #f0e6d2; --on-brand: #faf8f3; --ink-accent: #825d1c;
+  --success: #466950; --success-soft: #e2eae3; --danger: #9c443e; --danger-soft: #f1e1e0;
+  --info: #4b5b78; --info-soft: #e2e6ee; --warn: #7d5c1e; --warn-soft: #eee6d2;
+  --explore: #4b5b78; --explore-line: #c5cddb;
+  --kind-child: #657794; --kind-branch: #59785c; --kind-divergent: #967438;
+  --cloth-1: #735420; --cloth-2: #3d4b63; --cloth-3: #524d45; --cloth-4: #703c36;
+  --cloth-5: #455c48; --cloth-6: #5e4c63; --cloth-7: #63523b; --cloth-8: #455459;
+  --code-bg: #eae6dc; --code-bar: #e1dcd0; --code-line: #d2cbbd; --code-text: #2d2b27; --code-dim: #686359;
+  --code-keyword: #8a463e; --code-string: #456645; --code-number: #44597a; --code-title: #7a591c;
+  --code-type: #635078; --code-attr: #80532c; --code-comment: #726d62; --code-del: #9c443e; --code-add: #466950;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-palette="marisa"]:not([data-theme="light"]) {
+    --bg: #191816; --surface: #201f1c; --surface-2: #2c2a26; --block: #262420; --sidebar: #1e1d1a; --line: #2f2d28; --rule: #3d3a33;
+    --text: #dcd9d1; --text-2: #b2ada2; --text-3: #8e897e;
+    --brand: #c7a75e; --brand-hover: #d6b974; --brand-soft: #342d1f; --on-brand: #181713; --ink-accent: #c7a75e;
+    --success: #8db597; --success-soft: #222f25; --danger: #d48078; --danger-soft: #382422;
+    --info: #879ab8; --info-soft: #242b37; --warn: #cca75e; --warn-soft: #342c1c;
+    --explore: #879ab8; --explore-line: #343d4d;
+    --code-bg: #25231f; --code-bar: #2c2a25; --code-line: #3a3730; --code-text: #dad6ce; --code-dim: #8e897e;
+    --code-keyword: #d48f82; --code-string: #9ec095; --code-number: #8ca7cc; --code-title: #d1b570;
+    --code-type: #b4a2c9; --code-attr: #d1a071; --code-comment: #858076; --code-del: #d48078; --code-add: #8db597;
+    color-scheme: dark;
+  }
+}
+:root[data-palette="marisa"][data-theme="dark"] {
+  --bg: #191816; --surface: #201f1c; --surface-2: #2c2a26; --block: #262420; --sidebar: #1e1d1a; --line: #2f2d28; --rule: #3d3a33;
+  --text: #dcd9d1; --text-2: #b2ada2; --text-3: #8e897e;
+  --brand: #c7a75e; --brand-hover: #d6b974; --brand-soft: #342d1f; --on-brand: #181713; --ink-accent: #c7a75e;
+  --success: #8db597; --success-soft: #222f25; --danger: #d48078; --danger-soft: #382422;
+  --info: #879ab8; --info-soft: #242b37; --warn: #cca75e; --warn-soft: #342c1c;
+  --explore: #879ab8; --explore-line: #343d4d;
+  --code-bg: #25231f; --code-bar: #2c2a25; --code-line: #3a3730; --code-text: #dad6ce; --code-dim: #8e897e;
+  --code-keyword: #d48f82; --code-string: #9ec095; --code-number: #8ca7cc; --code-title: #d1b570;
+  --code-type: #b4a2c9; --code-attr: #d1a071; --code-comment: #858076; --code-del: #d48078; --code-add: #8db597;
+  color-scheme: dark;
+}
+
+/* 紫: pale wisteria-mist paper, muted Edo-murasaki plum, twilight sapphire
+   for explorations. */
+:root[data-palette="yukari"] {
+  --bg: #f3f0f6; --surface: #f9f7fb; --surface-2: #e5e1ec; --block: #eae6f0; --sidebar: #ebe7f1; --line: #d9d3e2; --rule: #c9c0d4;
+  --text: #322c38; --text-2: #544b5e; --text-3: #6e6478;
+  --brand: #6c4e82; --brand-hover: #583f6b; --brand-soft: #e9e1ef; --on-brand: #faf8fc; --ink-accent: #6c4e82;
+  --success: #416b58; --success-soft: #e0ebe6; --danger: #9e4251; --danger-soft: #f1e0e4;
+  --info: #4e5e82; --info-soft: #e2e6ef; --warn: #7e5f25; --warn-soft: #eee7d7;
+  --explore: #4e5e82; --explore-line: #c6cde0;
+  --kind-child: #667799; --kind-branch: #547a66; --kind-divergent: #967440;
+  --cloth-1: #5d4370; --cloth-2: #783d4d; --cloth-3: #6b5a3a; --cloth-4: #414f70;
+  --cloth-5: #69475e; --cloth-6: #415c53; --cloth-7: #4c466e; --cloth-8: #5d5259;
+  --code-bg: #eae6f0; --code-bar: #e1dce8; --code-line: #d2cadc; --code-text: #302a36; --code-dim: #695f74;
+  --code-keyword: #754b87; --code-string: #426653; --code-number: #475c82; --code-title: #785b23;
+  --code-type: #8a4b65; --code-attr: #805435; --code-comment: #72687d; --code-del: #9e4251; --code-add: #416b58;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-palette="yukari"]:not([data-theme="light"]) {
+    --bg: #1a181f; --surface: #211e27; --surface-2: #2d2935; --block: #27232e; --sidebar: #1f1c25; --line: #312c3b; --rule: #3f394c;
+    --text: #dcd8e3; --text-2: #b1aabd; --text-3: #8e869d;
+    --brand: #b196c7; --brand-hover: #c2abd5; --brand-soft: #2f2739; --on-brand: #19161e; --ink-accent: #b196c7;
+    --success: #87b5a0; --success-soft: #212f29; --danger: #d47f8e; --danger-soft: #382329;
+    --info: #8e9fc2; --info-soft: #242c3b; --warn: #c9a869; --warn-soft: #342c1f;
+    --explore: #8e9fc2; --explore-line: #363f52;
+    --code-bg: #25222d; --code-bar: #2c2835; --code-line: #3a3546; --code-text: #dad5e1; --code-dim: #8e869d;
+    --code-keyword: #bda0d4; --code-string: #93bda7; --code-number: #90abd4; --code-title: #d1b780;
+    --code-type: #d198ae; --code-attr: #d1a07b; --code-comment: #857d94; --code-del: #d47f8e; --code-add: #87b5a0;
+    color-scheme: dark;
+  }
+}
+:root[data-palette="yukari"][data-theme="dark"] {
+  --bg: #1a181f; --surface: #211e27; --surface-2: #2d2935; --block: #27232e; --sidebar: #1f1c25; --line: #312c3b; --rule: #3f394c;
+  --text: #dcd8e3; --text-2: #b1aabd; --text-3: #8e869d;
+  --brand: #b196c7; --brand-hover: #c2abd5; --brand-soft: #2f2739; --on-brand: #19161e; --ink-accent: #b196c7;
+  --success: #87b5a0; --success-soft: #212f29; --danger: #d47f8e; --danger-soft: #382329;
+  --info: #8e9fc2; --info-soft: #242c3b; --warn: #c9a869; --warn-soft: #342c1f;
+  --explore: #8e9fc2; --explore-line: #363f52;
+  --code-bg: #25222d; --code-bar: #2c2835; --code-line: #3a3546; --code-text: #dad5e1; --code-dim: #8e869d;
+  --code-keyword: #bda0d4; --code-string: #93bda7; --code-number: #90abd4; --code-title: #d1b780;
+  --code-type: #d198ae; --code-attr: #d1a07b; --code-comment: #857d94; --code-del: #d47f8e; --code-add: #87b5a0;
+  color-scheme: dark;
+}
+
+/* 恋: pale celadon-mist paper, botanical moss-mint green, closed-eye dusty
+   plum for explorations. */
+:root[data-palette="koishi"] {
+  --bg: #eef3f0; --surface: #f5f8f6; --surface-2: #e0e7e3; --block: #e5ece8; --sidebar: #e6ede9; --line: #d3ddd7; --rule: #c2cec7;
+  --text: #2b3430; --text-2: #4a5952; --text-3: #607068;
+  --brand: #3d6d58; --brand-hover: #305847; --brand-soft: #dfeae4; --on-brand: #f6faf8; --ink-accent: #3d6d58;
+  --success: #3d6d58; --success-soft: #dfeae4; --danger: #9e474e; --danger-soft: #f1e1e2;
+  --info: #3c626c; --info-soft: #dfeaed; --warn: #7d5f23; --warn-soft: #eee8d5;
+  --explore: #685178; --explore-line: #cfc6d6;
+  --kind-child: #5b7e85; --kind-branch: #4e7861; --kind-divergent: #94753d;
+  --cloth-1: #385e4c; --cloth-2: #31545e; --cloth-3: #5d496b; --cloth-4: #705a2c;
+  --cloth-5: #485e56; --cloth-6: #456142; --cloth-7: #6b4d58; --cloth-8: #4d594f;
+  --code-bg: #e5ece8; --code-bar: #dce4df; --code-line: #ccd6cf; --code-text: #29322d; --code-dim: #5c6c64;
+  --code-keyword: #704d7d; --code-string: #396650; --code-number: #39606c; --code-title: #785c21;
+  --code-type: #8a4b5a; --code-attr: #7c5532; --code-comment: #66766e; --code-del: #9e474e; --code-add: #3d6d58;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-palette="koishi"]:not([data-theme="light"]) {
+    --bg: #171c1a; --surface: #1e2421; --surface-2: #29312d; --block: #232b27; --sidebar: #1c221f; --line: #2b3530; --rule: #39453f;
+    --text: #d7e0db; --text-2: #a9b5af; --text-3: #85938c;
+    --brand: #85b59c; --brand-hover: #99c4ae; --brand-soft: #23342c; --on-brand: #151b18; --ink-accent: #85b59c;
+    --success: #85b59c; --success-soft: #21322a; --danger: #d48086; --danger-soft: #382325;
+    --info: #82abb5; --info-soft: #213034; --warn: #c7a866; --warn-soft: #332c1d;
+    --explore: #ab93bd; --explore-line: #3d3445;
+    --code-bg: #212926; --code-bar: #28312d; --code-line: #35403b; --code-text: #d5ded9; --code-dim: #84928b;
+    --code-keyword: #b79cc7; --code-string: #8bbba0; --code-number: #85b0bc; --code-title: #cfb577;
+    --code-type: #d196a1; --code-attr: #cda176; --code-comment: #7d8d85; --code-del: #d48086; --code-add: #85b59c;
+    color-scheme: dark;
+  }
+}
+:root[data-palette="koishi"][data-theme="dark"] {
+  --bg: #171c1a; --surface: #1e2421; --surface-2: #29312d; --block: #232b27; --sidebar: #1c221f; --line: #2b3530; --rule: #39453f;
+  --text: #d7e0db; --text-2: #a9b5af; --text-3: #85938c;
+  --brand: #85b59c; --brand-hover: #99c4ae; --brand-soft: #23342c; --on-brand: #151b18; --ink-accent: #85b59c;
+  --success: #85b59c; --success-soft: #21322a; --danger: #d48086; --danger-soft: #382325;
+  --info: #82abb5; --info-soft: #213034; --warn: #c7a866; --warn-soft: #332c1d;
+  --explore: #ab93bd; --explore-line: #3d3445;
+  --code-bg: #212926; --code-bar: #28312d; --code-line: #35403b; --code-text: #d5ded9; --code-dim: #84928b;
+  --code-keyword: #b79cc7; --code-string: #8bbba0; --code-number: #85b0bc; --code-title: #cfb577;
+  --code-type: #d196a1; --code-attr: #cda176; --code-comment: #7d8d85; --code-del: #d48086; --code-add: #85b59c;
+  color-scheme: dark;
+}
+
+/* 觉: blush-petal ivory paper, dusty orchid-rose, powdery slate-blue
+   for explorations. */
+:root[data-palette="satori"] {
+  --bg: #f4f0f4; --surface: #faf8fa; --surface-2: #e8e0e8; --block: #ede6ed; --sidebar: #eee7ee; --line: #dfd5df; --rule: #cfc3cf;
+  --text: #322b32; --text-2: #554b55; --text-3: #6e626e;
+  --brand: #915179; --brand-hover: #784063; --brand-soft: #f0e1eb; --on-brand: #fbf8fa; --ink-accent: #8a4b73;
+  --success: #416b59; --success-soft: #e0ebe6; --danger: #a33d4b; --danger-soft: #f2dfe2;
+  --info: #466c8a; --info-soft: #e1eaf1; --warn: #7e6024; --warn-soft: #efe8d7;
+  --explore: #466c8a; --explore-line: #c3d3e0;
+  --kind-child: #63829e; --kind-branch: #547a66; --kind-divergent: #96743f;
+  --cloth-1: #7c4768; --cloth-2: #3f607a; --cloth-3: #7a3b48; --cloth-4: #634e66;
+  --cloth-5: #446155; --cloth-6: #6c5934; --cloth-7: #4d5673; --cloth-8: #694a58;
+  --code-bg: #ede6ed; --code-bar: #e4dce4; --code-line: #d5cad5; --code-text: #302930; --code-dim: #6a5e6a;
+  --code-keyword: #8c4c74; --code-string: #416655; --code-number: #426482; --code-title: #785b22;
+  --code-type: #6d5085; --code-attr: #825334; --code-comment: #736673; --code-del: #a33d4b; --code-add: #416b59;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-palette="satori"]:not([data-theme="light"]) {
+    --bg: #1c181c; --surface: #241e24; --surface-2: #302830; --block: #292229; --sidebar: #211c21; --line: #342c34; --rule: #433943;
+    --text: #ded7de; --text-2: #b3aab3; --text-3: #928792;
+    --brand: #cc8fb8; --brand-hover: #dba4c8; --brand-soft: #382634; --on-brand: #1a151a; --ink-accent: #cc8fb8;
+    --success: #87b5a1; --success-soft: #22302a; --danger: #db7d8a; --danger-soft: #3a2326;
+    --info: #83abc9; --info-soft: #222e3b; --warn: #c9a868; --warn-soft: #342c1e;
+    --explore: #83abc9; --explore-line: #32414f;
+    --code-bg: #272127; --code-bar: #2e272e; --code-line: #3d343d; --code-text: #dcd5dc; --code-dim: #918691;
+    --code-keyword: #d496bf; --code-string: #93bda8; --code-number: #86b0d1; --code-title: #d1b780;
+    --code-type: #b69fd1; --code-attr: #d1a07a; --code-comment: #897e89; --code-del: #db7d8a; --code-add: #87b5a1;
+    color-scheme: dark;
+  }
+}
+:root[data-palette="satori"][data-theme="dark"] {
+  --bg: #1c181c; --surface: #241e24; --surface-2: #302830; --block: #292229; --sidebar: #211c21; --line: #342c34; --rule: #433943;
+  --text: #ded7de; --text-2: #b3aab3; --text-3: #928792;
+  --brand: #cc8fb8; --brand-hover: #dba4c8; --brand-soft: #382634; --on-brand: #1a151a; --ink-accent: #cc8fb8;
+  --success: #87b5a1; --success-soft: #22302a; --danger: #db7d8a; --danger-soft: #3a2326;
+  --info: #83abc9; --info-soft: #222e3b; --warn: #c9a868; --warn-soft: #342c1e;
+  --explore: #83abc9; --explore-line: #32414f;
+  --code-bg: #272127; --code-bar: #2e272e; --code-line: #3d343d; --code-text: #dcd5dc; --code-dim: #918691;
+  --code-keyword: #d496bf; --code-string: #93bda8; --code-number: #86b0d1; --code-title: #d1b780;
+  --code-type: #b69fd1; --code-attr: #d1a07a; --code-comment: #897e89; --code-del: #db7d8a; --code-add: #87b5a1;
+  color-scheme: dark;
+}
+
 /* font presets for reading and for code (account page) */
 :root[data-font-read="song"] { --read-preset: "Noto Serif SC", "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun", Georgia, serif; }
 :root[data-font-read="hei"] { --read-preset: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }
@@ -1577,7 +1841,7 @@ a.rn:hover .t { color: var(--ink-accent); }
 .own-note { font-size: 12px; line-height: 1.6; color: var(--text-3); }
 .tapi-panel { margin-top: 18px; padding: 16px; border-radius: var(--radius-card); background: var(--surface); display: grid; gap: 14px; }
 .tapi-status { margin: 0; font-size: 13px; color: var(--text-2); }
-.swatches { display: flex; gap: 20px; }
+.swatches { display: grid; grid-template-columns: repeat(4, minmax(56px, 68px)); gap: 16px 14px; }
 .swatch { display: flex; flex-direction: column; align-items: center; gap: 6px; border: 0; background: none; padding: 0; font-size: 13px; color: var(--text-2); }
 .swatch.on { color: var(--text); font-weight: 500; }
 .swatch-ball {

@@ -3,13 +3,19 @@
 // index.html applies them before the first paint, so keep the keys and the
 // way they land on <html> in step with the script there.
 
-export type Palette = 'graphite' | 'mokou';
+export type Palette = 'graphite' | 'mokou' | 'keine' | 'reimu' | 'marisa' | 'yukari' | 'koishi' | 'satori';
 export type Mode = 'system' | 'light' | 'dark';
 export type FontRole = 'read' | 'code';
 
 export const PALETTES: { id: Palette; label: string; paper: string; accent: string }[] = [
   { id: 'graphite', label: '石墨', paper: '#f0f0f0', accent: '#476666' },
   { id: 'mokou', label: '妹红', paper: '#f6f2eb', accent: '#b23a2a' },
+  { id: 'keine', label: '慧音', paper: '#eef1f5', accent: '#3f5880' },
+  { id: 'reimu', label: '灵梦', paper: '#f5f3f1', accent: '#9c333c' },
+  { id: 'marisa', label: '魔理沙', paper: '#f3f1eb', accent: '#8c6520' },
+  { id: 'yukari', label: '紫', paper: '#f3f0f6', accent: '#6c4e82' },
+  { id: 'koishi', label: '恋', paper: '#eef3f0', accent: '#3d6d58' },
+  { id: 'satori', label: '觉', paper: '#f4f0f4', accent: '#915179' },
 ];
 
 export const MODES: { id: Mode; label: string }[] = [
@@ -63,8 +69,9 @@ export interface Appearance { palette: Palette; mode: Mode; read: FontChoice; co
 
 export function readAppearance(get: (k: string) => string | null): Appearance {
   const m = get(KEYS.mode);
+  const p = get(KEYS.palette);
   return {
-    palette: get(KEYS.palette) === 'mokou' ? 'mokou' : 'graphite',
+    palette: PALETTES.find((x) => x.id === p)?.id ?? 'graphite',
     mode: m === 'light' || m === 'dark' ? m : 'system',
     read: decodeFont('read', get(KEYS.read)),
     code: decodeFont('code', get(KEYS.code)),

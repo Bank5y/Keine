@@ -10,7 +10,8 @@
       try {
         var r = document.documentElement, ls = localStorage;
         var t = ls.getItem('keine.theme'); if (t) r.dataset.theme = t;
-        if (ls.getItem('keine.palette') === 'mokou') r.dataset.palette = 'mokou';
+        var p = ls.getItem('keine.palette');
+        if (p && /^(mokou|keine|reimu|marisa|yukari|koishi|satori)$/.test(p)) r.dataset.palette = p;
         [['read', 'fontRead', 'serif'], ['code', 'fontCode', 'mono']].forEach(function (f) {
           var v = ls.getItem('keine.font.' + f[0]);
           if (!v) return;

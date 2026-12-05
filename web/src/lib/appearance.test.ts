@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decodeFont, encodeFont, familyStack, KEYS, readAppearance } from '@/lib/appearance';
+import { decodeFont, encodeFont, familyStack, KEYS, PALETTES, readAppearance } from '@/lib/appearance';
 import { families, splitMonospace } from '@/lib/local-fonts';
 
 describe('font choices', () => {
@@ -33,6 +33,13 @@ describe('readAppearance', () => {
   it('reads what the browser saved, including the masthead toggle\'s key', () => {
     const saved: Record<string, string> = { [KEYS.palette]: 'mokou', [KEYS.mode]: 'dark', [KEYS.read]: 'song', [KEYS.code]: 'family:Hack' };
     expect(readAppearance((k) => saved[k] ?? null)).toEqual({ palette: 'mokou', mode: 'dark', read: { preset: 'song' }, code: { family: 'Hack' } });
+  });
+
+  it('accepts every registered palette and falls back to 石墨 for unknown values', () => {
+    for (const p of PALETTES) {
+      expect(readAppearance((k) => (k === KEYS.palette ? p.id : null)).palette).toBe(p.id);
+    }
+    expect(readAppearance((k) => (k === KEYS.palette ? 'unknown' : null)).palette).toBe('graphite');
   });
 });
 
