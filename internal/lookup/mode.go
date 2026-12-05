@@ -15,6 +15,9 @@ const (
 	// ModeDict: the local dictionary only, free; sentences and full
 	// translations are not translated.
 	ModeDict Mode = "dict"
+	// ModeAPI: an external translation API using the reader's own key,
+	// free of site credits, falling back to the dictionary on failure.
+	ModeAPI Mode = "api"
 	// ModeAI: the model, at the reader's cost, falling back to the
 	// dictionary when it cannot answer. The default.
 	ModeAI Mode = "ai"
@@ -44,7 +47,7 @@ func (m *Modes) Of(ctx context.Context, user int64) (Mode, error) {
 
 // Set chooses the reader's path.
 func (m *Modes) Set(ctx context.Context, user int64, mode Mode) error {
-	if mode != ModeDict && mode != ModeAI {
+	if mode != ModeDict && mode != ModeAPI && mode != ModeAI {
 		return ErrBadMode
 	}
 	_, err := m.db.Exec(ctx, `INSERT INTO lookup_modes (user_id, mode) VALUES ($1, $2)

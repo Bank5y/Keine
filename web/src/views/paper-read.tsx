@@ -23,7 +23,7 @@ import { originalCopy, spanOf, translatedDoc, translatedSentences } from '@/lib/
 import { alignment, findAcross, headingTitles, linkedOf, originalSentences, type Linked, type UnitView } from '@/lib/translation-align';
 import { TextMap } from '@/lib/annotations';
 import { estimateText, translating, updatable, type Translation, type TranslationView } from '@/lib/translation';
-import { useLookupMode } from '@/lib/session';
+import { useLookupMode, useUser } from '@/lib/session';
 
 interface PaperText { id: number; source: string; version?: number; html: string; outline: OutlineEntry[] }
 
@@ -255,8 +255,8 @@ function Dock({ view, onChoose, t, onStart, onUpdate, wide, onWide, onToc, slot 
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const none = !t || t.translation.state === 'none';
-  // the full translation is the AI path's (#276)
-  const ai = useLookupMode() === 'ai';
+  const mode = useLookupMode();
+  const canTranslate = mode !== 'dict';
   useEffect(() => {
     if (!open) return undefined;
     const away = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
@@ -274,15 +274,24 @@ function Dock({ view, onChoose, t, onStart, onUpdate, wide, onWide, onToc, slot 
       <div className={cn('dock-more', open && 'open')} role="radiogroup" aria-label="视图" inert={!open}>
         {none ? (
           <div className="dock-start">
-            {t?.estimate ? <Button variant="ghost" size="sm" disabled={!ai} onClick={() => { onStart(); }}><Languages />翻译全文</Button> : null}
-            <span className="dock-note">{!t?.estimate ? '全文翻译暂不可用' : ai ? estimateText(t.estimate) : '要在「我的」里开启 AI 释义'}</span>
+            {t?.estimate ? <Button variant="ghost" size="sm" disabled={!canTranslate} onClick={() => { onStart(); }}><Languages />翻译全文</Button> : null}
+            <span className="dock-note">
+              {!t?.estimate
+                ? (mode === 'api' ? '还没有配置外接翻译 API 的 key' : '全文翻译暂不可用')
+                : canTranslate
+                  ? estimateText(t.estimate)
+                  : '要在「我的」里开启 AI 释义或外接翻译 API'}
+            </span>
           </div>
         ) : (
           <>
             {updatable(t.translation) ? (
               <div className="dock-start">
-                <Button variant="ghost" size="sm" disabled={!ai} onClick={onUpdate}><RotateCw />更新译文</Button>
-                <span className="dock-note">{t.translation.outdated} 段是旧版译法{ai ? (t.estimate ? ` · ${estimateText(t.estimate)}` : '') : ' · 要在「我的」里开启 AI 释义'}</span>
+                <Button variant="ghost" size="sm" disabled={!canTranslate} onClick={onUpdate}><RotateCw />更新译文</Button>
+                <span className="dock-note">
+                  {t.translation.outdated} 段是旧版译法
+                  {canTranslate ? (t.estimate ? ` · ${estimateText(t.estimate)}` : '') : ' · 要在「我的」里开启 AI 释义或外接翻译 API'}
+                </span>
               </div>
             ) : null}
             <TranslationProgress t={t.translation} />
@@ -324,6 +333,9 @@ function TranslationProgress({ t }: { t: Translation }) {
 // text is ready: its status and estimate, and once it has started, its
 // units, asked again every few seconds while it runs.
 function useTranslation(id: number, ready: boolean) {
+  const user = useUser();
+  const mode = useLookupMode();
+  const apiKey = `${user?.translationApi?.provider ?? ''}:${user?.translationApi?.configured ?? false}`;
   const [view, setView] = useState<TranslationView | null>(null);
   const [units, setUnits] = useState<UnitView[] | null>(null);
   const url = `/api/papers/${id}/translation`;
@@ -339,7 +351,7 @@ function useTranslation(id: number, ready: boolean) {
       setView(v);
       if (v.translation.state !== 'none') void loadText().catch(() => {});
     }).catch(() => {});
-  }, [url, ready]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [url, ready, mode, apiKey]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!view || !translating(view.translation)) return undefined;
     const t = setTimeout(() => { loadText().catch(() => {}); }, 3000);

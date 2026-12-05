@@ -1,19 +1,23 @@
 import { useEffect, useState } from 'react';
 import { Languages, Sparkles, X } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
-import { cardOf, creditText, fallbackNote, fromTranslation, RELATION_LABEL, splitSenses, type Card, type LookupMode, type Result, type Sense } from '@/lib/lookup';
+import {
+  canTranslateSelection, cardOf, creditText, fallbackNote, fromTranslation, isAPICard,
+  notFoundNote, RELATION_LABEL, sentenceMeaningLabel, sentenceSourceCredit, splitSenses,
+  type Card, type LookupMode, type Result, type Sense,
+} from '@/lib/lookup';
 import { useLookupMode } from '@/lib/session';
 import type { UnitView } from '@/lib/translation-align';
 import { cn } from '@/lib/utils';
 
 // LookupCard is selection translation's card (#258), on the reader's path
-// (#276): what the server tells of a word or phrase, the same structure
-// whichever path told it (#282) — the dictionary's entry (free), or the
-// model's explanation in the light of its sentence, a proper noun told as
-// one; when the model could not answer, the dictionary's and why. A
-// sentence comes from the full translation when it has it (free), else on
-// the AI path from the model. Every card hands the selection to 分析.
-// Nothing is kept.
+// (#276, #278): what the server tells of a word or phrase, the same
+// structure whichever path told it (#282) — the dictionary's entry (free),
+// an external translation API's translation, or the model's explanation in
+// the light of its sentence; when it cannot answer, the dictionary's and
+// why. A sentence comes from the full translation when it has it (free),
+// else on the AI or API path from the backend. Every card hands the
+// selection to 分析. Nothing is kept.
 export function LookupCard({ paperId, text, sentence, sentenceIds, wordSentenceIds, units, onAnalyze, onClose }: {
   paperId: number;
   // the selection, formulas as TeX, and the sentence it is in
@@ -44,15 +48,17 @@ export function LookupCard({ paperId, text, sentence, sentenceIds, wordSentenceI
   );
   let body;
   if (!look) body = <p className="lk-wait">{err || '查询中…'}</p>;
-  else if (look.kind === 'sentence') body = <Translated paperId={paperId} text={text} ids={sentenceIds} units={units} ai={mode === 'ai'} bilingual />;
+  else if (look.kind === 'sentence') body = <Translated paperId={paperId} text={text} ids={sentenceIds} units={units} mode={mode} bilingual />;
   else {
     const note = fallbackNote(look.fallback, look.kind);
     body = (
       <>
         {note ? <p className="lk-fallback" role="status">{note}</p> : null}
-        {look.found ? <EntryBody r={look} /> : <p className="lk-wait">{notFoundNote(look, text, mode)}</p>}
-        <SentenceMeaning paperId={paperId} text={sentence} ids={wordSentenceIds} units={units} ai={mode === 'ai'} />
-        {look.found && look.contextual ? <div className="lk-contextual"><span className="lk-contextual-label">上下文释义</span><p>{look.contextual}</p></div> : null}
+        {!look.found ? <p className="lk-wait">{notFoundNote(look, text, mode)}</p>
+          : isAPICard(look) ? <APITranslationBody r={look} />
+            : <EntryBody r={look} />}
+        <SentenceMeaning paperId={paperId} text={sentence} ids={wordSentenceIds} units={units} mode={mode} />
+        {look.found && !isAPICard(look) && look.contextual ? <div className="lk-contextual"><span className="lk-contextual-label">上下文释义</span><p>{look.contextual}</p></div> : null}
       </>
     );
   }
@@ -60,7 +66,7 @@ export function LookupCard({ paperId, text, sentence, sentenceIds, wordSentenceI
     <div className="lookup-card">
       {head}{body}
       <div className="lk-foot">
-        <span>{look ? creditText(look) : ''}</span>
+        <span>{creditText(look)}</span>
         <button type="button" className="ann-btn analyze" onClick={onAnalyze}><Sparkles />分析</button>
       </div>
     </div>
@@ -69,11 +75,13 @@ export function LookupCard({ paperId, text, sentence, sentenceIds, wordSentenceI
 
 const KIND: Record<Card, string> = { word: '单词', phrase: '词组', entity: '专有名词', sentence: '句子', none: '翻译' };
 
-// notFoundNote says a word or phrase was not found, and on the dictionary
-// path how the reader could have it told.
-function notFoundNote(r: Result, text: string, mode: LookupMode): string {
-  const why = r.dictionary ? `词典里没有「${text}」。` : '管理员还没有下载词典。';
-  return mode === 'dict' ? `${why}在「我的」里开启 AI 释义, 词典里没有的词也能解释。` : why;
+function APITranslationBody({ r }: { r: Result }) {
+  return (
+    <>
+      {r.headword ? <div className="lk-word"><span className="lk-headword">{r.headword}</span></div> : null}
+      <p className="lk-tr">{r.translation}</p>
+    </>
+  );
 }
 
 // EntryBody is a word's, phrase's or proper noun's card body: each field
@@ -122,34 +130,36 @@ function SenseLine({ s }: { s: Sense }) {
 }
 
 // SentenceMeaning translates the sentence a word is in, once asked: from
-// the full translation, or on the AI path from the model.
-function SentenceMeaning({ paperId, text, ids, units, ai }: { paperId: number; text: string; ids: string[]; units: UnitView[] | null; ai: boolean }) {
+// the full translation, or on the AI / API path from the backend.
+function SentenceMeaning({ paperId, text, ids, units, mode }: { paperId: number; text: string; ids: string[]; units: UnitView[] | null; mode: LookupMode }) {
   const [asked, setAsked] = useState(false);
   const free = fromTranslation(ids, units) !== null;
-  if (!text || (!free && !ai)) return null;
-  if (!asked) return <button type="button" className="lk-more" onClick={() => setAsked(true)}><Languages />看本句意思{free ? '' : '（调用模型，扣积分）'}</button>;
-  return <div className="lk-sentence"><Translated paperId={paperId} text={text} ids={ids} units={units} ai={ai} /></div>;
+  if (!text || (!free && !canTranslateSelection(mode))) return null;
+  if (!asked) return <button type="button" className="lk-more" onClick={() => setAsked(true)}><Languages />{sentenceMeaningLabel(free, mode)}</button>;
+  return <div className="lk-sentence"><Translated paperId={paperId} text={text} ids={ids} units={units} mode={mode} /></div>;
 }
 
 // Translated is a sentence's translation: the full translation's, else on
-// the AI path the model's (or why it has none); bilingual offers the
-// original above it too.
-function Translated({ paperId, text, ids, units, ai, bilingual }: { paperId: number; text: string; ids: string[]; units: UnitView[] | null; ai: boolean; bilingual?: boolean }) {
+// the AI or API path the backend's (or why it has none); bilingual offers
+// the original above it too.
+function Translated({ paperId, text, ids, units, mode, bilingual }: { paperId: number; text: string; ids: string[]; units: UnitView[] | null; mode: LookupMode; bilingual?: boolean }) {
   const free = fromTranslation(ids, units);
+  const canTranslate = canTranslateSelection(mode);
   const [got, setGot] = useState<string | null>(null);
+  const [credit, setCredit] = useState('');
   const [err, setErr] = useState('');
   const [both, setBoth] = useState(false);
   useEffect(() => {
     if (free !== null) return undefined;
-    if (!ai) { setErr('普通路径不翻译句子。在「我的」里开启 AI 释义后可用。'); return undefined; }
+    if (!canTranslate) { setErr('普通路径不翻译句子。在「我的」里开启 AI 释义或外接翻译 API 后可用。'); return undefined; }
     let alive = true;
     api<Result>('POST', `/api/papers/${paperId}/lookup/translation`, { text }).then((r) => {
       if (!alive) return;
-      if (r.translation) setGot(r.translation);
+      if (r.translation) { setGot(r.translation); setCredit(r.credit ?? ''); }
       else setErr(fallbackNote(r.fallback, 'sentence') || '翻译失败');
     }).catch((ex) => { if (alive) setErr(ex instanceof ApiError ? ex.message : '翻译失败'); });
     return () => { alive = false; };
-  }, [paperId, text, free, ai]);
+  }, [paperId, text, free, canTranslate]);
   return (
     <>
       {bilingual ? (
@@ -162,7 +172,7 @@ function Translated({ paperId, text, ids, units, ai, bilingual }: { paperId: num
       {free !== null ? <p className="lk-tr paper-text" dangerouslySetInnerHTML={{ __html: free }} />
         : got !== null ? <p className="lk-tr">{got}</p>
           : <p className="lk-wait">{err || '翻译中…'}</p>}
-      <p className="lk-source">{free !== null ? '取自全文译文' : got !== null ? 'AI 生成' : ''}</p>
+      <p className="lk-source">{sentenceSourceCredit(free !== null, credit)}</p>
     </>
   );
 }

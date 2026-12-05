@@ -338,12 +338,13 @@ func (s *Server) readLookup(w http.ResponseWriter, r *http.Request) (string, loo
 	return d.Title, in, true
 }
 
-// lookUp tells a selection on the reader's path (#276): a word or phrase
-// explained by the model on the AI path, at the reader's cost, the
-// dictionary's entry instead when the model cannot answer (and why); on
-// the dictionary path, the dictionary's alone, free. A sentence is only
-// classified: its translation is asked for apart, once the card knows the
-// full translation lacks it.
+// lookUp tells a selection on the reader's path (#276, #278): a word or
+// phrase explained by the model on the AI path, at the reader's cost, or
+// translated directly via the reader's external API on the API path, in
+// either case falling back to the dictionary's entry when it cannot
+// answer (and why); on the dictionary path, the dictionary's alone, free.
+// A sentence is only classified: its translation is asked for apart, once
+// the card knows the full translation lacks it.
 func (s *Server) lookUp(w http.ResponseWriter, r *http.Request) {
 	title, in, ok := s.readLookup(w, r)
 	if !ok {
@@ -361,7 +362,8 @@ func (s *Server) lookUp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var fallback *lookup.Fallback
-	if mode == lookup.ModeAI {
+	switch mode {
+	case lookup.ModeAI:
 		var told lookup.Result
 		sel := assistant.SelectionInput{PaperTitle: title, Text: in.Text, Sentence: in.Sentence}
 		fallback, err = s.onTranslationModel(ctx, viewer.ID, sel.Messages(assistant.SelectionExplanationPrompt), func(run assistant.Run) (assistant.Meta, error) {
@@ -377,6 +379,17 @@ func (s *Server) lookUp(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, told)
 			return
 		}
+	case lookup.ModeAPI:
+		told, fb, err := s.translateSelectionAPI(ctx, viewer.ID, kind, dict.Shown(in.Text))
+		if err != nil {
+			writeInternal(w, r, err)
+			return
+		}
+		if fb == nil {
+			writeJSON(w, http.StatusOK, told)
+			return
+		}
+		fallback = fb
 	}
 	ecdictReady := s.dict.Ready(ctx)
 	wordnetReady := s.wordnet.Ready(ctx)
@@ -471,15 +484,28 @@ func (s *Server) onTranslationModel(ctx context.Context, user int64, msgs []assi
 }
 
 // translateSelection translates a sentence, or the sentence of a word, on
-// the AI path; when the model cannot, the result says why and holds no
-// translation.
+// the AI or external API path; when it cannot, the result says why and
+// holds no translation.
 func (s *Server) translateSelection(w http.ResponseWriter, r *http.Request) {
 	title, in, ok := s.readLookup(w, r)
 	if !ok {
 		return
 	}
 	ctx, viewer := r.Context(), currentUser(r)
-	if !writeLookupError(w, r, s.onAIPath(ctx, viewer.ID)) {
+	mode, err := s.canTranslatePath(ctx, viewer.ID)
+	if !writeLookupError(w, r, err) {
+		return
+	}
+	if mode == lookup.ModeAPI {
+		res, fb, err := s.translateSelectionAPI(ctx, viewer.ID, dict.Sentence, in.Text)
+		if err != nil {
+			writeInternal(w, r, err)
+			return
+		}
+		if fb != nil {
+			res = s.untold(ctx, dict.Sentence, fb)
+		}
+		writeJSON(w, http.StatusOK, res)
 		return
 	}
 	res := lookup.Result{Source: lookup.SourceAI, Credit: lookup.CreditAI, Kind: string(dict.Sentence), Found: true}
@@ -499,14 +525,45 @@ func (s *Server) translateSelection(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
-// onAIPath is nil when the reader is on the AI path (#276), else
-// lookup.ErrDictPath.
-func (s *Server) onAIPath(ctx context.Context, user int64) error {
+func (s *Server) translateSelectionAPI(ctx context.Context, userID int64, kind dict.Kind, text string) (lookup.Result, *lookup.Fallback, error) {
+	tr, err := s.translationAPIs.TranslatorFor(ctx, userID)
+	if err != nil {
+		var te *lookup.TranslateError
+		if errors.As(err, &te) {
+			return lookup.Result{}, &lookup.Fallback{From: lookup.SourceAPI, Reason: te.Reason}, nil
+		}
+		return lookup.Result{}, nil, err
+	}
+	translated, err := tr.Translate(ctx, text)
+	if err != nil {
+		slog.Warn("api selection translation failed", "provider", tr.Provider(), "err", err)
+		return lookup.Result{}, &lookup.Fallback{From: lookup.SourceAPI, Reason: lookup.ErrorReason(err)}, nil
+	}
+	if strings.TrimSpace(translated) == "" {
+		return lookup.Result{}, &lookup.Fallback{From: lookup.SourceAPI, Reason: lookup.ReasonError}, nil
+	}
+	res := lookup.Result{
+		Source:          lookup.SourceAPI,
+		Credit:          tr.Provider().DisplayName(),
+		Kind:            string(kind),
+		Found:           true,
+		DictionaryReady: s.dict.Ready(ctx) || s.wordnet.Ready(ctx),
+		Translation:     translated,
+	}
+	if kind != dict.Sentence {
+		res.Headword = text
+	}
+	return res, nil, nil
+}
+
+// canTranslatePath allows ModeAI and ModeAPI (#276, #278), rejecting
+// ModeDict with lookup.ErrDictPath.
+func (s *Server) canTranslatePath(ctx context.Context, user int64) (lookup.Mode, error) {
 	mode, err := s.lookupModes.Of(ctx, user)
-	if err == nil && mode != lookup.ModeAI {
+	if err == nil && mode == lookup.ModeDict {
 		err = lookup.ErrDictPath
 	}
-	return err
+	return mode, err
 }
 
 // writeLookupError answers a lookup path error; it returns true for none.
@@ -517,7 +574,7 @@ func writeLookupError(w http.ResponseWriter, r *http.Request, err error) bool {
 	case errors.Is(err, lookup.ErrBadMode):
 		writeError(w, http.StatusBadRequest, "bad_lookup_mode", "没有这种划词与翻译方式")
 	case errors.Is(err, lookup.ErrDictPath):
-		writeError(w, http.StatusConflict, "lookup_ai_off", "这要用 AI：在「我的」里把划词与翻译切到 AI 释义后可用")
+		writeError(w, http.StatusConflict, "lookup_ai_off", "这在普通路径下不可用：在「我的」里把划词与翻译切到 AI 释义或外接翻译 API 后可用")
 	default:
 		writeInternal(w, r, err)
 	}

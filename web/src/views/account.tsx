@@ -59,7 +59,7 @@ export function AccountView({ user }: { user: User }) {
         ) : null}
         {user.credits ? <Credits account={user.credits} /> : null}
         <AppearanceSection />
-        <LookupModeSection />
+        <LookupModeSection translationApi={user.translationApi} />
         {user.ownModels?.enabled ? <OwnModelSection /> : null}
         <section className="me-section" aria-labelledby="pw-head">
           <h2 id="pw-head">修改密码</h2>

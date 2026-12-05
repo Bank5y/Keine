@@ -4,6 +4,7 @@ import type { AIProblem } from '@/lib/ai';
 import type { Account } from '@/lib/credits';
 import type { LookupMode } from '@/lib/lookup';
 import type { OwnModelsState } from '@/lib/own-model';
+import type { TranslationAPISummary } from '@/lib/translation-api';
 
 export interface User {
   id: number; username: string; role: 'user' | 'admin'; disabled: boolean; createdAt: string;
@@ -24,6 +25,8 @@ export interface User {
   ownModels?: OwnModelsState;
   // the reader's selection translation path (#276)
   lookupMode?: LookupMode;
+  // the reader's active external translation API summary (#278)
+  translationApi?: TranslationAPISummary;
 }
 
 // undefined: still checking; null: signed out
