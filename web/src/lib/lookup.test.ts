@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { cardOf, fallbackNote, fromTranslation, splitSenses, type Result } from '@/lib/lookup';
+import {
+  canTranslateSelection, cardCredit, cardOf, fallbackNote, fromTranslation,
+  isAPICard, sentenceMeaningLabel, sentenceSourceCredit, splitSenses, type Result,
+} from '@/lib/lookup';
 import type { UnitView } from '@/lib/translation-align';
 
 const units: UnitView[] = [
@@ -38,5 +41,35 @@ describe('a selection translation card', () => {
     expect(fromTranslation(['p1.s2', 'p3.s1'], units)).toBeNull();
     expect(fromTranslation(['p1.s1'], null)).toBeNull();
     expect(fromTranslation([], units)).toBeNull();
+  });
+  it('formats external translation API cards, credits, sentence button labels, and fallbacks', () => {
+    const apiWord: Result = {
+      source: 'api', credit: 'DeepL', kind: 'word', found: true, dictionary: true,
+      headword: 'attention', translation: '注意力',
+    };
+    const dictWord: Result = {
+      source: 'dict', credit: 'ECDICT（MIT）', kind: 'word', found: true, dictionary: true,
+      headword: 'attention', senses: [{ pos: 'n.', means: ['注意'] }],
+    };
+    expect(cardOf(apiWord)).toBe('word');
+    expect(isAPICard(apiWord)).toBe(true);
+    expect(isAPICard(dictWord)).toBe(false);
+    expect(cardCredit(apiWord)).toBe('DeepL');
+    expect(cardCredit(dictWord)).toBe('释义来自 ECDICT（MIT）');
+
+    expect(canTranslateSelection('api')).toBe(true);
+    expect(canTranslateSelection('ai')).toBe(true);
+    expect(canTranslateSelection('dict')).toBe(false);
+
+    expect(sentenceMeaningLabel(false, 'api')).toBe('看本句意思');
+    expect(sentenceMeaningLabel(false, 'ai')).toBe('看本句意思（调用模型，扣积分）');
+    expect(sentenceMeaningLabel(true, 'ai')).toBe('看本句意思');
+    expect(sentenceSourceCredit(false, '有道智云')).toBe('有道智云');
+    expect(sentenceSourceCredit(true, '有道智云')).toBe('取自全文译文');
+
+    expect(fallbackNote({ from: 'api', reason: 'no_key' }, 'word')).toBe('还没有填写外接翻译 API 的 key，已改用本地词典。');
+    expect(fallbackNote({ from: 'api', reason: 'invalid_key' }, 'phrase')).toBe('外接翻译 API 的 key 无效，已改用本地词典。');
+    expect(fallbackNote({ from: 'api', reason: 'quota' }, 'sentence')).toBe('外接翻译 API 额度已用完，这句没有翻译。');
+    expect(fallbackNote({ from: 'api', reason: 'error' }, 'sentence')).toBe('外接翻译 API 出错了，这句没有翻译。');
   });
 });
