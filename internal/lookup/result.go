@@ -15,6 +15,7 @@ type Source string
 
 const (
 	SourceDict Source = "dict"
+	SourceAPI  Source = "api"
 	SourceAI   Source = "ai"
 )
 
@@ -93,6 +94,9 @@ const (
 	ReasonCredits     Reason = "credits"     // the reader cannot afford it
 	ReasonError       Reason = "error"       // the call failed
 	ReasonOwnError    Reason = "own_error"   // the reader's own model failed
+	ReasonNoKey       Reason = "no_key"      // the reader has not set an API key
+	ReasonInvalidKey  Reason = "invalid_key" // the API key or credentials are invalid
+	ReasonQuota       Reason = "quota"       // the API quota or balance is exhausted
 )
 
 // What a result's content is credited to.

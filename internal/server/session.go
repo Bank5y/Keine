@@ -100,6 +100,11 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		writeInternal(w, r, err)
 		return
 	}
+	apiSummary, err := s.translationAPIs.Summary(r.Context(), u.ID)
+	if err != nil {
+		writeInternal(w, r, err)
+		return
+	}
 	available := problem == nil
 	if inUse {
 		// the reader's runs go to their own model, set up or not the site's
@@ -122,7 +127,9 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		OwnModels ownModelsState `json:"ownModels"`
 		// LookupMode is the reader's selection translation path (#276)
 		LookupMode lookup.Mode `json:"lookupMode"`
-	}{u, available, adminOnly(u, problem), notice, account, ownModelsState{Enabled: s.own.Open(), InUse: inUse, Offline: inUse && own.Search == assistant.RouteOff}, mode})
+		// TranslationAPI is the reader's active external translation API summary (#278)
+		TranslationAPI lookup.TranslationAPISummary `json:"translationApi"`
+	}{u, available, adminOnly(u, problem), notice, account, ownModelsState{Enabled: s.own.Open(), InUse: inUse, Offline: inUse && own.Search == assistant.RouteOff}, mode, apiSummary})
 }
 
 // ownModelsState is what /api/me says of own models: Offline when the

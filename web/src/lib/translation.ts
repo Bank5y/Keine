@@ -31,9 +31,9 @@ export interface Translation {
   failedUnits: FailedUnit[];
 }
 
-// Estimate is what translating the paper is expected to cost; own: the
-// reader's own model translates it, at no credits.
-export interface Estimate { credits: number; own: boolean }
+// Estimate is what translating the paper is expected to cost; own/api:
+// the reader's own model or external translation API translates it, at no credits.
+export interface Estimate { credits: number; own: boolean; api?: boolean; provider?: string }
 
 export interface TranslationView { translation: Translation; estimate: Estimate | null }
 
@@ -50,6 +50,7 @@ export const progress = (t: { total: number; done: number; failed: number }) => 
 
 // estimateText says what starting it costs.
 export function estimateText(e: Estimate): string {
+  if (e.api) return `用外接翻译 API（${e.provider || '已选服务商'}）翻译，不扣积分`;
   if (e.own) return '用你的自带模型翻译，不扣积分';
   return `预计 ${credits(e.credits)} 积分`;
 }
@@ -60,6 +61,10 @@ const FAILURES: Record<string, string> = {
   credits_insufficient: '重试的人积分不够',
   translation_unavailable: '没有可用的翻译模型',
   context_too_long: '这一段太长',
+  api_no_key: '还没有填写外接翻译 API 的 key，请在「我的」页面配置后重试',
+  api_invalid_key: '外接翻译 API 的 key 无效，请检查设置后重试',
+  api_quota: '外接翻译 API 额度已用完，请检查账户额度后重试',
+  api_error: '外接翻译 API 请求出错，请稍后重试',
 };
 export const failureText = (code: string) => FAILURES[code] ?? '模型出错';
 

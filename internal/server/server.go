@@ -100,6 +100,8 @@ type Options struct {
 	// Wiktionary uploads and decompressed streams (defaults: 4 GiB / 32 GiB).
 	MaxWiktionaryUploadBytes   int64
 	MaxWiktionaryUnpackedBytes int64
+	// TranslationAPIEndpoints overrides external translation API URLs (for tests).
+	TranslationAPIEndpoints lookup.APIEndpoints
 	// WordNetURL and WordNetOMWURL override the OEWN and OMW Chinese
 	// archive URLs (default: GitHub releases).
 	WordNetURL    string
@@ -124,7 +126,9 @@ type Server struct {
 	wordnet *dict.WordNetStore
 	// lookupModes keeps each reader's selection translation path (#276)
 	lookupModes *lookup.Modes
-	models      *assistant.Models
+	// translationAPIs keeps each reader's external translation API keys (#278)
+	translationAPIs *lookup.TranslationAPIs
+	models          *assistant.Models
 	// own keeps the readers' own models
 	own *assistant.OwnModels
 	// runs keeps the assistant runs within MaxRuns
@@ -203,6 +207,7 @@ func New(ctx context.Context, opts Options) (*Server, error) {
 	s.dict = dict.NewStore(pool)
 	s.wordnet = dict.NewWordNetStore(pool)
 	s.lookupModes = lookup.NewModes(pool)
+	s.translationAPIs = lookup.NewTranslationAPIs(pool, box, netguard.Policy{Networks: networks}, opts.TranslationAPIEndpoints)
 	if err := s.dict.ResumeDownloads(ctx); err != nil {
 		pool.Close()
 		return nil, err
@@ -416,6 +421,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/me", s.signedIn(s.me))
 	s.mux.HandleFunc("PUT /api/me/password", s.signedIn(s.changePassword))
 	s.mux.HandleFunc("PUT /api/me/lookup", s.signedIn(s.setLookupMode))
+	s.mux.HandleFunc("GET /api/me/translation-api", s.signedIn(s.getTranslationAPI))
+	s.mux.HandleFunc("PUT /api/me/translation-api", s.signedIn(s.saveTranslationAPI))
+	s.mux.HandleFunc("DELETE /api/me/translation-api/{provider}", s.signedIn(s.deleteTranslationAPI))
 	s.mux.HandleFunc("POST /api/me/ai-notice", s.signedIn(s.readNotice))
 	s.mux.HandleFunc("GET /api/me/own-model", s.signedIn(s.getOwnModel))
 	s.mux.HandleFunc("PUT /api/me/own-model", s.signedIn(s.saveOwnModel))
