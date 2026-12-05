@@ -59,8 +59,8 @@ type uploadedPart struct {
 // uploadWordNet imports manually uploaded OEWN (.zip / .tar.gz / .tar.xz / .json)
 // and optional OMW Chinese (.tar.xz / .tar.gz / .zip / .xml) archives.
 func (s *Server) uploadWordNet(w http.ResponseWriter, r *http.Request) {
-	limit := s.dictionaryUploadLimit()
-	r.Body = http.MaxBytesReader(w, r.Body, max(limit, 1<<20))
+	limit := s.dictionaryLimit()
+	r.Body = http.MaxBytesReader(w, r.Body, limit+1<<20)
 	mr, err := r.MultipartReader()
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "请以 multipart 表单上传 WordNet 词库")
@@ -151,7 +151,7 @@ func (s *Server) fillWordNet(w http.ResponseWriter, r *http.Request, why string,
 }
 
 func (s *Server) fetchWordNet(ctx context.Context, withOMW bool) error {
-	limit := s.dictionaryUploadLimit()
+	limit := s.dictionaryLimit()
 
 	oewnURL := s.opts.WordNetURL
 	if oewnURL == "" {

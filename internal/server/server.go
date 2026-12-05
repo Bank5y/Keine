@@ -96,9 +96,6 @@ type Options struct {
 	// archive URLs (default: GitHub releases).
 	WordNetURL    string
 	WordNetOMWURL string
-	// MaxDictionaryUploadBytes caps dictionary/WordNet uploads and
-	// unpacked sizes (default 512 MiB).
-	MaxDictionaryUploadBytes int64
 	// ModelsDir is where local embedding models are downloaded to (#227).
 	ModelsDir string
 	// Arxiv tells what arXiv says of a paper (default: arXiv itself, at

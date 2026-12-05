@@ -41,8 +41,6 @@ var (
 	ErrNotWordNet = errors.New("not Open English WordNet JSON")
 	// ErrNotOMW: uploaded data is not valid Open Multilingual Wordnet WN-LMF XML.
 	ErrNotOMW = errors.New("not Open Multilingual Wordnet XML")
-	// ErrArchiveTooLarge: archive or unpacked contents exceed the size cap.
-	ErrArchiveTooLarge = errors.New("archive exceeds unpacked size limit")
 )
 
 var wordNetRelationOrder = []string{"synonym", "antonym", "hypernym", "hyponym"}
@@ -798,7 +796,8 @@ func extractZipReaderAt(ra io.ReaderAt, size int64, budget *unpackBudget, handle
 	if err != nil {
 		return err
 	}
-	if !zipWithin(zr, budget.limit-budget.used) {
+	rem := budget.limit - budget.used
+	if rem <= 0 || !zipUnpacksWithin(zr, rem) {
 		return ErrArchiveTooLarge
 	}
 	for _, f := range zr.File {
@@ -816,19 +815,6 @@ func extractZipReaderAt(ra io.ReaderAt, size int64, budget *unpackBudget, handle
 		}
 	}
 	return nil
-}
-
-func zipWithin(zr *zip.Reader, limit int64) bool {
-	if limit <= 0 {
-		return false
-	}
-	var total uint64
-	for _, f := range zr.File {
-		if total += f.UncompressedSize64; total > uint64(limit) || total < f.UncompressedSize64 {
-			return false
-		}
-	}
-	return true
 }
 
 func extractTarOrSingle(r io.Reader, name string, budget *unpackBudget, handle func(fileName string, fromArchive bool, fr io.Reader) error) error {

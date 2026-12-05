@@ -4,11 +4,11 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
 import { api, ApiError, uploadFiles } from '@/lib/api';
-import { dictStatusLine, wordnetStatusLine, type DictState, type WordNetState } from '@/lib/dictionary';
+import { DICTIONARY_ACCEPT, dictStatusLine, pickDictionaryFiles, wordnetStatusLine, type DictState, type WordNetState } from '@/lib/dictionary';
 import { cn } from '@/lib/utils';
 
 // AdminDictionary manages local dictionaries of selection translation:
-//   - Layer 1: ECDICT (MIT, #258)
+//   - Layer 1: ECDICT (MIT, #258, #281)
 //   - Layer 2: Open English WordNet (CC BY 4.0) + optional OMW Chinese
 //     omw-cmn (Princeton WordNet-style open license, Copyright Francis Bond,
 //     Shan Wang, Luís Morgado da Costa) (#280)
@@ -37,16 +37,16 @@ function EcdictSection() {
   const download = async () => {
     try { setSt(await api<DictState>('POST', '/api/admin/dictionary/download')); } catch (ex) { fail(ex); }
   };
-  // send takes ecdict.csv (required) and lemma.en.txt (optional), told apart
-  // by their extension.
+  // send takes a .zip / .tar.gz source archive or ecdict.csv as entries
+  // (plus optional lemma.en.txt as lemmas), told apart by extension.
   const send = async (list: FileList | null) => {
     const picked = Array.from(list ?? []);
-    const entries = picked.find((f) => f.name.toLowerCase().endsWith('.csv'));
-    const lemmas = picked.find((f) => f.name.toLowerCase().endsWith('.txt'));
-    if (!entries) { toast.error('请选择 ecdict.csv（可同时选上 lemma.en.txt）'); return; }
+    if (picked.length === 0) return;
+    const files = pickDictionaryFiles(picked);
+    if (!files) { toast.error('请选择 ECDICT 源码压缩包（.zip / .tar.gz）或 ecdict.csv（可同时选上 lemma.en.txt）'); return; }
     setSending(0);
     try {
-      setSt(await uploadFiles<DictState>('/api/admin/dictionary/upload', lemmas ? { entries, lemmas } : { entries }, setSending));
+      setSt(await uploadFiles<DictState>('/api/admin/dictionary/upload', files, setSending));
     } catch (ex) { fail(ex); } finally { setSending(null); }
   };
   const busy = !st || st.state === 'downloading' || sending !== null;
@@ -55,14 +55,19 @@ function EcdictSection() {
   return (
     <section className="dict-section">
       <h3 className="usage-h">ECDICT 英汉词典</h3>
-      <p className="tab-intro">划词翻译查单词和词组用 ECDICT 词典（MIT 许可）。词典约 60 MB，不打包进镜像，由服务器从 GitHub 下载后导入数据库；服务器连不上 GitHub 时，可以自己下载 ecdict.csv（以及可选的 lemma.en.txt）后在这里上传。单词和词组的释义在本地从词典取得，不调用模型，不扣积分。</p>
+      <p className="tab-intro">划词翻译查单词和词组用 ECDICT 词典（MIT 许可）。词典约 60 MB，不打包进镜像，由服务器从 GitHub 下载后导入数据库；单词和词组的释义在本地从词典取得，不调用模型，不扣积分。</p>
+      <p className="tab-intro">
+        服务器连不上 GitHub 时，可前往{' '}
+        <a className="underline" href="https://github.com/skywind3000/ECDICT/releases" target="_blank" rel="noreferrer">ECDICT GitHub Release 页面</a>
+        {' '}下载 <strong>Source code (zip)</strong> 或 <strong>Source code (tar.gz)</strong> 源码包直接上传（或上传 <code>ecdict.csv</code> 与可选的 <code>lemma.en.txt</code>）；请勿下载 <code>ecdict-sqlite-28.zip</code>、mdx、stardict 等格式包。
+      </p>
       <div className="result-bar" style={{ marginTop: 0, marginBottom: 14 }}>
         <span className={cn('st', st?.state === 'ready' && sending === null ? 'ok' : st?.state === 'failed' && sending === null ? 'warn' : undefined)}>{dictStatusLine(st, sending)}</span>
         <div style={{ display: 'flex', gap: 8 }}>
           <Button size="sm" variant="outline" disabled={busy} onClick={() => input.current?.click()}><Upload />手动上传</Button>
           <Button size="sm" variant="default" disabled={busy} onClick={download}><Download />{st?.state === 'ready' ? '重新下载' : '下载词典'}</Button>
         </div>
-        <input ref={input} type="file" accept=".csv,.txt,text/csv,text/plain" multiple hidden onChange={(e) => { void send(e.target.files); e.target.value = ''; }} />
+        <input ref={input} type="file" accept={DICTIONARY_ACCEPT} multiple hidden onChange={(e) => { void send(e.target.files); e.target.value = ''; }} />
       </div>
       {ratio !== null ? <div className="bar" style={{ marginTop: 0 }}><i style={{ width: `${Math.round(ratio * 100)}%` }} /></div> : null}
     </section>

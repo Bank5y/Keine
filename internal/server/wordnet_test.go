@@ -277,7 +277,7 @@ func TestWordNetDownloadWithoutOMWUsesEnglishCredit(t *testing.T) {
 
 func TestWordNetUploadMayNotUnpackPastLimit(t *testing.T) {
 	t.Parallel()
-	a := newApp(t, func(o *server.Options) { o.MaxDictionaryUploadBytes = 1024 })
+	a := newApp(t, withUploadLimit(1024))
 	admin := a.admin()
 
 	var bomb bytes.Buffer
