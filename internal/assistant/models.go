@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -159,6 +160,26 @@ type TestFailedError struct {
 }
 
 func (e *TestFailedError) Error() string { return fmt.Sprintf("connection test failed: %v", e.Cause) }
+
+// BatchItemFailure describes one model that failed during a batch connection test.
+type BatchItemFailure struct {
+	Index       int      `json:"index"`
+	Model       string   `json:"model"`
+	DisplayName string   `json:"displayName"`
+	Category    Category `json:"category,omitempty"`
+	Code        string   `json:"code,omitempty"`
+	Message     string   `json:"message,omitempty"`
+}
+
+// BatchTestError is returned when one or more models in CreateBatch fail
+// their connection test; no models are stored.
+type BatchTestError struct {
+	Failures []BatchItemFailure
+}
+
+func (e *BatchTestError) Error() string {
+	return fmt.Sprintf("batch connection test failed for %d model(s)", len(e.Failures))
+}
 
 // AdapterFor builds the adapter for a model's endpoint.
 type AdapterFor func(Endpoint) Adapter
@@ -377,6 +398,21 @@ func validate(in ModelInput) (validated, error) {
 	return validated{in: in, rates: rates}, nil
 }
 
+func (s *Models) insertModelTx(ctx context.Context, tx pgx.Tx, v validated) (Model, error) {
+	var id int64
+	if err := tx.QueryRow(ctx, "SELECT nextval('site_models_id_seq')").Scan(&id); err != nil {
+		return Model{}, err
+	}
+	sealed, last4 := s.seal(id, v.in.Key)
+	r := rateArgs(v.rates)
+	return scanModel(tx.QueryRow(ctx, `
+		INSERT INTO site_models (id, format, base_url, api_key, key_last4, model, display_name, context_window,
+			rate_input, rate_cache_read, rate_cache_write, rate_output, rate_search, provider, search_route, max_output, supports_thinking)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+		RETURNING `+modelColumns,
+		id, v.in.Format, v.in.BaseURL, sealed, last4, v.in.Model, v.in.DisplayName, v.in.ContextWindow, r[0], r[1], r[2], r[3], r[4], v.in.Provider, v.in.SearchRoute, v.in.MaxOutput, v.in.SupportsThinking))
+}
+
 // Create validates the model, tests the connection and stores it.
 func (s *Models) Create(ctx context.Context, in ModelInput) (Model, error) {
 	v, err := validate(in)
@@ -394,18 +430,7 @@ func (s *Models) Create(ctx context.Context, in ModelInput) (Model, error) {
 		return Model{}, err
 	}
 	defer tx.Rollback(ctx)
-	var id int64
-	if err := tx.QueryRow(ctx, "SELECT nextval('site_models_id_seq')").Scan(&id); err != nil {
-		return Model{}, err
-	}
-	sealed, last4 := s.seal(id, v.in.Key)
-	r := rateArgs(v.rates)
-	m, err := scanModel(tx.QueryRow(ctx, `
-		INSERT INTO site_models (id, format, base_url, api_key, key_last4, model, display_name, context_window,
-			rate_input, rate_cache_read, rate_cache_write, rate_output, rate_search, provider, search_route, max_output, supports_thinking)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
-		RETURNING `+modelColumns,
-		id, v.in.Format, v.in.BaseURL, sealed, last4, v.in.Model, v.in.DisplayName, v.in.ContextWindow, r[0], r[1], r[2], r[3], r[4], v.in.Provider, v.in.SearchRoute, v.in.MaxOutput, v.in.SupportsThinking))
+	m, err := s.insertModelTx(ctx, tx, v)
 	if err != nil {
 		return Model{}, err
 	}
@@ -413,6 +438,115 @@ func (s *Models) Create(ctx context.Context, in ModelInput) (Model, error) {
 		return Model{}, err
 	}
 	return s.resolved(ctx, m)
+}
+
+const maxBatchModels = 50
+
+// CreateBatch validates all inputs (defaulting omitted rates to 0 so
+// created models can immediately serve turns), runs connection tests
+// concurrently, and commits all models in one transaction only if every
+// model passes.
+func (s *Models) CreateBatch(ctx context.Context, inputs []ModelInput) ([]Model, error) {
+	if len(inputs) == 0 {
+		return nil, &InvalidModelError{Problems: []string{"请至少选择一个模型"}}
+	}
+	if len(inputs) > maxBatchModels {
+		return nil, &InvalidModelError{Problems: []string{fmt.Sprintf("单次最多批量添加 %d 个模型", maxBatchModels)}}
+	}
+	validatedItems := make([]validated, len(inputs))
+	var problems []string
+	for i, in := range inputs {
+		if in.Rates == nil {
+			z := 0.0
+			in.Rates = &rateInput{Input: &z, CacheRead: &z, CacheWrite: &z, Output: &z, Search: &z}
+		}
+		if strings.TrimSpace(in.DisplayName) == "" {
+			if p, ok := preset(in.Provider); ok && strings.TrimSpace(in.Model) != "" {
+				in.DisplayName = p.DisplayName + "/" + strings.TrimSpace(in.Model)
+			}
+		}
+		v, err := validate(in)
+		if err != nil {
+			var inv *InvalidModelError
+			if errors.As(err, &inv) {
+				for _, p := range inv.Problems {
+					problems = append(problems, fmt.Sprintf("第 %d 项 (%s): %s", i+1, strings.TrimSpace(in.Model), p))
+				}
+			} else {
+				return nil, err
+			}
+			continue
+		}
+		if v.in.Key != "" && s.box == nil {
+			return nil, ErrMasterKeyMissing
+		}
+		validatedItems[i] = v
+	}
+	if len(problems) > 0 {
+		return nil, &InvalidModelError{Problems: problems}
+	}
+
+	errs := make([]error, len(validatedItems))
+	sem := make(chan struct{}, 8)
+	var wg sync.WaitGroup
+	for i, v := range validatedItems {
+		wg.Add(1)
+		go func(idx int, item validated) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			errs[idx] = s.test(ctx, item.in, item.in.Key)
+		}(i, v)
+	}
+	wg.Wait()
+
+	var failures []BatchItemFailure
+	for i, err := range errs {
+		if err == nil {
+			continue
+		}
+		var failed *TestFailedError
+		f := BatchItemFailure{
+			Index:       i,
+			Model:       validatedItems[i].in.Model,
+			DisplayName: validatedItems[i].in.DisplayName,
+		}
+		if errors.As(err, &failed) {
+			f.Category = failed.Category
+			f.Code = "model_test_failed"
+		} else {
+			f.Code = "test_error"
+		}
+		failures = append(failures, f)
+	}
+	if len(failures) > 0 {
+		return nil, &BatchTestError{Failures: failures}
+	}
+
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	created := make([]Model, 0, len(validatedItems))
+	for _, v := range validatedItems {
+		m, err := s.insertModelTx(ctx, tx, v)
+		if err != nil {
+			return nil, err
+		}
+		created = append(created, m)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	tv, err := s.Tavily(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range created {
+		created[i] = created[i].resolve(tv.Set)
+	}
+	return created, nil
 }
 
 // Update validates the edit, tests the connection with the new or the
@@ -537,6 +671,10 @@ func (s *Models) Delete(ctx context.Context, id int64) error {
 // SetTurn maps a turn kind to a rated model, or unmaps it when modelID is
 // nil.
 func (s *Models) SetTurn(ctx context.Context, kind TurnKind, modelID *int64, thinking bool) error {
+	// Analysis and exploration dialogue thinking are controlled by the reader (#306, #308).
+	if kind == TurnAnalysis || kind == TurnFollowup {
+		thinking = false
+	}
 	if modelID == nil {
 		_, err := s.db.Exec(ctx, "DELETE FROM turn_models WHERE kind = $1", kind)
 		return err

@@ -85,6 +85,8 @@ func (s *Server) assessPapers(ctx context.Context) {
 			}
 			return // tried again once one may be set up
 		}
+		// Site background paper difficulty assessment always runs with thinking off (#306).
+		turn = assistant.ApplyRunToggles(turn, assistant.AnalysisSettings{})
 		run := assistant.Run{Turn: turn, Now: s.opts.Now, Deadline: s.opts.RunDeadline}
 		scores, meta, err := assistant.Assess(ctx, run, assessmentInput(j, turn))
 		s.recordRun(ctx, 0, assistant.TurnAnalysis, turn, meta)

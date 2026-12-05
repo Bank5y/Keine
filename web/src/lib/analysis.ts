@@ -4,6 +4,7 @@
 
 import { track, type ToolActivity } from '@/lib/progress';
 import { placePath, type Place } from '@/lib/explorations';
+import { runToggleFields, type RunToggleOverrides } from '@/lib/run-toggles';
 
 // the three parts of an analysis (ADR 0012): title, concept and concept
 // explanation
@@ -151,10 +152,16 @@ export async function analyze(
   on: (e: AnalysisEvent) => void,
   signal: AbortSignal,
   question?: string,
+  opts?: RunToggleOverrides,
 ) {
   return postStream(
     placePath(place) + '/analysis',
-    { ...quote, length, ...(question ? { question } : {}) },
+    {
+      ...quote,
+      length,
+      ...(question ? { question } : {}),
+      ...runToggleFields(opts),
+    },
     on as (e: StreamEvent) => void,
     signal,
   );

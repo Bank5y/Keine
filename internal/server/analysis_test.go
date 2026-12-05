@@ -269,7 +269,7 @@ func mapModel(t *testing.T, a *app, fields map[string]any, thinking bool) {
 	t.Helper()
 	admin := a.admin()
 	body := map[string]any{
-		"format": "openai", "baseUrl": "https://model.example/v1", "key": "sk-test-0123456789", "model": "m-1", "displayName": "Flash", "rates": rates,
+		"format": "openai", "baseUrl": "https://model.example/v1", "key": "sk-test-0123456789", "model": "m-1", "displayName": "Flash", "rates": rates, "supportsThinking": thinking,
 	}
 	for k, v := range fields {
 		body[k] = v
@@ -747,6 +747,7 @@ func TestThinkingOnAllowsALongerAnswer(t *testing.T) {
 	m := newScriptedModel(texts(goodAnswer))
 	a := aiAppThinking(t, m, true)
 	bob := a.user("bob")
+	bob.mustOK(bob.do("PUT", "/api/me/analysis-settings", map[string]any{"webSearch": false, "thinking": true}))
 	id, lesson := analysisColumn(t, bob)
 
 	analyze(t, bob, id, lesson, agentQuote)
@@ -783,6 +784,7 @@ func TestReasoningShowsAsThinkingAndNeverStreamsAsText(t *testing.T) {
 	m := newScriptedModel(thinking(texts(cut(goodAnswer, 30)...), "先想一想任期", "再想想定义"))
 	a := aiAppThinking(t, m, true)
 	bob := a.user("bob")
+	bob.mustOK(bob.do("PUT", "/api/me/analysis-settings", map[string]any{"webSearch": false, "thinking": true}))
 	id, lesson := analysisColumn(t, bob)
 
 	events, _ := analyze(t, bob, id, lesson, agentQuote)

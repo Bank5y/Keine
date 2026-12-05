@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { ErrorBox, PageHead } from '@/components/common';
 import { AppearanceSection } from '@/components/appearance';
+import { AnalysisSettingsSection } from '@/components/analysis-settings';
 import { LookupModeSection } from '@/components/lookup-mode';
 import { OwnModelSection } from '@/components/own-model';
 import { api, ApiError } from '@/lib/api';
@@ -58,6 +59,7 @@ export function AccountView({ user }: { user: User }) {
           </Link>
         ) : null}
         {user.credits ? <Credits account={user.credits} /> : null}
+        <AnalysisSettingsSection />
         <AppearanceSection />
         <LookupModeSection translationApi={user.translationApi} />
         {user.ownModels?.enabled ? <OwnModelSection /> : null}

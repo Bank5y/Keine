@@ -490,3 +490,135 @@ func TestAdminFetchUpstreamModels(t *testing.T) {
 		t.Fatalf("unexpected error response: %s", errResp.body)
 	}
 }
+
+func TestAdminBatchCreatesModelsAndDefaultsZeroRates(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, withMasterKey(masterKey), withModel(newScriptedModel()))
+	admin := a.admin()
+	alice := a.user("alice")
+
+	reqBody := map[string]any{
+		"models": []map[string]any{
+			{
+				"format":           "openai_responses",
+				"provider":         "openai",
+				"baseUrl":          "https://api.openai.com/v1",
+				"key":              "sk-openai-batch-1234",
+				"model":            "gpt-5.4",
+				"displayName":      "OpenAI/gpt-5.4",
+				"contextWindow":    1050000,
+				"maxOutput":        128000,
+				"searchRoute":      "provider",
+				"supportsThinking": true,
+			},
+			{
+				"format":           "openai_responses",
+				"provider":         "openai",
+				"baseUrl":          "https://api.openai.com/v1",
+				"key":              "sk-openai-batch-1234",
+				"model":            "gpt-4.1",
+				"displayName":      "OpenAI/gpt-4.1",
+				"contextWindow":    1047576,
+				"maxOutput":        32768,
+				"searchRoute":      "provider",
+				"supportsThinking": false,
+				"rates":            rates,
+			},
+		},
+	}
+
+	expectError(t, alice.do("POST", "/api/admin/models/batch", reqBody), http.StatusForbidden, "forbidden")
+
+	res := admin.mustOK(admin.do("POST", "/api/admin/models/batch", reqBody)).json()
+	created := res["models"].([]any)
+	if len(created) != 2 {
+		t.Fatalf("expected 2 created models, got %d: %v", len(created), res)
+	}
+	first := created[0].(map[string]any)
+	if first["displayName"] != "OpenAI/gpt-5.4" || first["supportsThinking"] != true || first["keyLast4"] != "1234" {
+		t.Fatalf("unexpected first created model: %v", first)
+	}
+	zeroRates, ok := first["rates"].(map[string]any)
+	if !ok || zeroRates["input"] != 0.0 || zeroRates["output"] != 0.0 || zeroRates["search"] != 0.0 {
+		t.Fatalf("expected omitted batch rates to default to 0, got %v", first["rates"])
+	}
+
+	// Zero-rate model can be assigned to turns immediately
+	firstID := int(first["id"].(float64))
+	admin.mustOK(admin.do("PUT", "/api/admin/turns/report", map[string]any{"modelId": firstID, "thinking": true}))
+}
+
+func TestAdminBatchPartialFailureSavesNothing(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		if body["model"] == "bad-model" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"error":{"message":"upstream says: bad key sk-batch-secret"}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	a := newApp(t, withMasterKey(masterKey))
+	admin := a.admin()
+
+	resp := admin.do("POST", "/api/admin/models/batch", map[string]any{
+		"models": []map[string]any{
+			{
+				"format": "openai", "baseUrl": srv.URL + "/v1", "key": "sk-batch-secret",
+				"model": "good-model", "displayName": "Custom/good-model",
+			},
+			{
+				"format": "openai", "baseUrl": srv.URL + "/v1", "key": "sk-batch-secret",
+				"model": "bad-model", "displayName": "Custom/bad-model",
+			},
+		},
+	})
+	expectError(t, resp, http.StatusUnprocessableEntity, "batch_model_test_failed")
+	if strings.Contains(string(resp.body), "sk-batch-secret") || strings.Contains(string(resp.body), "upstream says") {
+		t.Fatalf("leaked key or raw upstream response: %s", resp.body)
+	}
+	errObj := resp.json()["error"].(map[string]any)
+	failures, ok := errObj["failures"].([]any)
+	if !ok || len(failures) != 1 {
+		t.Fatalf("expected 1 failure, got %v", errObj)
+	}
+	f0 := failures[0].(map[string]any)
+	if f0["index"] != 1.0 || f0["model"] != "bad-model" || f0["displayName"] != "Custom/bad-model" || f0["category"] != "auth" {
+		t.Fatalf("unexpected failure item: %v", f0)
+	}
+	if len(listModels(admin)["models"].([]any)) != 0 {
+		t.Fatalf("partial batch failure should not persist any models")
+	}
+}
+
+func TestTurnsRemoveThinkingForAnalysisAndFollowup(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, withMasterKey(masterKey), withModel(newScriptedModel()))
+	admin := a.admin()
+	id := addModel(t, admin, map[string]any{
+		"format": "openai", "provider": "deepseek", "key": "sk-deepseek-0123456789",
+		"model": "deepseek-chat", "displayName": "DeepSeek/deepseek-chat", "supportsThinking": true, "rates": rates,
+	})
+
+	for _, kind := range []string{"analysis", "followup", "report", "concept_index", "translation"} {
+		admin.mustOK(admin.do("PUT", "/api/admin/turns/"+kind, map[string]any{"modelId": id, "thinking": true}))
+	}
+	turns := listModels(admin)["turns"].(map[string]any)
+	for _, kind := range []string{"analysis", "followup"} {
+		if turns[kind].(map[string]any)["thinking"] != false {
+			t.Fatalf("expected %s thinking forced false, got %v", kind, turns[kind])
+		}
+	}
+	for _, kind := range []string{"report", "concept_index", "translation"} {
+		if turns[kind].(map[string]any)["thinking"] != true {
+			t.Fatalf("expected %s thinking true, got %v", kind, turns[kind])
+		}
+	}
+}

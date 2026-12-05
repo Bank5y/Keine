@@ -285,7 +285,8 @@ func TestAReportIsChargedAsAReport(t *testing.T) {
 func TestAReportThatMayCostMoreThanIsLeftDoesNotStart(t *testing.T) {
 	t.Parallel()
 	m := newScriptedModel(texts(goodAnswer))
-	a := aiApp(t, m)
+	a := newApp(t, withModel(m), withMasterKey(masterKey))
+	mapModel(t, a, map[string]any{"format": "anthropic", "searchRoute": "provider"}, false)
 	bob := a.user("bob")
 	_, _, exp := pinnedExploration(t, bob)
 	onPlan(t, a, bob, 1)

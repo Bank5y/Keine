@@ -101,7 +101,8 @@ func TestARunIsChargedAtTheRatesOfItsTime(t *testing.T) {
 func TestARunThatMayCostMoreThanIsLeftDoesNotStart(t *testing.T) {
 	t.Parallel()
 	m := newScriptedModel()
-	a := aiApp(t, m)
+	a := newApp(t, withModel(m), withMasterKey(masterKey))
+	mapModel(t, a, map[string]any{"format": "anthropic", "searchRoute": "provider"}, false)
 	bob := a.user("bob")
 	onPlan(t, a, bob, 1)
 	id, lesson := analysisColumn(t, bob)

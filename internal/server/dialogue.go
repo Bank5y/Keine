@@ -21,9 +21,23 @@ import (
 // errCreditsOut cancels a run that spent what its reader had left today.
 var errCreditsOut = errors.New("credits exhausted")
 
-// turnRequest is a question of the dialogue: its text and what it attaches.
+// turnRequest is a question of the dialogue: its text, attachments, and
+// per-turn web search / thinking toggles (#308).
 type turnRequest struct {
-	Question course.Question `json:"question"`
+	Question  course.Question `json:"question"`
+	WebSearch *bool           `json:"webSearch,omitempty"`
+	Thinking  *bool           `json:"thinking,omitempty"`
+}
+
+func runTogglesFrom(web, thinking *bool) assistant.AnalysisSettings {
+	out := assistant.DefaultAnalysisSettings()
+	if web != nil {
+		out.WebSearch = *web
+	}
+	if thinking != nil {
+		out.Thinking = *thinking
+	}
+	return out
 }
 
 func writeDialogueError(w http.ResponseWriter, r *http.Request, err error) bool {
@@ -71,7 +85,8 @@ func (s *Server) askTurn(w http.ResponseWriter, r *http.Request) {
 	if !writeDialogueError(w, r, err) {
 		return
 	}
-	if !s.converse(w, r, d, in.After, asked(in.Question), nil, runDescriptor{
+	toggles := runTogglesFrom(in.WebSearch, in.Thinking)
+	if !s.converse(w, r, d, in.After, asked(in.Question), nil, toggles, runDescriptor{
 		Kind:     runKindTurn,
 		NodeID:   nodeIDOfTurn(d, in.After),
 		Question: in.Question,
@@ -109,7 +124,8 @@ func (s *Server) openNode(w http.ResponseWriter, r *http.Request) {
 	if !writeDialogueError(w, r, err) {
 		return
 	}
-	s.converse(w, r, d, in.Fork, forked(in.Kind, in.Question), s.linksFor(user, d), runDescriptor{
+	toggles := runTogglesFrom(in.WebSearch, in.Thinking)
+	s.converse(w, r, d, in.Fork, forked(in.Kind, in.Question), s.linksFor(user, d), toggles, runDescriptor{
 		Kind:       runKindNode,
 		ForkTurnID: in.Fork,
 		NodeKind:   in.Kind,
@@ -139,6 +155,13 @@ func (s *Server) retryTurn(w http.ResponseWriter, r *http.Request) {
 		writeDialogueError(w, r, course.ErrTurnNotFound)
 		return
 	}
+	var in struct {
+		WebSearch *bool `json:"webSearch,omitempty"`
+		Thinking  *bool `json:"thinking,omitempty"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
 	user := currentUser(r)
 	d, err := s.courses.ExplorationDetail(r.Context(), user, id)
 	if !writeDialogueError(w, r, err) {
@@ -165,7 +188,8 @@ func (s *Server) retryTurn(w http.ResponseWriter, r *http.Request) {
 	if target.Turn.ParentID == nil {
 		links = s.linksFor(user, d)
 	}
-	s.converse(w, r, d, before, askedIn(target.Turn), links, runDescriptor{
+	toggles := runTogglesFrom(in.WebSearch, in.Thinking)
+	s.converse(w, r, d, before, askedIn(target.Turn), links, toggles, runDescriptor{
 		Kind:        runKindRetry,
 		NodeID:      target.Node.ID,
 		RetryTurnID: turnID,
@@ -247,7 +271,7 @@ func lessonIDOfKey(c course.Detail, key string) int64 {
 // executes in a background goroutine decoupled from the HTTP connection,
 // buffering SSE events for replay/reconnect, and streams to w until done
 // or the client disconnects.
-func (s *Server) converse(w http.ResponseWriter, r *http.Request, d course.ExplorationDetail, after int64, q assistant.Asked, links *answerLinks, desc runDescriptor, save keep, check func() error) bool {
+func (s *Server) converse(w http.ResponseWriter, r *http.Request, d course.ExplorationDetail, after int64, q assistant.Asked, links *answerLinks, toggles assistant.AnalysisSettings, desc runDescriptor, save keep, check func() error) bool {
 	ctx := r.Context()
 	user := currentUser(r)
 	if check != nil && !writeDialogueError(w, r, check()) {
@@ -257,6 +281,7 @@ func (s *Server) converse(w http.ResponseWriter, r *http.Request, d course.Explo
 	if !writeOwnModelError(w, r, err) {
 		return false
 	}
+	turn = assistant.ApplyRunToggles(turn, toggles)
 	chain, ok := d.Chain(after)
 	if !ok || len(chain) == 0 {
 		writeDialogueError(w, r, course.ErrTurnNotFound)

@@ -83,6 +83,20 @@ func (s *Server) createModel(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, m)
 }
 
+func (s *Server) createModelsBatch(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Models []assistant.ModelInput `json:"models"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	models, err := s.models.CreateBatch(r.Context(), in.Models)
+	if !writeModelError(w, r, err) {
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"models": models})
+}
+
 func (s *Server) fetchAdminModels(w http.ResponseWriter, r *http.Request) {
 	var in assistant.FetchModelsInput
 	if !readJSON(w, r, &in) {
@@ -153,11 +167,25 @@ func writeModelError(w http.ResponseWriter, r *http.Request, err error) bool {
 	var invalid *assistant.InvalidModelError
 	var failed *assistant.TestFailedError
 	var fetchFailed *assistant.FetchFailedError
+	var batchFailed *assistant.BatchTestError
 	switch {
 	case err == nil:
 		return true
 	case errors.As(err, &invalid):
 		writeProblems(w, http.StatusBadRequest, "invalid_model", "模型配置不完整", invalid.Problems)
+	case errors.As(err, &batchFailed):
+		out := make([]assistant.BatchItemFailure, len(batchFailed.Failures))
+		for i, f := range batchFailed.Failures {
+			msg := testFailureMessages[f.Category]
+			if msg == "" {
+				msg = "测试连接没通过"
+			}
+			f.Message = msg
+			out[i] = f
+		}
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": apiError{
+			Code: "batch_model_test_failed", Message: "部分模型连通性测试未通过，未保存任何模型", Failures: out,
+		}})
 	case errors.As(err, &failed) && failed.Tavily:
 		slog.Warn("tavily test search failed", "err", failed.Cause)
 		msg, ok := tavilyFailures[failed.Category]
