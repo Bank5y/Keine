@@ -266,16 +266,76 @@ func lessonIDOfKey(c course.Detail, key string) int64 {
 	return 0
 }
 
+// preparedDialogue holds the validated model turn, credits account, workspace,
+// and assembled prompt messages shared by createFreeExploration and converse.
+type preparedDialogue struct {
+	turn    assistant.Turn
+	account credits.Account
+	ws      *assistant.Workspace
+	msgs    []assistant.Message
+}
+
+func (s *Server) prepareDialogueRun(
+	w http.ResponseWriter, r *http.Request, user auth.User,
+	toggles assistant.AnalysisSettings, tooLongMsg string,
+	build func(turn assistant.Turn) (*assistant.Workspace, []assistant.Message, error),
+) (preparedDialogue, bool) {
+	ctx := r.Context()
+	turn, err := s.readerTurn(ctx, user.ID, assistant.TurnFollowup)
+	if !writeOwnModelError(w, r, err) {
+		return preparedDialogue{}, false
+	}
+	turn = assistant.ApplyRunToggles(turn, toggles)
+	ws, msgs, err := build(turn)
+	if !writeDialogueError(w, r, err) {
+		return preparedDialogue{}, false
+	}
+	if assistant.EstimateMessages(msgs) > assistant.LimitsOf(turn).Input {
+		writeError(w, http.StatusUnprocessableEntity, "context_too_long", tooLongMsg)
+		return preparedDialogue{}, false
+	}
+	// a turn of the dialogue is not estimated: some credits left is enough (#123)
+	account, err := s.credits.Account(ctx, user.ID)
+	if err != nil {
+		writeInternal(w, r, err)
+		return preparedDialogue{}, false
+	}
+	if turn.Own {
+		// the reader's own model is not charged (ADR 0010)
+		account.Remaining = nil
+	}
+	if account.Remaining != nil && *account.Remaining <= 0 {
+		writeCreditsError(w, r, &credits.InsufficientError{Remaining: *account.Remaining})
+		return preparedDialogue{}, false
+	}
+	return preparedDialogue{turn: turn, account: account, ws: ws, msgs: msgs}, true
+}
+
+// dialogueLaunch bundles everything launchDialogueRun needs to start and stream
+// a background exploration dialogue execution.
+type dialogueLaunch struct {
+	user        auth.User
+	detail      course.ExplorationDetail
+	lessonID    int64
+	prep        preparedDialogue
+	tools       []assistant.Tool
+	linker      assistant.Linker
+	asked       assistant.Asked
+	links       *answerLinks
+	desc        runDescriptor
+	gateLeave   func()
+	beforeStart func(*dialogueRun)
+	save        keep
+}
+
 // createFreeExploration creates a new free exploration immediately upon the
 // reader's first question (in the specified project or the user's built-in
 // 「默认」 project) and streams its first answer as a background dialogue run
 // (#309, ADR 0019).
 func (s *Server) createFreeExploration(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		ProjectID int64           `json:"projectId,omitempty"`
-		Question  course.Question `json:"question"`
-		WebSearch *bool           `json:"webSearch,omitempty"`
-		Thinking  *bool           `json:"thinking,omitempty"`
+		turnRequest
+		ProjectID int64 `json:"projectId,omitempty"`
 	}
 	if !readJSON(w, r, &in) {
 		return
@@ -293,33 +353,18 @@ func (s *Server) createFreeExploration(w http.ResponseWriter, r *http.Request) {
 	if err := s.courses.CheckExplorationProject(ctx, user, in.ProjectID); !writeExplorationError(w, r, err) {
 		return
 	}
-	turn, err := s.readerTurn(ctx, user.ID, assistant.TurnFollowup)
-	if !writeOwnModelError(w, r, err) {
-		return
-	}
-	toggles := runTogglesFrom(in.WebSearch, in.Thinking)
-	turn = assistant.ApplyRunToggles(turn, toggles)
-
-	ws, err := s.workspaceAt(ctx, user, 0, nil)
-	if !writeDialogueError(w, r, err) {
-		return
-	}
 	q := asked(in.Question)
-	msgs := assistant.FollowupContext{Free: true, Files: ws.Manifest()}.Messages(q)
-	if assistant.EstimateMessages(msgs) > assistant.LimitsOf(turn).Input {
-		writeError(w, http.StatusUnprocessableEntity, "context_too_long", "这个问题太长，模型容纳不下，请精简后再试。")
-		return
-	}
-	account, err := s.credits.Account(ctx, user.ID)
-	if err != nil {
-		writeInternal(w, r, err)
-		return
-	}
-	if turn.Own {
-		account.Remaining = nil
-	}
-	if account.Remaining != nil && *account.Remaining <= 0 {
-		writeCreditsError(w, r, &credits.InsufficientError{Remaining: *account.Remaining})
+	prep, ok := s.prepareDialogueRun(w, r, user, runTogglesFrom(in.WebSearch, in.Thinking),
+		"这个问题太长，模型容纳不下，请精简后再试。",
+		func(_ assistant.Turn) (*assistant.Workspace, []assistant.Message, error) {
+			ws, err := s.workspaceAt(ctx, user, 0, nil)
+			if err != nil {
+				return nil, nil, err
+			}
+			return ws, assistant.FollowupContext{Free: true, Files: ws.Manifest()}.Messages(q), nil
+		},
+	)
+	if !ok {
 		return
 	}
 	gateLeave, err := s.runs.EnterDialogue(user.ID, 0)
@@ -333,22 +378,23 @@ func (s *Server) createFreeExploration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("X-Exploration-Id", strconv.FormatInt(d.ID, 10))
-	desc := runDescriptor{
-		Kind:     runKindTurn,
-		NodeID:   mainNodeID,
-		Question: in.Question,
-	}
-	s.launchDialogueRun(w, r, user, d, 0, turn, account, nil, nil, ws, msgs, q, nil, desc, gateLeave,
-		func(bgRun *dialogueRun) {
+	s.launchDialogueRun(w, r, dialogueLaunch{
+		user:      user,
+		detail:    d,
+		prep:      prep,
+		asked:     q,
+		desc:      runDescriptor{Kind: runKindTurn, NodeID: mainNodeID, Question: in.Question},
+		gateLeave: gateLeave,
+		beforeStart: func(bgRun *dialogueRun) {
 			_ = bgRun.publish("exploration", map[string]any{
 				"exploration": explorationView{d, in.Question.Text},
 				"run":         bgRun.summary(),
 			})
 		},
-		func(ctx context.Context, reply string, meta turnMeta, files []course.NewTurnFile) (any, error) {
+		save: func(ctx context.Context, reply string, meta turnMeta, files []course.NewTurnFile) (any, error) {
 			return s.courses.AddFirstTurn(ctx, user, d.ID, mainNodeID, course.NewTurn{Question: in.Question, Reply: reply, Meta: meta, Files: files})
 		},
-	)
+	})
 }
 
 // converse runs a turn of the dialogue after turn `after` (ADR 0008,
@@ -365,11 +411,6 @@ func (s *Server) converse(w http.ResponseWriter, r *http.Request, d course.Explo
 	if check != nil && !writeDialogueError(w, r, check()) {
 		return false
 	}
-	turn, err := s.readerTurn(ctx, user.ID, assistant.TurnFollowup)
-	if !writeOwnModelError(w, r, err) {
-		return false
-	}
-	turn = assistant.ApplyRunToggles(turn, toggles)
 	var chain []course.Turn
 	if after == 0 && d.IsFree() {
 		chain = nil
@@ -381,30 +422,18 @@ func (s *Server) converse(w http.ResponseWriter, r *http.Request, d course.Explo
 			return false
 		}
 	}
-	ws, err := s.workspaceAt(ctx, user, d.ID, chain)
-	if !writeDialogueError(w, r, err) {
-		return false
-	}
-	msgs, err := s.followupMessages(ctx, user, d, chain, q, ws.Manifest())
-	if !writeDialogueError(w, r, err) {
-		return false
-	}
-	if assistant.EstimateMessages(msgs) > assistant.LimitsOf(turn).Input {
-		writeError(w, http.StatusUnprocessableEntity, "context_too_long", "这个节点的对话太长，模型容纳不下。可以在更早的一轮上开一个节点，从那里接着问。")
-		return false
-	}
-	// a turn of the dialogue is not estimated: some credits left is enough (#123)
-	account, err := s.credits.Account(ctx, user.ID)
-	if err != nil {
-		writeInternal(w, r, err)
-		return false
-	}
-	if turn.Own {
-		// the reader's own model is not charged (ADR 0010)
-		account.Remaining = nil
-	}
-	if account.Remaining != nil && *account.Remaining <= 0 {
-		writeCreditsError(w, r, &credits.InsufficientError{Remaining: *account.Remaining})
+	prep, ok := s.prepareDialogueRun(w, r, user, toggles,
+		"这个节点的对话太长，模型容纳不下。可以在更早的一轮上开一个节点，从那里接着问。",
+		func(_ assistant.Turn) (*assistant.Workspace, []assistant.Message, error) {
+			ws, err := s.workspaceAt(ctx, user, d.ID, chain)
+			if err != nil {
+				return nil, nil, err
+			}
+			msgs, err := s.followupMessages(ctx, user, d, chain, q, ws.Manifest())
+			return ws, msgs, err
+		},
+	)
+	if !ok {
 		return false
 	}
 	// the run reads the course, or the paper, it is on, and links its
@@ -439,35 +468,45 @@ func (s *Server) converse(w http.ResponseWriter, r *http.Request, d course.Explo
 	if !writeRunError(w, r, err) {
 		return false
 	}
-	return s.launchDialogueRun(w, r, user, d, lessonID, turn, account, tools, linker, ws, msgs, q, links, desc, gateLeave, nil, save)
+	return s.launchDialogueRun(w, r, dialogueLaunch{
+		user:      user,
+		detail:    d,
+		lessonID:  lessonID,
+		prep:      prep,
+		tools:     tools,
+		linker:    linker,
+		asked:     q,
+		links:     links,
+		desc:      desc,
+		gateLeave: gateLeave,
+		save:      save,
+	})
 }
 
-func (s *Server) launchDialogueRun(
-	w http.ResponseWriter, r *http.Request, user auth.User,
-	d course.ExplorationDetail, lessonID int64,
-	turn assistant.Turn, account credits.Account,
-	tools []assistant.Tool, linker assistant.Linker, ws *assistant.Workspace,
-	msgs []assistant.Message, q assistant.Asked, links *answerLinks,
-	desc runDescriptor, gateLeave func(), beforeStart func(*dialogueRun), save keep,
-) bool {
+func (s *Server) launchDialogueRun(w http.ResponseWriter, r *http.Request, in dialogueLaunch) bool {
+	d := in.detail
+	turn := in.prep.turn
+	account := in.prep.account
+	ws := in.prep.ws
+
 	runCtx, cancel := context.WithCancelCause(s.runCtx)
 	bgRun := &dialogueRun{
 		id:               newRunID(),
-		userID:           user.ID,
+		userID:           in.user.ID,
 		explorationID:    d.ID,
 		explorationTitle: d.Title,
 		source:           d.Source,
 		courseID:         d.CourseID,
-		lessonID:         lessonID,
+		lessonID:         in.lessonID,
 		paperID:          d.PaperID,
-		desc:             desc,
+		desc:             in.desc,
 		startedAt:        s.opts.Now(),
 		cancel:           cancel,
 		status:           runStatusRunning,
 		subs:             map[chan struct{}]struct{}{},
 	}
-	if beforeStart != nil {
-		beforeStart(bgRun)
+	if in.beforeStart != nil {
+		in.beforeStart(bgRun)
 	}
 	s.dialogueRuns.start(bgRun)
 
@@ -477,7 +516,7 @@ func (s *Server) launchDialogueRun(
 	}
 	run := assistant.Run{
 		Turn:        turn,
-		Tools:       append(append(tools, ws.Tools()...), s.opts.ExtraTools...),
+		Tools:       append(append(in.tools, ws.Tools()...), s.opts.ExtraTools...),
 		Web:         turn.Web,
 		Now:         s.opts.Now,
 		Deadline:    deadline,
@@ -494,20 +533,20 @@ func (s *Server) launchDialogueRun(
 	s.runningBG.Add(1)
 	go func() {
 		defer s.runningBG.Done()
-		defer gateLeave()
+		defer in.gateLeave()
 		defer cancel(nil)
 
-		out, meta, err := assistant.Followup(runCtx, run, msgs, assistant.Sink{
+		out, meta, err := assistant.Followup(runCtx, run, in.prep.msgs, assistant.Sink{
 			Delta:    func(d assistant.Delta) error { return bgRun.publish("delta", d) },
 			Activity: func(a assistant.Activity) error { return bgRun.publish("activity", a) },
-		}, linker)
+		}, in.linker)
 		reply := out.Text
 		keepCtx := context.WithoutCancel(s.runCtx)
-		s.recordRun(keepCtx, user.ID, assistant.TurnFollowup, turn, meta)
+		s.recordRun(keepCtx, in.user.ID, assistant.TurnFollowup, turn, meta)
 		tm := newTurnMeta(turn, assistant.FollowupPromptFor(d.PaperID != 0, d.IsFree()), meta)
-		tm.NodeNote = q.Note
-		if links != nil {
-			tm.CourseLinks, tm.PaperLinks = links.chosen(out.Links)
+		tm.NodeNote = in.asked.Note
+		if in.links != nil {
+			tm.CourseLinks, tm.PaperLinks = in.links.chosen(out.Links)
 		}
 		code := ""
 		status := runStatusDone
@@ -531,9 +570,9 @@ func (s *Server) launchDialogueRun(
 				tm.Interrupted = course.InterruptedFailed
 			}
 		}
-		kept, kerr := save(keepCtx, reply, tm, toNewTurnFiles(ws.Changes()))
+		kept, kerr := in.save(keepCtx, reply, tm, toNewTurnFiles(ws.Changes()))
 		if kerr != nil {
-			slog.Error("turn not kept", "user", user.ID, "err", kerr)
+			slog.Error("turn not kept", "user", in.user.ID, "err", kerr)
 			ev := runError(assistant.CodeProviderError, false)
 			_ = bgRun.publish("error", ev)
 			msg, _ := ev["message"].(string)

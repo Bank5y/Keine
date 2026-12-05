@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/Bank5y/keine/internal/assistant"
 	"github.com/Bank5y/keine/internal/course"
 )
@@ -455,5 +457,101 @@ func TestFreeExplorationHonorsWebSearchAndThinkingToggles(t *testing.T) {
 	c1 := m.calls()[1]
 	if c1.Thinking || !slices.ContainsFunc(c1.Tools, func(ts assistant.ToolSpec) bool { return ts.Name == "web_search" }) {
 		t.Fatalf("free run 2 mismatch: thinking=%v tools=%v", c1.Thinking, toolNames(c1))
+	}
+}
+
+func TestFreeExplorationCustomProjectDefaultImmutabilityAndEmptyReport(t *testing.T) {
+	t.Parallel()
+	m := newScriptedModel(
+		texts("归入自定义项目的自由探索回答。"),
+		texts("归入默认项目的自由探索回答。"),
+	)
+	a := aiApp(t, m)
+	bob := a.user("bob")
+	alice := a.user("alice")
+
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, a.dbURL)
+	if err != nil {
+		t.Fatalf("connect db: %v", err)
+	}
+	defer conn.Close(ctx)
+
+	var bobID, aliceID int64
+	if err := conn.QueryRow(ctx, "SELECT id FROM users WHERE username = 'bob'").Scan(&bobID); err != nil {
+		t.Fatalf("lookup bob: %v", err)
+	}
+	if err := conn.QueryRow(ctx, "SELECT id FROM users WHERE username = 'alice'").Scan(&aliceID); err != nil {
+		t.Fatalf("lookup alice: %v", err)
+	}
+
+	// Create a custom project for bob and verify POST /api/explorations/free honors projectId.
+	var customProjID int64
+	if err := conn.QueryRow(ctx, `INSERT INTO exploration_projects (user_id, name, is_default) VALUES ($1, '体系结构调研', false) RETURNING id`, bobID).Scan(&customProjID); err != nil {
+		t.Fatalf("insert custom project: %v", err)
+	}
+	events, res := postEvents(t, bob, "/api/explorations/free", map[string]any{
+		"projectId": customProjID,
+		"question":  question("自定义项目里的自由探索"),
+	})
+	expectStatus(t, res, http.StatusOK)
+	if last := lastEvent(t, events); last.name != "done" {
+		t.Fatalf("custom project exploration failed: %+v", last)
+	}
+	var customExpID int
+	for _, ev := range events {
+		if ev.name == "exploration" {
+			exp := ev.data["exploration"].(map[string]any)
+			customExpID = int(exp["id"].(float64))
+			if int64(exp["projectId"].(float64)) != customProjID || exp["projectName"] != "体系结构调研" {
+				t.Fatalf("unexpected custom project metadata: %+v", exp)
+			}
+		}
+	}
+	if d := detail(t, bob, customExpID); int64(d["projectId"].(float64)) != customProjID || d["projectName"] != "体系结构调研" {
+		t.Fatalf("GET detail custom project mismatch: %+v", d)
+	}
+	// Another user cannot create an exploration in bob's custom project.
+	expectError(t, alice.do("POST", "/api/explorations/free", map[string]any{
+		"projectId": customProjID,
+		"question":  question("跨用户访问项目"),
+	}), http.StatusNotFound, "project_not_found")
+
+	// Create a default-project exploration for alice, then verify DB protects the built-in 「默认」 project.
+	aliceEvents, aliceRes := postEvents(t, alice, "/api/explorations/free", map[string]any{
+		"question": question("默认项目不可变测试"),
+	})
+	expectStatus(t, aliceRes, http.StatusOK)
+	if last := lastEvent(t, aliceEvents); last.name != "done" {
+		t.Fatalf("alice free exploration failed: %+v", last)
+	}
+	var defaultProjID int64
+	if err := conn.QueryRow(ctx, `SELECT id FROM exploration_projects WHERE user_id = $1 AND is_default = true`, aliceID).Scan(&defaultProjID); err != nil {
+		t.Fatalf("default project missing: %v", err)
+	}
+	if _, err := conn.Exec(ctx, `UPDATE exploration_projects SET name = '已改名' WHERE id = $1`, defaultProjID); err == nil {
+		t.Fatal("expected DB to reject renaming default exploration project")
+	}
+	if _, err := conn.Exec(ctx, `UPDATE exploration_projects SET is_default = false WHERE id = $1`, defaultProjID); err == nil {
+		t.Fatal("expected DB to reject demoting default exploration project")
+	}
+	if _, err := conn.Exec(ctx, `DELETE FROM exploration_projects WHERE id = $1`, defaultProjID); err == nil {
+		t.Fatal("expected DB to reject deleting default exploration project directly")
+	}
+
+	// Zero-turn exploration report returns dedicated 400 exploration_empty.
+	var emptyExpID int64
+	if err := conn.QueryRow(ctx, `INSERT INTO explorations (user_id, project_id, quote, title, concept, explanation, snapshot)
+		VALUES ($1, $2, '', '空探索', '', '', '{}'::jsonb) RETURNING id`, bobID, customProjID).Scan(&emptyExpID); err != nil {
+		t.Fatalf("seed empty exploration: %v", err)
+	}
+	if _, err := conn.Exec(ctx, `INSERT INTO exploration_nodes (exploration_id, kind, name) VALUES ($1, 'main', '空探索')`, emptyExpID); err != nil {
+		t.Fatalf("seed main node: %v", err)
+	}
+	expectError(t, bob.do("POST", fmt.Sprintf("/api/explorations/%d/reports", emptyExpID), nil), http.StatusBadRequest, "exploration_empty")
+
+	// Deleting a user still cascades cleanly across explorations and the default project.
+	if _, err := conn.Exec(ctx, `DELETE FROM users WHERE id = $1`, aliceID); err != nil {
+		t.Fatalf("deleting user with free exploration and default project failed: %v", err)
 	}
 }

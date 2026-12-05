@@ -205,8 +205,8 @@ export const getExploration = (id: number) => api<ExplorationDetail>('GET', `/ap
 export const renameExploration = (id: number, title: string) =>
   api<ExplorationDetail>('PATCH', `/api/explorations/${id}`, { title });
 
-export const getRecentExplorations = (limit = 5) =>
-  api<{ explorations: RecentExploration[] }>('GET', `/api/explorations/recent?limit=${limit}`).then((r) => r.explorations ?? []);
+export const getRecentExplorations = () =>
+  api<{ explorations: RecentExploration[] }>('GET', '/api/explorations/recent').then((r) => r.explorations ?? []);
 
 export const deleteExploration = (id: number) => api<void>('DELETE', `/api/explorations/${id}`);
 

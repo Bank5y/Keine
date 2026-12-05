@@ -31,19 +31,19 @@ const (
 	// free exploration title.
 	MaxExplorationTitleRunes = 80
 	freeTitleTruncateRunes   = 40
-	DefaultRecentLimit       = 5
-	MaxRecentLimit           = 20
+	// RecentExplorationsLimit is the fixed number of entries shown in 「最近探索」.
+	RecentExplorationsLimit = 5
 )
 
 var (
 	// ErrProjectNotFound: the exploration project does not exist for this user.
 	ErrProjectNotFound = errors.New("exploration project not found")
-	// ErrDefaultProjectProtected: the built-in 「默认」 project cannot be renamed or deleted.
-	ErrDefaultProjectProtected = errors.New("default exploration project is protected")
 	// ErrInvalidTitle: the exploration title is empty or exceeds MaxExplorationTitleRunes.
 	ErrInvalidTitle = errors.New("invalid exploration title")
 	// ErrCannotRenameExploration: only free explorations support manual renaming.
 	ErrCannotRenameExploration = errors.New("only free explorations can be renamed")
+	// ErrEmptyExploration: the exploration has no persisted turns yet (e.g. first turn still streaming).
+	ErrEmptyExploration = errors.New("exploration has no turns")
 )
 
 // ExplorationProject is one user's free-exploration project (#309, ADR 0019).
@@ -111,12 +111,6 @@ func ValidateExplorationTitle(raw string) (string, error) {
 type execQuerier interface {
 	querier
 	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
-}
-
-// EnsureDefaultProject returns viewer's built-in immutable 「默认」 project,
-// creating it lazily on first use.
-func (s *Service) EnsureDefaultProject(ctx context.Context, viewer auth.User) (ExplorationProject, error) {
-	return ensureDefaultProject(ctx, s.db, viewer.ID)
 }
 
 func ensureDefaultProject(ctx context.Context, q execQuerier, userID int64) (ExplorationProject, error) {
@@ -296,15 +290,10 @@ func (s *Service) RenameExploration(ctx context.Context, viewer auth.User, id in
 	return s.ExplorationDetail(ctx, viewer, id)
 }
 
-// RecentExplorations lists viewer's most recently active explorations across
-// free, course, and paper sources, ordered by active_at descending (#309).
-func (s *Service) RecentExplorations(ctx context.Context, viewer auth.User, limit int) ([]RecentExploration, error) {
-	if limit <= 0 {
-		limit = DefaultRecentLimit
-	}
-	if limit > MaxRecentLimit {
-		limit = MaxRecentLimit
-	}
+// RecentExplorations lists viewer's fixed top-5 most recently active
+// explorations across free, course, and paper sources, ordered by active_at
+// descending (#309).
+func (s *Service) RecentExplorations(ctx context.Context, viewer auth.User) ([]RecentExploration, error) {
 	rows, err := s.db.Query(ctx, `
 		SELECT e.id,
 		       coalesce(e.course_id, 0),
@@ -326,7 +315,7 @@ func (s *Service) RecentExplorations(ctx context.Context, viewer auth.User, limi
 		LEFT JOIN exploration_projects ep ON ep.id = e.project_id
 		WHERE e.user_id = $1
 		ORDER BY e.active_at DESC, e.id DESC
-		LIMIT $2`, viewer.ID, limit)
+		LIMIT $2`, viewer.ID, RecentExplorationsLimit)
 	if err != nil {
 		return nil, err
 	}

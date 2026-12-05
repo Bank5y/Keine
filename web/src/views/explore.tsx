@@ -25,7 +25,7 @@ import { Dialog } from '@/components/ui/dialog';
 import { MAX_QUESTION } from '@/lib/analysis';
 import { ApiError } from '@/lib/api';
 import { parseExploreNodeParam } from '@/lib/background-tasks';
-import { notifyBackgroundRunActivity } from '@/lib/background-tasks-store';
+import { notifyBackgroundRunActivity, useBackgroundTasks } from '@/lib/background-tasks-store';
 import { startFreeExploration } from '@/lib/dialogue';
 import type { DialogueRunSummary } from '@/lib/dialogue-runs';
 import {
@@ -91,10 +91,16 @@ export function ExploreView({ path }: { path: string }) {
   const [renameError, setRenameError] = useState('');
   const [renameBusy, setRenameBusy] = useState(false);
   const [deleting, setDeleting] = useState<{ id: number; title: string; source: ExplorationSource } | null>(null);
+  const bgTasks = useBackgroundTasks();
+  const finishedRunsKey = bgTasks.runs
+    .filter((r) => r.status !== 'running')
+    .map((r) => `${r.id}:${r.status}`)
+    .join('|');
+  const prevFinishedRunsKey = useRef<string | null>(null);
 
   const refreshRecent = async () => {
     try {
-      const items = await getRecentExplorations(RECENT_EXPLORATIONS_LIMIT);
+      const items = await getRecentExplorations();
       setRecent(items);
     } catch {
       // keep existing sidebar state on transient error
@@ -106,6 +112,19 @@ export function ExploreView({ path }: { path: string }) {
   useEffect(() => {
     void refreshRecent();
   }, []);
+
+  // Re-sync 「最近探索」 whenever any background exploration run settles.
+  useEffect(() => {
+    if (!bgTasks.initialized) return;
+    if (prevFinishedRunsKey.current == null) {
+      prevFinishedRunsKey.current = finishedRunsKey;
+      return;
+    }
+    if (prevFinishedRunsKey.current !== finishedRunsKey) {
+      prevFinishedRunsKey.current = finishedRunsKey;
+      void refreshRecent();
+    }
+  }, [bgTasks.initialized, finishedRunsKey]);
 
   // Close mobile drawer on route change or Escape.
   useEffect(() => {
@@ -141,6 +160,7 @@ export function ExploreView({ path }: { path: string }) {
       return undefined;
     }
     let alive = true;
+    setDetail(null);
     setActiveInitialRun(null);
     setDetailError(null);
     setDetailLoading(true);
@@ -234,13 +254,14 @@ export function ExploreView({ path }: { path: string }) {
     void refreshRecent();
   };
 
+  const activeDetail = activeId != null && detail != null && detail.id === activeId ? detail : null;
   const mobileTitle = route.kind === 'library'
     ? '资源库'
     : route.kind === 'exploration'
-      ? detail?.title || '探索'
+      ? activeDetail?.title || '探索'
       : '新探索';
 
-  const originLink = detail ? originLinkFor(detail) : null;
+  const originLink = activeDetail ? originLinkFor(activeDetail) : null;
 
   return (
     <div className={cn('exp-ws', !narrow && sidebarCollapsed && 'side-collapsed', narrow && drawerOpen && 'mobile-drawer-open')}>
@@ -419,37 +440,37 @@ export function ExploreView({ path }: { path: string }) {
             <BlankExploreLanding onCreated={handleCreatedFree} />
           ) : route.kind === 'library' ? (
             <ExploreLibraryPlaceholder />
-          ) : detailLoading ? (
+          ) : detailError ? (
+            <div className="exp-canvas-state">
+              <p className="exp-canvas-error">{detailError}</p>
+              <Button onClick={() => navigate('/explore')}>开始新探索</Button>
+            </div>
+          ) : detailLoading || !activeDetail ? (
             <div className="exp-canvas-state">
               <Loader2 className="spin" aria-hidden />
               <span>正在加载探索…</span>
             </div>
-          ) : detailError || !detail ? (
-            <div className="exp-canvas-state">
-              <p className="exp-canvas-error">{detailError || '探索不存在。'}</p>
-              <Button onClick={() => navigate('/explore')}>开始新探索</Button>
-            </div>
           ) : narrow ? (
             <EmbeddedExplorationPage
-              detail={detail}
+              detail={activeDetail}
               initialNodeId={nodeParam}
               initialRun={activeInitialRun}
               originLink={originLink}
               onDetail={handleDetailChange}
-              onRename={() => openRename({ id: detail.id, title: detail.title })}
+              onRename={() => openRename({ id: activeDetail.id, title: activeDetail.title })}
               onDeleted={handleMobileDeleted}
             />
           ) : (
             <ExplorationDialogue
-              detail={detail}
+              detail={activeDetail}
               initialNodeId={nodeParam}
               initialRun={activeInitialRun}
               embedded
               originLink={originLink}
               onDetail={handleDetailChange}
               onPreviewOpenChange={handlePreviewOpenChange}
-              onRename={() => openRename({ id: detail.id, title: detail.title })}
-              onDelete={() => setDeleting({ id: detail.id, title: detail.title, source: detail.source ?? 'free' })}
+              onRename={() => openRename({ id: activeDetail.id, title: activeDetail.title })}
+              onDelete={() => setDeleting({ id: activeDetail.id, title: activeDetail.title, source: activeDetail.source ?? 'free' })}
             />
           )}
         </section>
@@ -486,7 +507,7 @@ export function ExploreView({ path }: { path: string }) {
         onConfirm={confirmDelete}
         onClose={() => setDeleting(null)}
       >
-        整个探索对话、工作区文件和探索报告都会一起删除，无法恢复。
+        整个探索对话、探索文件和探索报告都会一起删除，无法恢复。
       </Confirm>
     </div>
   );

@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
-	"strconv"
 	"sync"
 	"time"
 
@@ -173,12 +172,12 @@ func writeExplorationError(w http.ResponseWriter, r *http.Request, err error) bo
 		writeError(w, http.StatusBadRequest, "question_too_long", "问题太长，请精简后再试。")
 	case errors.Is(err, course.ErrProjectNotFound):
 		writeError(w, http.StatusNotFound, "project_not_found", "探索项目不存在。")
-	case errors.Is(err, course.ErrDefaultProjectProtected):
-		writeError(w, http.StatusBadRequest, "default_project_protected", "默认项目不可修改或删除。")
 	case errors.Is(err, course.ErrInvalidTitle):
 		writeError(w, http.StatusBadRequest, "invalid_title", "标题不能为空，且不超过 80 个字符。")
 	case errors.Is(err, course.ErrCannotRenameExploration):
 		writeError(w, http.StatusBadRequest, "cannot_rename_exploration", "只有自由探索支持手动重命名。")
+	case errors.Is(err, course.ErrEmptyExploration):
+		writeError(w, http.StatusBadRequest, "exploration_empty", "探索还没有已完成的对话轮次，暂时无法生成报告。")
 	default:
 		return writeAnnotationError(w, r, err)
 	}
@@ -284,16 +283,10 @@ func (s *Server) renameExploration(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, explorationView{d, firstQuestion(d)})
 }
 
-// recentExplorations lists the reader's most recently active explorations
-// across free, course, and paper sources (#309).
+// recentExplorations lists the reader's fixed top-5 most recently active
+// explorations across free, course, and paper sources (#309).
 func (s *Server) recentExplorations(w http.ResponseWriter, r *http.Request) {
-	limit := course.DefaultRecentLimit
-	if raw := r.URL.Query().Get("limit"); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
-			limit = n
-		}
-	}
-	list, err := s.courses.RecentExplorations(r.Context(), currentUser(r), limit)
+	list, err := s.courses.RecentExplorations(r.Context(), currentUser(r))
 	if !writeExplorationError(w, r, err) {
 		return
 	}

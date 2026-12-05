@@ -8,7 +8,8 @@ CREATE TABLE exploration_projects (
     name       text        NOT NULL CHECK (btrim(name) <> ''),
     is_default boolean     NOT NULL DEFAULT false,
     created_at timestamptz NOT NULL DEFAULT now(),
-    updated_at timestamptz NOT NULL DEFAULT now()
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT exploration_projects_default_name CHECK (NOT is_default OR name = '默认')
 );
 
 CREATE UNIQUE INDEX exploration_projects_one_default
@@ -17,6 +18,38 @@ CREATE UNIQUE INDEX exploration_projects_user_name
     ON exploration_projects (user_id, name);
 CREATE INDEX exploration_projects_user
     ON exploration_projects (user_id, is_default DESC, id ASC);
+
+-- Protect each user's built-in 「默认」 project from being renamed, demoted, or
+-- deleted directly while still permitting ON DELETE CASCADE when the user goes.
+CREATE FUNCTION protect_default_exploration_project() RETURNS trigger AS $$
+BEGIN
+    IF TG_OP = 'UPDATE' THEN
+        IF OLD.is_default AND (
+            NEW.is_default IS DISTINCT FROM true OR
+            NEW.name IS DISTINCT FROM '默认' OR
+            NEW.user_id IS DISTINCT FROM OLD.user_id
+        ) THEN
+            RAISE EXCEPTION 'default exploration project cannot be modified';
+        END IF;
+        RETURN NEW;
+    ELSIF TG_OP = 'DELETE' THEN
+        IF OLD.is_default AND EXISTS (SELECT 1 FROM users WHERE id = OLD.user_id) THEN
+            RAISE EXCEPTION 'default exploration project cannot be deleted';
+        END IF;
+        RETURN OLD;
+    END IF;
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER exploration_projects_protect_default
+    BEFORE UPDATE OR DELETE ON exploration_projects
+    FOR EACH ROW EXECUTE FUNCTION protect_default_exploration_project();
+
+-- Backfill the built-in 「默认」 project for all existing users.
+INSERT INTO exploration_projects (user_id, name, is_default)
+SELECT id, '默认', true FROM users
+ON CONFLICT (user_id) WHERE is_default DO NOTHING;
 
 ALTER TABLE explorations DROP CONSTRAINT explorations_on_one;
 ALTER TABLE explorations ADD COLUMN project_id bigint REFERENCES exploration_projects (id);

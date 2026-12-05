@@ -56,7 +56,7 @@ func (s *Server) generateReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(taken) == 0 {
-		writeExplorationError(w, r, course.ErrBadInput)
+		writeExplorationError(w, r, course.ErrEmptyExploration)
 		return
 	}
 	size := assistant.EstimateMessages(msgs)

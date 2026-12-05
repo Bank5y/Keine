@@ -289,6 +289,14 @@ function Dialogue({ d, initialNodeId, initialRun, embedded = false, originLink, 
       if (viewingOpeningKeyRef.current === layer) setViewingOpeningKey(null);
       applyDetail(() => fresh);
     },
+    onNoActiveRuns: () => {
+      if (totalTurns(detailRef.current) > 0) return;
+      void getExploration(d.id).then((fresh) => {
+        if (detailRef.current.id === fresh.id && totalTurns(fresh) > 0) {
+          applyDetail(() => fresh);
+        }
+      }).catch(() => {});
+    },
   }, initialRun);
   const activeOpening = viewingOpeningKey ? openings.find((o) => o.key === viewingOpeningKey) ?? null : null;
   // the node shown may be gone (deleted with its parent)

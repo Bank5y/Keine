@@ -49,6 +49,7 @@ export function useRuns(expId: number, hooks: {
   onAttach?: (summary: DialogueRunSummary) => void;
   onSettled?: (summary: DialogueRunSummary, result: unknown, layer: string) => void;
   onReload?: (fresh: ExplorationDetail, layer: string) => void;
+  onNoActiveRuns?: () => void;
 } = {}, initialRun?: DialogueRunSummary | null) {
   const [runs, setRuns] = useState<RunsMap>({});
   const runsRef = useRef<RunsMap>(runs);
@@ -129,15 +130,19 @@ export function useRuns(expId: number, hooks: {
       });
     };
     const handedOff = initialRunRef.current;
+    let attachedAny = false;
     if (handedOff && handedOff.explorationId === expId && handedOff.status === 'running') {
+      attachedAny = true;
       attachRun(handedOff);
     }
     void getExplorationRuns(expId).then((active) => {
       if (mountAc.signal.aborted) return;
       for (const r of active) {
         if (r.status !== 'running') continue;
+        attachedAny = true;
         attachRun(r);
       }
+      if (!attachedAny) hooksRef.current.onNoActiveRuns?.();
     }).catch(() => {});
 
     return () => {
@@ -358,6 +363,14 @@ export function ExplorationDialogue({
     onReload: (fresh, layer) => {
       if (viewingOpeningKeyRef.current === layer) setViewingOpeningKey(null);
       applyDetail(() => fresh);
+    },
+    onNoActiveRuns: () => {
+      if (totalTurns(detailRef.current) > 0) return;
+      void getExploration(d.id).then((fresh) => {
+        if (detailRef.current.id === fresh.id && totalTurns(fresh) > 0) {
+          applyDetail(() => fresh);
+        }
+      }).catch(() => {});
     },
   }, initialRun);
   for (const item of openings) lastOpenings.current.set(item.key, item.opening);
