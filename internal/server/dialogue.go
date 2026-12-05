@@ -313,7 +313,7 @@ func (s *Server) converse(w http.ResponseWriter, r *http.Request, d course.Explo
 			linker = links.onCourse(ctx, c)
 		}
 	}
-	gateLeave, err := s.runs.EnterDialogue(user.ID, d.ID)
+	gateLeave, err := s.runs.EnterDialogue(user.ID, desc.NodeID)
 	if !writeRunError(w, r, err) {
 		return false
 	}

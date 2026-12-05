@@ -1,15 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { OPENING } from '@/lib/dialogue';
+import { openingLayerKey } from '@/lib/dialogue';
 import {
+  clearRefusedRuns,
   executeLocalRun,
   initialReconnect,
   layerForRun,
   MAX_RECONNECT_ATTEMPTS,
   reconnectDelayMs,
   stepReconnect,
+  stepRunsMap,
   type DialogueRunSummary,
   type ReconnectEvent,
   type ReconnectState,
+  type RunsMap,
 } from '@/lib/dialogue-runs';
 
 const sampleTurnRun: DialogueRunSummary = {
@@ -47,7 +50,7 @@ describe('layerForRun', () => {
     expect(layerForRun(sampleTurnRun)).toEqual({ layer: '10' });
     expect(layerForRun(sampleRetryRun)).toEqual({ layer: '10', retry: 15 });
     expect(layerForRun(sampleNodeRun)).toEqual({
-      layer: OPENING,
+      layer: openingLayerKey('run-2'),
       opening: { kind: 'branch', fork: 7 },
     });
   });
@@ -237,7 +240,8 @@ describe('executeLocalRun reconnect settlement (#297)', () => {
     const ac = new AbortController();
 
     const result = await executeLocalRun({
-      layer: OPENING,
+      layer: openingLayerKey('local-1'),
+      opening: { kind: 'branch', fork: 7 },
       question: sampleNodeRun.question,
       signal: ac.signal,
       dispatch,
@@ -279,5 +283,115 @@ describe('executeLocalRun reconnect settlement (#297)', () => {
     expect(result).toBeNull();
     expect(settled).toEqual([{ id: 303 }]);
     expect(getState()).toEqual({ phase: 'idle' });
+  });
+
+  it('captures X-Run-Id via run event and invokes onRunId', async () => {
+    const { dispatch, getState } = makeDispatcher();
+    const capturedIds: string[] = [];
+    const seenRunIdsDuringStream: Array<string | undefined> = [];
+    const ac = new AbortController();
+
+    const result = await executeLocalRun({
+      layer: '10',
+      question: sampleTurnRun.question,
+      signal: ac.signal,
+      dispatch,
+      start: async (on) => {
+        on({ type: 'run', runId: 'srv-run-42' });
+        seenRunIdsDuringStream.push(
+          getState().phase === 'streaming' ? (getState() as Extract<ReconnectState, { phase: 'streaming' }>).runId : undefined,
+        );
+        on({ type: 'delta', text: '正文' });
+        return { ok: true, result: { id: 404 } };
+      },
+      getRun: async () => null,
+      subscribe: async () => ({ ok: false, code: 'network', message: 'net' }),
+      reload: async () => null,
+      sleep: async () => {},
+      onRunId: (id) => { capturedIds.push(id); },
+    });
+
+    expect(result).toEqual({ id: 404 });
+    expect(capturedIds).toEqual(['srv-run-42']);
+    expect(seenRunIdsDuringStream).toEqual(['srv-run-42']);
+  });
+});
+
+describe('multi-node concurrent RunsMap isolation', () => {
+  it('runs multiple nodes concurrently and stopping one never stops or affects another', () => {
+    let map: RunsMap = {};
+    map = stepRunsMap(map, '10', { type: 'start_local', layer: '10', question: { text: '节点10问题', attachments: [] } });
+    map = stepRunsMap(map, '10', { type: 'run_id', runId: 'r10' });
+    map = stepRunsMap(map, '11', { type: 'start_local', layer: '11', question: { text: '节点11问题', attachments: [] } });
+    map = stepRunsMap(map, '11', { type: 'run_id', runId: 'r11' });
+
+    map = stepRunsMap(map, '10', { type: 'stream_event', event: { type: 'delta', text: '节点10输出' } });
+    map = stepRunsMap(map, '11', { type: 'stream_event', event: { type: 'delta', text: '节点11输出' } });
+
+    // Request stop on node 10 only.
+    map = stepRunsMap(map, '10', { type: 'stop_requested' });
+
+    const s10 = map['10'];
+    const s11 = map['11'];
+    expect(s10?.phase).toBe('streaming');
+    expect(s11?.phase).toBe('streaming');
+    if (s10?.phase !== 'streaming' || s11?.phase !== 'streaming') throw new Error('expected streaming');
+    expect(s10.stopping).toBe(true);
+    expect(s11.stopping).toBeUndefined();
+    expect(s10.run.text).toBe('节点10输出');
+    expect(s11.run.text).toBe('节点11输出');
+
+    // Node 10 finishes as stopped while node 11 continues streaming cleanly.
+    map = stepRunsMap(map, '10', { type: 'stream_error', code: 'stopped', message: '已停止', result: { id: 1 } });
+    map = stepRunsMap(map, '10', { type: 'reset' });
+    map = stepRunsMap(map, '11', { type: 'stream_event', event: { type: 'delta', text: '续写' } });
+
+    expect(map['10']).toBeUndefined();
+    const s11After = map['11'];
+    if (s11After?.phase !== 'streaming') throw new Error('expected node 11 still streaming');
+    expect(s11After.run.text).toBe('节点11输出续写');
+    expect(s11After.stopping).toBeUndefined();
+  });
+
+  it('keeps refusal on one node isolated and clearRefusedRuns leaves running nodes untouched', () => {
+    let map: RunsMap = {};
+    map = stepRunsMap(map, '10', { type: 'start_local', layer: '10', question: { text: '节点10问题', attachments: [] } });
+    map = stepRunsMap(map, '11', { type: 'start_local', layer: '11', question: { text: '节点11问题', attachments: [] } });
+    map = stepRunsMap(map, '11', { type: 'stream_error', code: 'node_run_in_progress', message: '这个节点正在生成回答' });
+
+    expect(map['10']?.phase).toBe('streaming');
+    expect(map['11']?.phase).toBe('refused');
+
+    // Switching nodes clears refused banners without interrupting running node 10.
+    const cleared = clearRefusedRuns(map);
+    expect(cleared['10']?.phase).toBe('streaming');
+    expect(cleared['11']).toBeUndefined();
+  });
+
+  it('tracks multiple opening branches concurrently under distinct opening keys', () => {
+    let map: RunsMap = {};
+    const k1 = openingLayerKey('local-1');
+    const k2 = openingLayerKey('local-2');
+
+    map = stepRunsMap(map, k1, {
+      type: 'start_local',
+      layer: k1,
+      opening: { kind: 'child', fork: 1 },
+      question: { text: '分支1', attachments: [] },
+    });
+    map = stepRunsMap(map, k2, {
+      type: 'start_local',
+      layer: k2,
+      opening: { kind: 'branch', fork: 1 },
+      question: { text: '分支2', attachments: [] },
+    });
+
+    expect(map[k1]?.phase).toBe('streaming');
+    expect(map[k2]?.phase).toBe('streaming');
+
+    map = stepRunsMap(map, k1, { type: 'stream_done', result: { id: 100 } });
+    map = stepRunsMap(map, k1, { type: 'reset' });
+    expect(map[k1]).toBeUndefined();
+    expect(map[k2]?.phase).toBe('streaming');
   });
 });

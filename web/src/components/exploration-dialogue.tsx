@@ -15,12 +15,12 @@ import { ApiError } from '@/lib/api';
 import { notifyBackgroundRunActivity, setViewingExploration } from '@/lib/background-tasks-store';
 import { citationTable, type Cited } from '@/lib/citations';
 import {
-  askTurn, atEnd, carried, courseLinkItems, paperLinkItems, forkParentId, forksAt, FULL_TEXT, INTERRUPTED, KINDS, mapLayout, MAX_NODES, nextQuestion, noCarry, openNode, pathTo, prune, restack, retryTurn,
-  OPENING, openingName, REPORT, rekey, seenBy, settle, spine, stepCarry, turnAt, turnNoIn, withoutNode, NEW_KINDS, type Carry, type CarryEvent, type Ended, type Layer, type NewKind, type Next, type Opening, type Run,
+  askTurn, atEnd, carried, courseLinkItems, paperLinkItems, forkParentId, forksAt, FULL_TEXT, INTERRUPTED, isOpeningLayer, KINDS, mapLayout, MAX_NODES, nextQuestion, noCarry, openingLayerKey, openingName, openNode, pathTo, prune, restack, retryTurn,
+  REPORT, rekey, seenBy, settle, spine, stepCarry, turnAt, turnNoIn, withoutNode, NEW_KINDS, type Carry, type CarryEvent, type Ended, type Layer, type NewKind, type Next, type Opening, type Run,
 } from '@/lib/dialogue';
 import {
-  attachActiveRun, executeLocalRun, getExplorationRun, initialReconnect, layerForRun, stepReconnect, stopExplorationRun, subscribeExplorationRun,
-  type DialogueRunSummary, type ReconnectState,
+  attachSpecificRun, clearRefusedRuns, executeLocalRun, getExplorationRuns, initialReconnect, layerForRun, stepRunsMap, stopExplorationRun, subscribeExplorationRun,
+  type DialogueRunSummary, type ReconnectState, type RunsMap,
 } from '@/lib/dialogue-runs';
 import { deleteNode, getExploration, type DialogueNode, type ExplorationDetail, type ExplorationFile, type NodeKind, type Question, type Turn, type TurnFile } from '@/lib/explorations';
 import { latestFileForPath, selectPreviewFile, syncPreviewSelection, type PreviewSelection } from '@/lib/file-preview';
@@ -40,65 +40,61 @@ export type Pending = { layer: string; question: Question; run: Run; retry?: num
 // what stopped a question before it ran, shown where it was asked
 export type Refused = { layer: string; code: string; message: string };
 
-// useRuns runs the dialogue one turn at a time with background execution and
-// automatic SSE reconnect (#297): unmounting only closes the local HTTP stream
-// while the backend task keeps running; mounting checks for an active run and
-// replays/tails it; stop() explicitly cancels the backend model call.
+// useRuns tracks background dialogue runs independently per layer within one
+// exploration (#297), so multiple nodes can generate and be stopped independently
+// without affecting other nodes.
 export function useRuns(expId: number, hooks: {
   onAttach?: (summary: DialogueRunSummary) => void;
-  onSettled?: (summary: DialogueRunSummary, result: unknown) => void;
-  onReload?: (fresh: ExplorationDetail) => void;
+  onSettled?: (summary: DialogueRunSummary, result: unknown, layer: string) => void;
+  onReload?: (fresh: ExplorationDetail, layer: string) => void;
 } = {}) {
-  const [state, setState] = useState<ReconnectState>(initialReconnect);
-  const stateRef = useRef(state);
-  stateRef.current = state;
+  const [runs, setRuns] = useState<RunsMap>({});
+  const runsRef = useRef<RunsMap>(runs);
+  runsRef.current = runs;
   const hooksRef = useRef(hooks);
   hooksRef.current = hooks;
-  const abort = useRef<AbortController | null>(null);
-  const dispatch = (e: Parameters<typeof stepReconnect>[1]) => {
-    const next = stepReconnect(stateRef.current, e);
-    stateRef.current = next;
-    setState(next);
-    return next;
+  const abortsRef = useRef<Map<string, AbortController>>(new Map());
+  const pendingStopsRef = useRef<Set<string>>(new Set());
+
+  const dispatchFor = (layer: string, e: Parameters<typeof stepRunsMap>[2]) => {
+    const nextMap = stepRunsMap(runsRef.current, layer, e);
+    runsRef.current = nextMap;
+    setRuns(nextMap);
+    return nextMap[layer] ?? initialReconnect;
   };
 
-  const reconnectDeps = (ac: AbortController) => ({
-    signal: ac.signal,
-    dispatch,
-    getRun: () => getExplorationRun(expId),
-    subscribe: (on: Parameters<typeof subscribeExplorationRun>[1], signal: AbortSignal) => subscribeExplorationRun(expId, on, signal),
-    reload: () => getExploration(expId),
-    onAttach: (summary: DialogueRunSummary) => hooksRef.current.onAttach?.(summary),
-    onSettled: (summary: DialogueRunSummary, result: unknown) => hooksRef.current.onSettled?.(summary, result),
-    onReload: (fresh: ExplorationDetail) => hooksRef.current.onReload?.(fresh),
-  });
-
-  // On mount (or exploration switch), attach to any active background run.
-  useEffect(() => {
-    const ac = new AbortController();
-    abort.current = ac;
-    void attachActiveRun(reconnectDeps(ac));
-    return () => { ac.abort(); };
-  }, [expId]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const go = async (layer: string, question: Question, start: (on: (e: any) => void, signal: AbortSignal) => Promise<Ended>, retry?: number) => {
-    abort.current?.abort();
-    const ac = new AbortController();
-    abort.current = ac;
-    return executeLocalRun({
-      ...reconnectDeps(ac),
-      layer,
-      question,
-      retry,
-      start,
-      onActivity: notifyBackgroundRunActivity,
-    });
+  const reconnectDeps = (layer: string, ac: AbortController, opts?: { initialRunId?: string; allowAttach?: boolean }) => {
+    let attached = false;
+    return {
+      signal: ac.signal,
+      dispatch: (e: Parameters<typeof stepRunsMap>[2]) => dispatchFor(layer, e),
+      getRun: async () => {
+        const active = await getExplorationRuns(expId);
+        const cur = runsRef.current[layer];
+        const rid = (cur && 'runId' in cur ? cur.runId : undefined) ?? opts?.initialRunId;
+        if (rid) return active.find((r) => r.id === rid) ?? null;
+        return active.find((r) => layerForRun(r).layer === layer) ?? null;
+      },
+      subscribe: (on: Parameters<typeof subscribeExplorationRun>[1], signal: AbortSignal) => {
+        const cur = runsRef.current[layer];
+        const rid = (cur && 'runId' in cur ? cur.runId : undefined) ?? opts?.initialRunId;
+        return subscribeExplorationRun(expId, on, signal, rid);
+      },
+      reload: () => getExploration(expId),
+      onAttach: (summary: DialogueRunSummary) => {
+        if (opts?.allowAttach && !attached) {
+          attached = true;
+          hooksRef.current.onAttach?.(summary);
+        }
+      },
+      onSettled: (summary: DialogueRunSummary, result: unknown) => hooksRef.current.onSettled?.(summary, result, layer),
+      onReload: (fresh: ExplorationDetail) => hooksRef.current.onReload?.(fresh, layer),
+    };
   };
 
-  const stop = async () => {
-    dispatch({ type: 'stop_requested' });
+  const sendStop = async (runId?: string) => {
     try {
-      await stopExplorationRun(expId);
+      await stopExplorationRun(expId, runId);
       notifyBackgroundRunActivity();
     } catch (e) {
       if (e instanceof ApiError && e.code === 'run_not_found') return;
@@ -106,29 +102,136 @@ export function useRuns(expId: number, hooks: {
     }
   };
 
-  const setRefused = (next: Refused | null | ((cur: Refused | null) => Refused | null)) => {
-    const cur: Refused | null = stateRef.current.phase === 'refused'
-      ? { layer: stateRef.current.layer, code: stateRef.current.code, message: stateRef.current.message }
-      : null;
-    const val = typeof next === 'function' ? next(cur) : next;
-    if (!val) {
-      if (stateRef.current.phase === 'refused') dispatch({ type: 'reset' });
-      return;
+  // On mount (or exploration switch), attach to all active background runs.
+  useEffect(() => {
+    const aborts = abortsRef.current;
+    const pendingStops = pendingStopsRef.current;
+    for (const ac of aborts.values()) ac.abort();
+    aborts.clear();
+    pendingStops.clear();
+    runsRef.current = {};
+    setRuns({});
+
+    const mountAc = new AbortController();
+    void getExplorationRuns(expId).then((active) => {
+      if (mountAc.signal.aborted) return;
+      for (const r of active) {
+        if (r.status !== 'running') continue;
+        const target = layerForRun(r);
+        const existing = runsRef.current[target.layer];
+        if (existing && (existing.phase === 'streaming' || existing.phase === 'reconnecting')) continue;
+        const ac = new AbortController();
+        aborts.set(target.layer, ac);
+        void attachSpecificRun(r, reconnectDeps(target.layer, ac, { initialRunId: r.id, allowAttach: true })).finally(() => {
+          if (aborts.get(target.layer) === ac) aborts.delete(target.layer);
+          pendingStops.delete(target.layer);
+        });
+      }
+    }).catch(() => {});
+
+    return () => {
+      mountAc.abort();
+      for (const ac of aborts.values()) ac.abort();
+      aborts.clear();
+      pendingStops.clear();
+    };
+  }, [expId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const go = async (
+    layer: string,
+    question: Question,
+    start: (on: (e: any) => void, signal: AbortSignal) => Promise<Ended>,
+    opts?: { retry?: number; opening?: Opening },
+  ) => {
+    abortsRef.current.get(layer)?.abort();
+    const ac = new AbortController();
+    abortsRef.current.set(layer, ac);
+    pendingStopsRef.current.delete(layer);
+    try {
+      return await executeLocalRun({
+        ...reconnectDeps(layer, ac),
+        layer,
+        question,
+        retry: opts?.retry,
+        opening: opts?.opening,
+        start,
+        onActivity: notifyBackgroundRunActivity,
+        onRunId: (runId) => {
+          if (pendingStopsRef.current.delete(layer)) {
+            void sendStop(runId);
+          }
+        },
+      });
+    } finally {
+      if (abortsRef.current.get(layer) === ac) abortsRef.current.delete(layer);
+      pendingStopsRef.current.delete(layer);
     }
-    const updated: ReconnectState = { phase: 'refused', layer: val.layer, code: val.code, message: val.message };
-    stateRef.current = updated;
-    setState(updated);
   };
 
-  const pending: Pending | null = state.phase === 'streaming' || state.phase === 'reconnecting'
-    ? { layer: state.layer, question: state.question, run: state.run, retry: state.retry }
-    : null;
-  const refused: Refused | null = state.phase === 'refused'
-    ? { layer: state.layer, code: state.code, message: state.message }
-    : null;
-  const stopping = state.phase === 'streaming' && !!state.stopping;
+  const stop = async (layer: string) => {
+    const cur = runsRef.current[layer];
+    if (!cur || (cur.phase !== 'streaming' && cur.phase !== 'reconnecting')) return;
+    dispatchFor(layer, { type: 'stop_requested' });
+    if (cur.runId) {
+      await sendStop(cur.runId);
+    } else {
+      pendingStopsRef.current.add(layer);
+    }
+  };
 
-  return { pending, refused, stopping, setRefused, go, stop };
+  const setRefused = (layer: string, val: Refused | null) => {
+    const nextMap = val
+      ? { ...runsRef.current, [layer]: { phase: 'refused' as const, layer: val.layer, code: val.code, message: val.message } }
+      : clearRefusedRuns(runsRef.current, layer);
+    runsRef.current = nextMap;
+    setRuns(nextMap);
+  };
+
+  const clearRefused = (layer?: string) => {
+    const nextMap = clearRefusedRuns(runsRef.current, layer);
+    if (nextMap === runsRef.current) return;
+    runsRef.current = nextMap;
+    setRuns(nextMap);
+  };
+
+  const pendingFor = (layer: string): Pending | null => {
+    const s = runs[layer];
+    if (s && (s.phase === 'streaming' || s.phase === 'reconnecting')) {
+      return { layer: s.layer, question: s.question, run: s.run, retry: s.retry };
+    }
+    return null;
+  };
+
+  const refusedFor = (layer: string): Refused | null => {
+    const s = runs[layer];
+    if (s && s.phase === 'refused') {
+      return { layer: s.layer, code: s.code, message: s.message };
+    }
+    return null;
+  };
+
+  const stoppingFor = (layer: string): boolean => {
+    const s = runs[layer];
+    return !!(s && (s.phase === 'streaming' || s.phase === 'reconnecting') && s.stopping);
+  };
+
+  const activeStates = Object.values(runs).filter(
+    (s): s is Extract<ReconnectState, { phase: 'streaming' | 'reconnecting' }> =>
+      s.phase === 'streaming' || s.phase === 'reconnecting',
+  );
+  const anyPending = activeStates.length > 0;
+  const openings = activeStates
+    .filter((s): s is typeof s & { opening: Opening } => !!s.opening)
+    .map((s) => ({ key: s.layer, opening: s.opening }));
+  const runningNodeIds = new Set<number>();
+  for (const s of activeStates) {
+    if (!s.opening) {
+      const nid = Number(s.layer);
+      if (Number.isFinite(nid) && nid > 0) runningNodeIds.add(nid);
+    }
+  }
+
+  return { pendingFor, refusedFor, stoppingFor, anyPending, openings, runningNodeIds, setRefused, clearRefused, go, stop };
 }
 
 const reduced = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -154,6 +257,11 @@ export function ExplorationDialogue({ detail: d, initialNodeId, onDetail, onClos
   }, [d.id]);
   const detailRef = useRef(d);
   detailRef.current = d;
+  const applyDetail = (fn: (cur: ExplorationDetail) => ExplorationDetail) => {
+    const next = fn(detailRef.current);
+    detailRef.current = next;
+    onDetail(next);
+  };
   const [deleting, setDeleting] = useState<DialogueNode | null>(null);
   // the report's drawer is open over the node (#160)
   const [reporting, setReporting] = useState(false);
@@ -161,62 +269,71 @@ export function ExplorationDialogue({ detail: d, initialNodeId, onDetail, onClos
   const fileCache = useRef<Map<number, ExplorationFile>>(new Map());
   const [preview, setPreview] = useState<PreviewSelection | null>(null);
   const [previewFull, setPreviewFull] = useState(false);
-  // a node being opened: its drawer is on top while its first reply runs;
-  // the last one stays drawn as its drawer leaves (refused), and whether
-  // the reader stayed at the reply's end, for where the node opens
-  const [opening, setOpening] = useState<Opening | null>(null);
-  const openingRef = useRef<Opening | null>(null);
-  openingRef.current = opening;
-  const [viewingOpening, setViewingOpening] = useState(false);
-  const viewingOpeningRef = useRef(false);
-  viewingOpeningRef.current = viewingOpening;
-  const lastOpening = useRef<Opening | null>(null);
-  if (opening) lastOpening.current = opening;
+  // nodes being opened: each has its own drawer key; lastOpenings keeps the
+  // opening metadata while its drawer slides away, and whether the reader stayed
+  // at the reply's end, for where the node opens
+  const [viewingOpeningKey, setViewingOpeningKey] = useState<string | null>(null);
+  const viewingOpeningKeyRef = useRef<string | null>(null);
+  viewingOpeningKeyRef.current = viewingOpeningKey;
+  const lastOpenings = useRef<Map<string, Opening>>(new Map());
+  const openingSeq = useRef(0);
   const openingFollow = useRef(true);
   const [kept, setKept] = useState<{ id: number; atEnd: boolean } | null>(null);
+  const initialNodeIdRef = useRef(initialNodeId);
+  initialNodeIdRef.current = initialNodeId;
+  const didInitialFocus = useRef(false);
+  useEffect(() => {
+    didInitialFocus.current = false;
+  }, [d.id]);
+  useEffect(() => {
+    if (initialNodeId && d.nodes.some((n) => n.id === initialNodeId)) {
+      setViewingOpeningKey(null);
+      setReporting(false);
+      setCurrent(initialNodeId);
+    }
+  }, [initialNodeId, d.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const { pending, refused, stopping, setRefused, go, stop } = useRuns(d.id, {
+  const { pendingFor, refusedFor, stoppingFor, anyPending, openings, runningNodeIds, setRefused, clearRefused, go, stop } = useRuns(d.id, {
     onAttach: (summary) => {
+      if (initialNodeIdRef.current || didInitialFocus.current) return;
+      didInitialFocus.current = true;
       const target = layerForRun(summary);
       if (target.opening) {
-        const reconnectingSame = !!openingRef.current;
-        setOpening(target.opening);
-        if (!reconnectingSame) {
-          setReporting(false);
-          setViewingOpening(true);
-          const pid = forkParentId(detailRef.current.nodes, target.opening.fork);
-          if (pid != null) setCurrent(pid);
-        }
+        lastOpenings.current.set(target.layer, target.opening);
+        setReporting(false);
+        setViewingOpeningKey(target.layer);
+        const pid = forkParentId(detailRef.current.nodes, target.opening.fork);
+        if (pid != null) setCurrent(pid);
       } else if (summary.nodeId && detailRef.current.nodes.some((n) => n.id === summary.nodeId)) {
         setCurrent(summary.nodeId);
       }
     },
-    onSettled: (summary, result) => {
+    onSettled: (summary, result, layer) => {
       if (summary.kind === 'node') {
-        const stillViewing = viewingOpeningRef.current;
-        setOpening(null);
-        setViewingOpening(false);
+        const stillViewing = viewingOpeningKeyRef.current === layer;
+        if (stillViewing) setViewingOpeningKey(null);
         if (result) {
           const n = result as DialogueNode;
-          onDetail({ ...detailRef.current, nodes: [...detailRef.current.nodes, n] });
+          applyDetail((cur) => withNode(cur, n));
           if (stillViewing) {
             setKept({ id: n.id, atEnd: openingFollow.current });
-            setLayers((l) => rekey(l, OPENING, String(n.id)));
+            setLayers((l) => rekey(l, layer, String(n.id)));
             setCurrent(n.id);
           }
         }
         return;
       }
       if (result && summary.nodeId) {
-        onDetail(withTurn(detailRef.current, summary.nodeId, result as Turn));
+        applyDetail((cur) => withTurn(cur, summary.nodeId!, result as Turn));
       }
     },
-    onReload: (fresh) => {
-      setOpening(null);
-      setViewingOpening(false);
-      onDetail(fresh);
+    onReload: (fresh, layer) => {
+      if (viewingOpeningKeyRef.current === layer) setViewingOpeningKey(null);
+      applyDetail(() => fresh);
     },
   });
+  for (const item of openings) lastOpenings.current.set(item.key, item.opening);
+  const activeOpening = viewingOpeningKey ? openings.find((o) => o.key === viewingOpeningKey) ?? null : null;
 
   // the node shown may be gone (deleted with its parent)
   const node = d.nodes.find((n) => n.id === current) ?? main;
@@ -227,7 +344,7 @@ export function ExplorationDialogue({ detail: d, initialNodeId, onDetail, onClos
   const closePreview = () => { setPreview(null); setPreviewFull(false); };
   const latestPreview = preview ? latestFileForPath(d.nodes, node.id, preview.file.path) : null;
   const previewIsHistorical = !!(preview && latestPreview && latestPreview.id !== preview.file.id);
-  const want = [...pathTo(d.nodes, node.id).map((n) => String(n.id)), ...(opening && viewingOpening ? [OPENING] : []), ...(reporting ? [REPORT] : [])];
+  const want = [...pathTo(d.nodes, node.id).map((n) => String(n.id)), ...(activeOpening ? [activeOpening.key] : []), ...(reporting ? [REPORT] : [])];
   const [layers, setLayers] = useState<Layer[]>(() => want.map((key) => ({ key, phase: 'in' })));
   const key = want.join('/');
   useEffect(() => {
@@ -238,22 +355,23 @@ export function ExplorationDialogue({ detail: d, initialNodeId, onDetail, onClos
     return () => { cancelAnimationFrame(raf); window.clearTimeout(t); };
   }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // reader can navigate to any existing node even while a new branch generates
-  // in the background; opening drawer stays reachable from its fork turn chip
-  const open = (id: number) => { setViewingOpening(false); setReporting(false); setRefused(null); setCurrent(id); };
-  const openOpening = () => {
-    if (!opening) return;
-    const pid = forkParentId(d.nodes, opening.fork);
+  // reader can navigate to any existing node even while multiple nodes generate
+  // in the background; opening drawers stay reachable from their fork turn chips
+  const open = (id: number) => { setViewingOpeningKey(null); setReporting(false); clearRefused(); setCurrent(id); };
+  const openOpening = (openingKey: string) => {
+    const found = openings.find((o) => o.key === openingKey);
+    if (!found) return;
+    const pid = forkParentId(d.nodes, found.opening.fork);
     if (pid != null) setCurrent(pid);
     setReporting(false);
-    setRefused(null);
-    setViewingOpening(true);
+    clearRefused();
+    setViewingOpeningKey(found.key);
   };
   const pop = () => {
     if (previewFull) { setPreviewFull(false); return true; }
     if (preview) { setPreview(null); return true; }
     if (reporting) { setReporting(false); return true; }
-    if (viewingOpening) { setViewingOpening(false); return true; }
+    if (viewingOpeningKey) { setViewingOpeningKey(null); return true; }
     if (node.parentId != null) { open(node.parentId); return true; }
     return false;
   };
@@ -264,34 +382,40 @@ export function ExplorationDialogue({ detail: d, initialNodeId, onDetail, onClos
   const send = async (at: DialogueNode, next: Next) => {
     if (next.to === 'turn') {
       const t = await go(String(at.id), next.question, (on, s) => askTurn(d.id, next.after, next.question, on, s));
-      if (t) onDetail(withTurn(detailRef.current, at.id, t as Turn));
+      if (t) applyDetail((cur) => withTurn(cur, at.id, t as Turn));
       return;
     }
     if (next.to !== 'node') return;
+    const layer = openingLayerKey(`local-${++openingSeq.current}`);
+    const nextOpening: Opening = { kind: next.kind, fork: next.fork };
+    lastOpenings.current.set(layer, nextOpening);
     setReporting(false);
-    setOpening({ kind: next.kind, fork: next.fork });
-    setViewingOpening(true);
-    const n = await go(OPENING, next.question, (on, s) => openNode(d.id, next.fork, next.kind, next.question, on, s));
-    const stillViewing = viewingOpeningRef.current;
-    setOpening(null);
-    setViewingOpening(false);
+    setViewingOpeningKey(layer);
+    const n = await go(layer, next.question, (on, s) => openNode(d.id, next.fork, next.kind, next.question, on, s), { opening: nextOpening });
+    const stillViewing = viewingOpeningKeyRef.current === layer;
     if (!n) {
-      // nothing kept: back in the node it was asked from, saying why
-      setRefused((r) => (r ? { ...r, layer: String(at.id) } : r));
+      if (stillViewing) setViewingOpeningKey(null);
+      const r = refusedFor(layer);
+      if (r) {
+        clearRefused(layer);
+        // nothing kept: back in the node it was asked from, saying why
+        setRefused(String(at.id), { ...r, layer: String(at.id) });
+      }
       return;
     }
     const id = (n as DialogueNode).id;
-    onDetail({ ...detailRef.current, nodes: [...detailRef.current.nodes, n as DialogueNode] });
+    applyDetail((cur) => withNode(cur, n as DialogueNode));
     if (stillViewing) {
+      setViewingOpeningKey(null);
       setKept({ id, atEnd: openingFollow.current });
-      setLayers((l) => rekey(l, OPENING, String(id)));
+      setLayers((l) => rekey(l, layer, String(id)));
       setCurrent(id);
     }
   };
 
-  const retry = async (t: Turn) => {
-    const got = await go(String(node.id), t.question, (on, s) => retryTurn(d.id, t.id, on, s), t.id);
-    if (got) onDetail(withTurn(detailRef.current, node.id, got as Turn));
+  const retry = async (atNodeId: number, t: Turn) => {
+    const got = await go(String(atNodeId), t.question, (on, s) => retryTurn(d.id, t.id, on, s), { retry: t.id });
+    if (got) applyDetail((cur) => withTurn(cur, atNodeId, got as Turn));
   };
 
   const removeNode = async () => {
@@ -303,7 +427,7 @@ export function ExplorationDialogue({ detail: d, initialNodeId, onDetail, onClos
       return;
     }
     if (deleting.parentId != null) setCurrent(deleting.parentId);
-    onDetail({ ...d, nodes: withoutNode(d.nodes, deleting.id) });
+    applyDetail((cur) => ({ ...cur, nodes: withoutNode(cur.nodes, deleting.id) }));
     setDeleting(null);
   };
 
@@ -315,11 +439,11 @@ export function ExplorationDialogue({ detail: d, initialNodeId, onDetail, onClos
         <Telescope aria-hidden />
         <span className="dlg-head-title">展开探索</span>
         <span className="dlg-head-sub">· <MathText text={d.title} /></span>
-        <Crumbs nodes={d.nodes} current={node.id} opening={viewingOpening ? opening?.kind ?? null : null} onOpen={open} />
+        <Crumbs nodes={d.nodes} current={node.id} opening={activeOpening?.opening.kind ?? null} onOpen={open} />
         <span className="dlg-head-count">节点 {count}</span>
-        <button type="button" className={cn('dlg-head-report', reporting && 'on')} disabled={!!pending} aria-pressed={reporting}
-          title={pending ? '这一轮回答完以后才能生成' : '把整棵对话树整理成一份文档'}
-          aria-label="生成探索报告" onClick={() => { setRefused(null); setReporting(true); }}><FileText /><span>生成探索报告</span></button>
+        <button type="button" className={cn('dlg-head-report', reporting && 'on')} disabled={anyPending} aria-pressed={reporting}
+          title={anyPending ? '所有节点回答完以后才能生成' : '把整棵对话树整理成一份文档'}
+          aria-label="生成探索报告" onClick={() => { clearRefused(); setReporting(true); }}><FileText /><span>生成探索报告</span></button>
         <button type="button" className="dlg-close" aria-label="关闭" onClick={onClose}><X /></button>
       </header>
       <div className="dlg-body">
@@ -327,9 +451,12 @@ export function ExplorationDialogue({ detail: d, initialNodeId, onDetail, onClos
           {layers.map((l) => {
             const i = live.indexOf(l);
             const at = l.phase === 'leave' ? { left: Math.min(live.length - 1, SHOWN) * SPINE, covered: false, gone: false } : spine(i, live.length, SPINE, SHOWN);
-            const n = l.key === REPORT || l.key === OPENING ? null : d.nodes.find((x) => String(x.id) === l.key) ?? null;
-            if (l.key !== REPORT && l.key !== OPENING && !n) return null;
+            const openingLayer = isOpeningLayer(l.key);
+            const n = l.key === REPORT || openingLayer ? null : d.nodes.find((x) => String(x.id) === l.key) ?? null;
+            if (l.key !== REPORT && !openingLayer && !n) return null;
             const placed = { left: at.left, zIndex: l.phase === 'leave' ? 99 : i, ['--gone' as string]: `${-SPINE * Math.max(live.length - 1 - i - SHOWN, 0)}px` };
+            const layerOpening = openingLayer ? (openings.find((o) => o.key === l.key)?.opening ?? lastOpenings.current.get(l.key) ?? null) : null;
+            const nodePending = pendingFor(l.key);
             return (
               <Fragment key={l.key}>
                 {/* a covered layer is inert; its spine, drawn over it, stays usable */}
@@ -338,13 +465,13 @@ export function ExplorationDialogue({ detail: d, initialNodeId, onDetail, onClos
                   <div className={cn('dlg-layer-inner', at.covered && 'covered')}>
                     {l.key === REPORT ? (
                       <ReportView exp={d.id} onBack={() => setReporting(false)} />
-                    ) : l.key === OPENING ? (
-                      lastOpening.current ? <OpeningView d={d} opening={lastOpening.current} pending={pending?.layer === OPENING ? pending : null} leaving={l.phase === 'leave'} stopping={stopping} onStop={() => void stop()} onBack={() => setViewingOpening(false)} follow={openingFollow} /> : null
+                    ) : openingLayer ? (
+                      layerOpening ? <OpeningView d={d} opening={layerOpening} pending={nodePending} leaving={l.phase === 'leave'} stopping={stoppingFor(l.key)} onStop={() => void stop(l.key)} onBack={() => setViewingOpeningKey(null)} follow={openingFollow} /> : null
                     ) : n ? (
-                      <NodeView d={d} node={n} pending={pending?.layer === l.key ? pending : null} refused={refused?.layer === l.key ? refused : null}
-                        busy={!!pending} stopping={stopping} atEndFirst={kept?.id === n.id && kept.atEnd} activeFileId={preview?.file.id ?? null} fileCache={fileCache}
-                        opening={opening} onOpenOpening={openOpening}
-                        onOpen={open} onSend={(next) => void send(n, next)} onStop={() => void stop()} onRetry={retry}
+                      <NodeView d={d} node={n} pending={nodePending} refused={refusedFor(l.key)}
+                        busy={!!nodePending} stopping={stoppingFor(l.key)} atEndFirst={kept?.id === n.id && kept.atEnd} activeFileId={preview?.file.id ?? null} fileCache={fileCache}
+                        openings={openings} runningNodeIds={runningNodeIds} onOpenOpening={openOpening}
+                        onOpen={open} onSend={(next) => void send(n, next)} onStop={() => void stop(l.key)} onRetry={(t) => void retry(n.id, t)}
                         onBack={pop} onDelete={() => setDeleting(n)} onOpenFile={openFile} />
                     ) : null}
                   </div>
@@ -372,6 +499,11 @@ export function ExplorationDialogue({ detail: d, initialNodeId, onDetail, onClos
       </Confirm>
     </div>
   );
+}
+
+// withNode appends n unless a node with n.id is already present.
+export function withNode(d: ExplorationDetail, n: DialogueNode): ExplorationDetail {
+  return d.nodes.some((x) => x.id === n.id) ? d : { ...d, nodes: [...d.nodes, n] };
 }
 
 // withTurn puts a kept turn into its node: in place of one with its ID
@@ -523,14 +655,15 @@ export function useFollow(scroller: RefObject<HTMLDivElement | null>, pending: P
 // ask the next question. The box is the node's own, kept while the reader
 // is in a node above it: what is typed (the passages quoted from replies
 // among the words), the kind of node to open with it and the turn marked.
-function NodeView({ d, node, pending, refused, busy, stopping, atEndFirst, activeFileId, fileCache, opening, onOpenOpening, onOpen, onSend, onStop, onRetry, onBack, onDelete, onOpenFile }: {
+function NodeView({ d, node, pending, refused, busy, stopping, atEndFirst, activeFileId, fileCache, openings, runningNodeIds, onOpenOpening, onOpen, onSend, onStop, onRetry, onBack, onDelete, onOpenFile }: {
   d: ExplorationDetail; node: DialogueNode; pending: Pending | null; refused: Refused | null; busy: boolean; stopping: boolean;
   // a node just opened from a reply the reader followed to its end opens at its end
   atEndFirst: boolean;
   activeFileId: number | null;
   fileCache: MutableRefObject<Map<number, ExplorationFile>>;
-  opening: Opening | null;
-  onOpenOpening: () => void;
+  openings: Array<{ key: string; opening: Opening }>;
+  runningNodeIds: Set<number>;
+  onOpenOpening: (key: string) => void;
   onOpen: (id: number) => void; onSend: (next: Next) => void; onStop: () => void; onRetry: (t: Turn) => void;
   onBack: () => boolean; onDelete: () => void; onOpenFile: (f: TurnFile) => void;
 }) {
@@ -581,7 +714,7 @@ function NodeView({ d, node, pending, refused, busy, stopping, atEndFirst, activ
             pending?.retry === t.id ? <Asking paper={!!d.paperId} key={t.id} question={pending.question} run={pending.run} kind={node.kind} turnNo={turnNo} /> : (
               <TurnView key={t.id} d={d} node={node} turn={t} first={node.kind === 'main' && i === 0} last={i === node.turns.length - 1}
                 busy={busy} full={full} forking={forkAt === t.id} turnNo={turnNo} activeFileId={activeFileId} fileCache={fileCache}
-                opening={opening} onOpenOpening={onOpenOpening}
+                openings={openings} runningNodeIds={runningNodeIds} onOpenOpening={onOpenOpening}
                 onOpen={onOpen} onRetry={onRetry} onOpenFile={onOpenFile}
                 onFork={() => { carryDo({ type: 'fork', turn: t.id }); setMenu(true); }} />
             )
@@ -654,23 +787,26 @@ export function FirstTurnReply({ d }: { d: ExplorationDetail }) {
 }
 
 // ForkChips renders chips for saved child nodes forked from a turn, plus any
-// in-progress branch currently opening from that turn.
-export function ForkChips({ forks, openingHere, onOpen, onOpenOpening }: {
-  forks: DialogueNode[]; openingHere: Opening | null; onOpen: (id: number) => void; onOpenOpening: () => void;
+// in-progress branches currently opening from that turn.
+export function ForkChips({ forks, openingsHere, runningNodeIds, onOpen, onOpenOpening }: {
+  forks: DialogueNode[]; openingsHere: Array<{ key: string; opening: Opening }>; runningNodeIds?: Set<number>; onOpen: (id: number) => void; onOpenOpening: (key: string) => void;
 }) {
-  if (!forks.length && !openingHere) return null;
+  if (!forks.length && !openingsHere.length) return null;
   return (
     <div className="exp-page-forks">
-      {forks.map((n) => (
-        <button type="button" key={n.id} className={cn('dlg-chip', `kind-${n.kind}`)} onClick={() => onOpen(n.id)} title={`${KINDS[n.kind].label}：${n.name}`}>
-          <Dot kind={n.kind} /><span>{n.name}</span><small>{n.turns.length} 轮</small>
+      {forks.map((n) => {
+        const running = runningNodeIds?.has(n.id);
+        return (
+          <button type="button" key={n.id} className={cn('dlg-chip', `kind-${n.kind}`)} onClick={() => onOpen(n.id)} title={`${KINDS[n.kind].label}：${n.name}${running ? '（生成中）' : ''}`}>
+            <Dot kind={n.kind} /><span>{n.name}</span><small>{running ? '生成中…' : `${n.turns.length} 轮`}</small>
+          </button>
+        );
+      })}
+      {openingsHere.map(({ key, opening }) => (
+        <button type="button" key={key} className={cn('dlg-chip', `kind-${opening.kind}`)} onClick={() => onOpenOpening(key)} title={`${openingName(opening.kind)}（生成中）`}>
+          <Dot kind={opening.kind} /><span>{openingName(opening.kind)}</span><small>生成中…</small>
         </button>
       ))}
-      {openingHere ? (
-        <button type="button" className={cn('dlg-chip', `kind-${openingHere.kind}`)} onClick={onOpenOpening} title={`${openingName(openingHere.kind)}（生成中）`}>
-          <Dot kind={openingHere.kind} /><span>{openingName(openingHere.kind)}</span><small>生成中…</small>
-        </button>
-      ) : null}
     </div>
   );
 }
@@ -681,14 +817,14 @@ export function ForkChips({ forks, openingHere, onOpen, onOpenOpening }: {
 // copy, the icon to fork a node from the turn (greyed out once the
 // dialogue is full), try again when it failed, and a chip for each node
 // opened on it. forking: the turn is marked as where a new node forks from.
-function TurnView({ d, node, turn: t, first, last, busy, full, forking, turnNo, activeFileId, fileCache, opening, onOpenOpening, onOpen, onFork, onRetry, onOpenFile }: {
+function TurnView({ d, node, turn: t, first, last, busy, full, forking, turnNo, activeFileId, fileCache, openings, runningNodeIds, onOpenOpening, onOpen, onFork, onRetry, onOpenFile }: {
   d: ExplorationDetail; node: DialogueNode; turn: Turn; first: boolean; last: boolean; busy: boolean; full: boolean; forking: boolean;
   turnNo: TurnNo; activeFileId: number | null; fileCache: MutableRefObject<Map<number, ExplorationFile>>;
-  opening: Opening | null; onOpenOpening: () => void;
+  openings: Array<{ key: string; opening: Opening }>; runningNodeIds: Set<number>; onOpenOpening: (key: string) => void;
   onOpen: (id: number) => void; onFork: () => void; onRetry: (t: Turn) => void; onOpenFile: (f: TurnFile) => void;
 }) {
   const forks = forksAt(d.nodes, t.id);
-  const openingHere = opening?.fork === t.id ? opening : null;
+  const openingsHere = openings.filter((o) => o.opening.fork === t.id);
   // what the reply may cite: the sources of its chain (ADR 0013)
   const table = useMemo(() => citationTable(d.nodes, t.id), [d.nodes, t.id]);
   const stop = t.meta.interrupted ? INTERRUPTED[t.meta.interrupted] : null;
@@ -722,7 +858,7 @@ function TurnView({ d, node, turn: t, first, last, busy, full, forking, turnNo, 
           <button type="button" className={cn(forking && 'on')} aria-label="从这一轮岔出" title={full ? FULL_TEXT : '从这一轮岔出'} disabled={full || busy} onClick={onFork}><GitBranch /></button>
         </div>
       ) : null}
-      <ForkChips forks={forks} openingHere={openingHere} onOpen={onOpen} onOpenOpening={onOpenOpening} />
+      <ForkChips forks={forks} openingsHere={openingsHere} runningNodeIds={runningNodeIds} onOpen={onOpen} onOpenOpening={onOpenOpening} />
     </div>
   );
 }
@@ -796,7 +932,7 @@ export function Refusal({ refused }: { refused: Refused }) {
   const title = refused.code === 'context_too_long' ? '对话太长，模型容纳不下'
     : refused.code === 'credits_insufficient' ? '积分不足'
     : refused.code === 'too_many_runs' ? '后台任务已达上限'
-    : refused.code === 'exploration_run_in_progress' ? '这个探索正在生成中'
+    : refused.code === 'node_run_in_progress' || refused.code === 'exploration_run_in_progress' ? '这个节点正在生成中'
     : '没能发出这一轮';
   return <div className="dlg-stop" role="alert"><div><b>{title}</b><span>{refused.message}</span></div></div>;
 }

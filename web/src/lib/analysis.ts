@@ -172,6 +172,8 @@ async function readStream(res: Response, on: (e: StreamEvent) => void, signal: A
     on({ type: 'error', code: b?.error?.code ?? 'network', message: b?.error?.message, kept: false, length: b?.error?.length });
     return;
   }
+  const runId = res.headers.get('X-Run-Id');
+  if (runId) on({ type: 'run', runId });
   const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
   let buf = '';
   try {

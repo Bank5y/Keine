@@ -3,7 +3,7 @@
 
 import { getStream, type StreamEvent } from '@/lib/analysis';
 import { api } from '@/lib/api';
-import { OPENING, stepRun, type Ended, type NewKind, type Opening, type Run } from '@/lib/dialogue';
+import { openingLayerKey, stepRun, type Ended, type NewKind, type Opening, type Run } from '@/lib/dialogue';
 import type { Question } from '@/lib/explorations';
 
 export type DialogueRunStatus = 'running' | 'done' | 'stopped' | 'error';
@@ -36,7 +36,7 @@ const emptyRun = (): Run => ({ text: '', activities: [], thinking: false });
 export function layerForRun(summary: DialogueRunSummary): { layer: string; retry?: number; opening?: Opening } {
   if (summary.kind === 'node') {
     return {
-      layer: OPENING,
+      layer: openingLayerKey(summary.id),
       opening: { kind: summary.nodeKind ?? 'child', fork: summary.forkTurnId ?? 0 },
     };
   }
@@ -55,7 +55,7 @@ export type ReconnectState =
   | { phase: 'idle' }
   | { phase: 'checking' }
   | { phase: 'streaming'; runId?: string; layer: string; question: Question; run: Run; retry?: number; opening?: Opening; stopping?: boolean }
-  | { phase: 'reconnecting'; runId?: string; layer: string; question: Question; run: Run; retry?: number; opening?: Opening; attempt: number }
+  | { phase: 'reconnecting'; runId?: string; layer: string; question: Question; run: Run; retry?: number; opening?: Opening; stopping?: boolean; attempt: number }
   | { phase: 'finished'; layer: string; result?: unknown; code?: string; message?: string; reload?: boolean }
   | { phase: 'refused'; layer: string; code: string; message: string };
 
@@ -64,6 +64,7 @@ export type ReconnectEvent =
   | { type: 'no_active_run' }
   | { type: 'found_active_run'; summary: DialogueRunSummary }
   | { type: 'start_local'; layer: string; question: Question; retry?: number; opening?: Opening }
+  | { type: 'run_id'; runId: string }
   | { type: 'stream_event'; event: StreamEvent }
   | { type: 'stream_done'; result: unknown }
   | { type: 'stream_error'; code: string; message: string; result?: unknown }
@@ -106,6 +107,11 @@ export function stepReconnect(s: ReconnectState, e: ReconnectEvent): ReconnectSt
         ...(e.retry != null ? { retry: e.retry } : {}),
         ...(e.opening ? { opening: e.opening } : {}),
       };
+    case 'run_id':
+      if (s.phase === 'streaming' || s.phase === 'reconnecting') {
+        return { ...s, runId: e.runId };
+      }
+      return s;
     case 'stream_event':
       if (s.phase === 'streaming') {
         return { ...s, run: stepRun(s.run, e.event) };
@@ -119,6 +125,7 @@ export function stepReconnect(s: ReconnectState, e: ReconnectEvent): ReconnectSt
           run: stepRun(s.run, e.event),
           ...(s.retry != null ? { retry: s.retry } : {}),
           ...(s.opening ? { opening: s.opening } : {}),
+          ...(s.stopping ? { stopping: true } : {}),
         };
       }
       return s;
@@ -141,6 +148,7 @@ export function stepReconnect(s: ReconnectState, e: ReconnectEvent): ReconnectSt
           run: s.run,
           ...(s.retry != null ? { retry: s.retry } : {}),
           ...(s.opening ? { opening: s.opening } : {}),
+          ...(s.stopping ? { stopping: true } : {}),
           attempt: 1,
         };
       }
@@ -154,9 +162,45 @@ export function stepReconnect(s: ReconnectState, e: ReconnectEvent): ReconnectSt
       return s;
     }
     case 'stop_requested':
-      if (s.phase === 'streaming') return { ...s, stopping: true };
+      if (s.phase === 'streaming' || s.phase === 'reconnecting') return { ...s, stopping: true };
       return s;
   }
+}
+
+// RunsMap holds independent per-layer run state within one exploration, so
+// multiple nodes can generate, reconnect, fail, or stop independently.
+export type RunsMap = Record<string, ReconnectState>;
+
+export function stepRunsMap(map: RunsMap, layer: string, event: ReconnectEvent): RunsMap {
+  const cur = map[layer] ?? initialReconnect;
+  const next = stepReconnect(cur, event);
+  if (next.phase === 'idle') {
+    if (!(layer in map)) return map;
+    const copy = { ...map };
+    delete copy[layer];
+    return copy;
+  }
+  if (next === cur) return map;
+  return { ...map, [layer]: next };
+}
+
+export function clearRefusedRuns(map: RunsMap, layer?: string): RunsMap {
+  if (layer != null) {
+    if (map[layer]?.phase !== 'refused') return map;
+    const copy = { ...map };
+    delete copy[layer];
+    return copy;
+  }
+  let changed = false;
+  const copy: RunsMap = {};
+  for (const [k, v] of Object.entries(map)) {
+    if (v.phase === 'refused') {
+      changed = true;
+      continue;
+    }
+    copy[k] = v;
+  }
+  return changed ? copy : map;
 }
 
 // ---- HTTP API helpers ----
@@ -166,18 +210,26 @@ export async function listDialogueRuns(): Promise<DialogueRunSummary[]> {
   return res.runs ?? [];
 }
 
+export async function getExplorationRuns(exp: number): Promise<DialogueRunSummary[]> {
+  const res = await api<{ run: DialogueRunSummary | null; runs?: DialogueRunSummary[] }>('GET', `/api/explorations/${exp}/run`);
+  if (Array.isArray(res.runs)) return res.runs;
+  return res.run ? [res.run] : [];
+}
+
 export async function getExplorationRun(exp: number): Promise<DialogueRunSummary | null> {
-  const res = await api<{ run: DialogueRunSummary | null }>('GET', `/api/explorations/${exp}/run`);
-  return res.run ?? null;
+  const runs = await getExplorationRuns(exp);
+  return runs[0] ?? null;
 }
 
-export async function stopExplorationRun(exp: number): Promise<void> {
-  await api('POST', `/api/explorations/${exp}/run/stop`);
+export async function stopExplorationRun(exp: number, runId?: string): Promise<void> {
+  const path = runId ? `/api/explorations/${exp}/runs/${encodeURIComponent(runId)}/stop` : `/api/explorations/${exp}/run/stop`;
+  await api('POST', path);
 }
 
-export async function subscribeExplorationRun(exp: number, on: (e: StreamEvent) => void, signal: AbortSignal): Promise<Ended> {
+export async function subscribeExplorationRun(exp: number, on: (e: StreamEvent) => void, signal: AbortSignal, runId?: string): Promise<Ended> {
   let end: Ended = { ok: false, code: 'network', message: '连接中断了，请重试。' };
-  await getStream(`/api/explorations/${exp}/run/stream`, (e) => {
+  const path = runId ? `/api/explorations/${exp}/runs/${encodeURIComponent(runId)}/stream` : `/api/explorations/${exp}/run/stream`;
+  await getStream(path, (e) => {
     if (e.type === 'done') end = { ok: true, result: e.result };
     else if (e.type === 'error') end = { ok: false, code: e.code, message: e.message || '这一轮没有完成，请重试。', result: e.result };
     else on(e);
@@ -269,6 +321,26 @@ export async function recoverActiveRun<TDetail = unknown>(deps: RunReconnectDeps
   }
 }
 
+// attachSpecificRun attaches to a known running background task and replays/tails
+// its stream (recovering on network drops).
+export async function attachSpecificRun<TDetail = unknown>(
+  active: DialogueRunSummary,
+  deps: RunReconnectDeps<TDetail>,
+): Promise<void> {
+  deps.dispatch({ type: 'found_active_run', summary: active });
+  deps.onAttach?.(active);
+  const end = await deps.subscribe((e) => deps.dispatch({ type: 'stream_event', event: e }), deps.signal);
+  if (deps.signal.aborted) return;
+  const outcome = settleStreamEnd(end, deps.dispatch);
+  if (outcome.kind === 'settled') {
+    deps.onSettled?.(active, outcome.result);
+    return;
+  }
+  if (outcome.kind === 'network') {
+    await recoverActiveRun(deps);
+  }
+}
+
 // attachActiveRun checks on mount whether an exploration has a running
 // background task and replays/tails its stream (recovering on network drops).
 export async function attachActiveRun<TDetail = unknown>(deps: RunReconnectDeps<TDetail>): Promise<void> {
@@ -285,26 +357,17 @@ export async function attachActiveRun<TDetail = unknown>(deps: RunReconnectDeps<
     deps.dispatch({ type: 'no_active_run' });
     return;
   }
-  deps.dispatch({ type: 'found_active_run', summary: active });
-  deps.onAttach?.(active);
-  const end = await deps.subscribe((e) => deps.dispatch({ type: 'stream_event', event: e }), deps.signal);
-  if (deps.signal.aborted) return;
-  const outcome = settleStreamEnd(end, deps.dispatch);
-  if (outcome.kind === 'settled') {
-    deps.onSettled?.(active, outcome.result);
-    return;
-  }
-  if (outcome.kind === 'network') {
-    await recoverActiveRun(deps);
-  }
+  await attachSpecificRun(active, deps);
 }
 
 export interface LocalRunOptions<TDetail = unknown> extends RunReconnectDeps<TDetail> {
   layer: string;
   question: Question;
   retry?: number;
+  opening?: Opening;
   start: (on: (e: StreamEvent) => void, signal: AbortSignal) => Promise<Ended>;
   onActivity?: () => void;
+  onRunId?: (runId: string) => void;
 }
 
 // executeLocalRun runs a locally initiated turn/node/retry stream. On normal
@@ -313,9 +376,16 @@ export interface LocalRunOptions<TDetail = unknown> extends RunReconnectDeps<TDe
 // result via onSettled/onReload and executeLocalRun returns null so callers
 // never double-apply the result (#297).
 export async function executeLocalRun<TDetail = unknown>(opts: LocalRunOptions<TDetail>): Promise<unknown> {
-  opts.dispatch({ type: 'start_local', layer: opts.layer, question: opts.question, retry: opts.retry });
+  opts.dispatch({ type: 'start_local', layer: opts.layer, question: opts.question, retry: opts.retry, opening: opts.opening });
   opts.onActivity?.();
-  const end = await opts.start((e) => opts.dispatch({ type: 'stream_event', event: e }), opts.signal);
+  const end = await opts.start((e) => {
+    if (e.type === 'run' && typeof e.runId === 'string') {
+      opts.dispatch({ type: 'run_id', runId: e.runId });
+      opts.onRunId?.(e.runId);
+      return;
+    }
+    opts.dispatch({ type: 'stream_event', event: e });
+  }, opts.signal);
   if (opts.signal.aborted) return null;
   opts.onActivity?.();
   const outcome = settleStreamEnd(end, opts.dispatch);

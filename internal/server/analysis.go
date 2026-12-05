@@ -51,8 +51,8 @@ func writeRunError(w http.ResponseWriter, r *http.Request, err error) bool {
 		writeError(w, http.StatusServiceUnavailable, "busy", "现在使用的人比较多，请稍后再试。")
 	case errors.Is(err, assistant.ErrRunInProgress):
 		writeError(w, http.StatusConflict, "run_in_progress", "你有一个分析还在进行，结束后再试。")
-	case errors.Is(err, assistant.ErrExplorationBusy):
-		writeError(w, http.StatusConflict, "exploration_run_in_progress", "这个探索正在生成回答，请等待完成或先停止后再试。")
+	case errors.Is(err, assistant.ErrNodeBusy):
+		writeError(w, http.StatusConflict, "node_run_in_progress", "这个节点正在生成回答，请等待完成或先停止后再试。")
 	case errors.Is(err, assistant.ErrTooManyRuns):
 		writeError(w, http.StatusTooManyRequests, "too_many_runs", "同时进行的后台探索任务已达上限（最多 3 个），请等待其中一个完成或停止后再试。")
 	default:

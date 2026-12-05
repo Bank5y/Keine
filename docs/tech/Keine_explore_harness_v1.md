@@ -567,7 +567,7 @@ flowchart LR
 | 取消与后台运行 | 分析与报告在连接断开时取消；探索对话后续轮在独立于请求连接的后台生命周期中运行，客户端断开不取消任务，仅在用户显式停止或达到总时限等运行时条件触发时中止；事件序列在进程内缓冲，支持断线重连回放与实时续接，终态一次性落库；已消耗的用量照常计入 |
 | panic 隔离 | 工具执行和进度目标计算中的 panic 都在循环内接住，转为内部错误，进程不受影响 |
 | 全局并发 | 默认 16，由 `KEINE_MAX_RUNS` 设置；满载时直接返回 `busy`，不排队；自带模型也计入；概念索引的后台抽取不计入 |
-| 每用户并发 | 分析与报告同时 1 个（再次发起返回 `run_in_progress`）；探索对话后台任务最多 3 个（超出返回 `too_many_runs`），且同一探索内串行（最多 1 个，冲突返回 `exploration_run_in_progress`） |
+| 每用户并发 | 分析与报告同时 1 个（再次发起返回 `run_in_progress`）；探索对话后台任务最多 3 个（超出返回 `too_many_runs`），同一探索内不同节点与新开分支可并发执行且独立取消，同一已有节点内串行（最多 1 个，冲突返回 `node_run_in_progress`） |
 | 检查顺序 | 模型可用 → 选区定位 → 正文长度 → 上下文窗口 → 并发；前面的检查不占并发名额，运行结束（含失败、取消）即释放 |
 | 重启语义 | 重启中断进行中的运行，丢弃未固定的分析与进程内后台任务缓存；建立中的概念索引标为失败，可以重试 |
 
@@ -699,7 +699,7 @@ stateDiagram-v2
 
 | 时机 | 错误码 |
 | --- | --- |
-| 开始前（JSON 响应） | `ai_unavailable` · `not_annotatable` · `quote_not_found` · `overlap` · `length_choice_required` · `context_too_long` · `report_too_long` · `busy` · `run_in_progress` · `too_many_runs` · `exploration_run_in_progress` · `node_limit` |
+| 开始前（JSON 响应） | `ai_unavailable` · `not_annotatable` · `quote_not_found` · `overlap` · `length_choice_required` · `context_too_long` · `report_too_long` · `busy` · `run_in_progress` · `too_many_runs` · `node_run_in_progress` · `node_limit` |
 | 运行中（`error` 事件） | `provider_error` · `rate_limited` · `timeout` · `malformed_output` · `output_truncated` · `thinking_exhausted` · `own_model_error` · `stopped` |
 | 暂存与并发 | `analysis_expired` · `run_not_found` |
 | 概念索引（管理页） | `index_building`（正在建立）· `index_built`（已建立）· `course_busy`（课程在登记建立时换了版本，稍后重试） |

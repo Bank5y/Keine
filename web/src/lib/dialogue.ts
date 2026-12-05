@@ -172,6 +172,8 @@ export function restack(cur: Layer[], want: string[]): Layer[] {
 // the layers that are no node: a node being opened (its first reply
 // running, kept as no node yet) and the report
 export const OPENING = 'opening';
+export const openingLayerKey = (id: string) => `${OPENING}:${id}`;
+export const isOpeningLayer = (key: string) => key === OPENING || key.startsWith(`${OPENING}:`);
 export const REPORT = 'report';
 
 // Opening is a node being opened: its kind and the turn it forks from.

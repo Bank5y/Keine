@@ -487,6 +487,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/explorations/{id}/run", s.signedIn(s.getExplorationRun))
 	s.mux.HandleFunc("GET /api/explorations/{id}/run/stream", s.signedIn(s.streamExplorationRun))
 	s.mux.HandleFunc("POST /api/explorations/{id}/run/stop", s.signedIn(s.stopExplorationRun))
+	s.mux.HandleFunc("GET /api/explorations/{id}/runs/{run}/stream", s.signedIn(s.streamExplorationRunByID))
+	s.mux.HandleFunc("POST /api/explorations/{id}/runs/{run}/stop", s.signedIn(s.stopExplorationRunByID))
 	s.mux.HandleFunc("POST /api/explorations/{id}/turns", s.signedIn(s.askTurn))
 	s.mux.HandleFunc("POST /api/explorations/{id}/turns/{turn}/retry", s.signedIn(s.retryTurn))
 	s.mux.HandleFunc("POST /api/explorations/{id}/nodes", s.signedIn(s.openNode))

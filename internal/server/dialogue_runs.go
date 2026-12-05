@@ -216,11 +216,12 @@ func (r *dialogueRun) streamTo(w http.ResponseWriter, req *http.Request, heartbe
 }
 
 // dialogueRuns tracks in-process active and recently finished background
-// exploration dialogue runs (#297).
+// exploration dialogue runs (#297). Multiple runs may be active concurrently
+// within the same exploration on different nodes.
 type dialogueRuns struct {
 	mu     sync.Mutex
 	now    func() time.Time
-	active map[int64]*dialogueRun   // explorationID -> active run
+	active map[string]*dialogueRun  // runID -> active run
 	recent map[int64][]*dialogueRun // userID -> recently finished runs
 }
 
@@ -230,7 +231,7 @@ func newDialogueRuns(now func() time.Time) *dialogueRuns {
 	}
 	return &dialogueRuns{
 		now:    now,
-		active: map[int64]*dialogueRun{},
+		active: map[string]*dialogueRun{},
 		recent: map[int64][]*dialogueRun{},
 	}
 }
@@ -259,46 +260,95 @@ func (m *dialogueRuns) start(r *dialogueRun) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.pruneLocked(m.now())
-	m.active[r.explorationID] = r
+	m.active[r.id] = r
 }
 
 func (m *dialogueRuns) complete(r *dialogueRun) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if cur, ok := m.active[r.explorationID]; ok && cur == r {
-		delete(m.active, r.explorationID)
+	if cur, ok := m.active[r.id]; ok && cur == r {
+		delete(m.active, r.id)
 	}
 	m.pruneLocked(m.now())
-	// Replace any older finished run for the same exploration so recent stays tidy.
+	// Replace an older finished run only for the same run ID or the same
+	// non-zero node, so finished sibling nodes in the same exploration remain visible.
 	list := m.recent[r.userID]
 	kept := list[:0]
 	for _, old := range list {
-		if old.explorationID != r.explorationID {
+		sameRun := old.id == r.id
+		sameNode := old.explorationID == r.explorationID && r.desc.NodeID != 0 && old.desc.NodeID == r.desc.NodeID
+		if !sameRun && !sameNode {
 			kept = append(kept, old)
 		}
 	}
 	m.recent[r.userID] = append(kept, r)
 }
 
-func (m *dialogueRuns) activeFor(userID, explorationID int64) *dialogueRun {
+func (m *dialogueRuns) activeForExploration(userID, explorationID int64) []*dialogueRun {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if r, ok := m.active[explorationID]; ok && r.userID == userID {
+	return m.activeForExplorationLocked(userID, explorationID)
+}
+
+func (m *dialogueRuns) activeForExplorationLocked(userID, explorationID int64) []*dialogueRun {
+	var out []*dialogueRun
+	for _, r := range m.active {
+		if r.userID == userID && r.explorationID == explorationID {
+			out = append(out, r)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].startedAt.Equal(out[j].startedAt) {
+			return out[i].startedAt.Before(out[j].startedAt)
+		}
+		return out[i].id < out[j].id
+	})
+	return out
+}
+
+func (m *dialogueRuns) activeByID(userID, explorationID int64, runID string) *dialogueRun {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if r, ok := m.active[runID]; ok && r.userID == userID && r.explorationID == explorationID {
 		return r
 	}
 	return nil
+}
+
+func (m *dialogueRuns) streamableByID(userID, explorationID int64, runID string) *dialogueRun {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.pruneLocked(m.now())
+	if r, ok := m.active[runID]; ok && r.userID == userID && r.explorationID == explorationID {
+		return r
+	}
+	for _, r := range m.recent[userID] {
+		if r.id == runID && r.explorationID == explorationID {
+			return r
+		}
+	}
+	return nil
+}
+
+func (m *dialogueRuns) activeFor(userID, explorationID int64) *dialogueRun {
+	active := m.activeForExploration(userID, explorationID)
+	if len(active) == 0 {
+		return nil
+	}
+	return active[0]
 }
 
 func (m *dialogueRuns) streamableFor(userID, explorationID int64) *dialogueRun {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.pruneLocked(m.now())
-	if r, ok := m.active[explorationID]; ok && r.userID == userID {
-		return r
+	if active := m.activeForExplorationLocked(userID, explorationID); len(active) > 0 {
+		return active[0]
 	}
-	for _, r := range m.recent[userID] {
-		if r.explorationID == explorationID {
-			return r
+	list := m.recent[userID]
+	for i := len(list) - 1; i >= 0; i-- {
+		if list[i].explorationID == explorationID {
+			return list[i]
 		}
 	}
 	return nil
@@ -342,19 +392,23 @@ func (s *Server) explorationRunLookup(w http.ResponseWriter, r *http.Request) (u
 	return user.ID, id, true
 }
 
-// getExplorationRun returns the active background run for one exploration,
-// or null when none is currently running (#297).
+// getExplorationRun returns all active background runs for one exploration
+// ("runs"), plus "run" (the earliest active run or null) for compatibility (#297).
 func (s *Server) getExplorationRun(w http.ResponseWriter, r *http.Request) {
 	userID, id, ok := s.explorationRunLookup(w, r)
 	if !ok {
 		return
 	}
-	run := s.dialogueRuns.activeFor(userID, id)
-	if run == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"run": nil})
-		return
+	active := s.dialogueRuns.activeForExploration(userID, id)
+	summaries := make([]dialogueRunSummary, 0, len(active))
+	for _, run := range active {
+		summaries = append(summaries, run.summary())
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"run": run.summary()})
+	var first *dialogueRunSummary
+	if len(summaries) > 0 {
+		first = &summaries[0]
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"run": first, "runs": summaries})
 }
 
 // streamExplorationRun replays buffered events and tails live events for an
@@ -364,7 +418,28 @@ func (s *Server) streamExplorationRun(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	run := s.dialogueRuns.streamableFor(userID, id)
+	var run *dialogueRun
+	if runID := r.URL.Query().Get("runId"); runID != "" {
+		run = s.dialogueRuns.streamableByID(userID, id, runID)
+	} else {
+		run = s.dialogueRuns.streamableFor(userID, id)
+	}
+	if run == nil {
+		writeError(w, http.StatusNotFound, "run_not_found", "当前没有进行中的生成任务。")
+		return
+	}
+	run.streamTo(w, r, s.opts.SSEHeartbeat)
+}
+
+// streamExplorationRunByID replays buffered events and tails live events for a
+// specific background run of an exploration.
+func (s *Server) streamExplorationRunByID(w http.ResponseWriter, r *http.Request) {
+	userID, id, ok := s.explorationRunLookup(w, r)
+	if !ok {
+		return
+	}
+	runID := r.PathValue("run")
+	run := s.dialogueRuns.streamableByID(userID, id, runID)
 	if run == nil {
 		writeError(w, http.StatusNotFound, "run_not_found", "当前没有进行中的生成任务。")
 		return
@@ -379,7 +454,29 @@ func (s *Server) stopExplorationRun(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	run := s.dialogueRuns.activeFor(userID, id)
+	var run *dialogueRun
+	if runID := r.URL.Query().Get("runId"); runID != "" {
+		run = s.dialogueRuns.activeByID(userID, id, runID)
+	} else {
+		run = s.dialogueRuns.activeFor(userID, id)
+	}
+	if run == nil {
+		writeError(w, http.StatusNotFound, "run_not_found", "当前没有进行中的生成任务。")
+		return
+	}
+	run.cancel(errStoppedByUser)
+	writeJSON(w, http.StatusOK, map[string]any{"stopped": true, "run": run.summary()})
+}
+
+// stopExplorationRunByID explicitly cancels one specific active background run
+// of an exploration without affecting other running nodes.
+func (s *Server) stopExplorationRunByID(w http.ResponseWriter, r *http.Request) {
+	userID, id, ok := s.explorationRunLookup(w, r)
+	if !ok {
+		return
+	}
+	runID := r.PathValue("run")
+	run := s.dialogueRuns.activeByID(userID, id, runID)
 	if run == nil {
 		writeError(w, http.StatusNotFound, "run_not_found", "当前没有进行中的生成任务。")
 		return

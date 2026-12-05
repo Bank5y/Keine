@@ -124,9 +124,9 @@ var (
 	// ErrTooManyRuns: the reader already has the maximum number of concurrent
 	// background dialogue runs going (#297).
 	ErrTooManyRuns = errors.New("too many concurrent dialogue runs")
-	// ErrExplorationBusy: the exploration already has an active dialogue run
-	// (#297, serial per exploration).
-	ErrExplorationBusy = errors.New("the exploration already has a run in progress")
+	// ErrNodeBusy: the node already has an active dialogue run
+	// (#297, serial per node).
+	ErrNodeBusy = errors.New("the node already has a run in progress")
 )
 
 // DefaultMaxRuns is how many runs go at once unless the deployment says.
@@ -138,7 +138,7 @@ const MaxDialogueRunsPerUser = 3
 
 // Gate keeps the runs going at once within the deployment's limit: one
 // foreground run (analysis / report) a reader, and up to MaxDialogueRunsPerUser
-// concurrent background dialogue runs a reader with at most one per exploration
+// concurrent background dialogue runs a reader with at most one per node
 // (#118, #297). A run that does not get in is turned away at once, never queued.
 type Gate struct {
 	mu           sync.Mutex
@@ -146,7 +146,7 @@ type Gate struct {
 	running      int
 	readers      map[int64]bool
 	dialogueRuns map[int64]int
-	explorations map[int64]bool
+	nodes        map[int64]bool
 }
 
 // NewGate lets max runs go at once (DefaultMaxRuns when max is not
@@ -159,7 +159,7 @@ func NewGate(max int) *Gate {
 		max:          max,
 		readers:      map[int64]bool{},
 		dialogueRuns: map[int64]int{},
-		explorations: map[int64]bool{},
+		nodes:        map[int64]bool{},
 	}
 }
 
@@ -187,13 +187,13 @@ func (g *Gate) Enter(reader int64) (leave func(), err error) {
 }
 
 // EnterDialogue lets a reader's background exploration dialogue run in,
-// enforcing serial execution per exploration and up to MaxDialogueRunsPerUser
-// concurrent dialogue runs per reader within the global max (#297).
-func (g *Gate) EnterDialogue(reader, explorationID int64) (leave func(), err error) {
+// enforcing serial execution per existing node (nodeID != 0) and up to
+// MaxDialogueRunsPerUser concurrent dialogue runs per reader within the global max (#297).
+func (g *Gate) EnterDialogue(reader, nodeID int64) (leave func(), err error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.explorations[explorationID] {
-		return nil, ErrExplorationBusy
+	if nodeID != 0 && g.nodes[nodeID] {
+		return nil, ErrNodeBusy
 	}
 	if g.dialogueRuns[reader] >= MaxDialogueRunsPerUser {
 		return nil, ErrTooManyRuns
@@ -203,7 +203,9 @@ func (g *Gate) EnterDialogue(reader, explorationID int64) (leave func(), err err
 	}
 	g.running++
 	g.dialogueRuns[reader]++
-	g.explorations[explorationID] = true
+	if nodeID != 0 {
+		g.nodes[nodeID] = true
+	}
 	var once sync.Once
 	return func() {
 		once.Do(func() {
@@ -215,7 +217,9 @@ func (g *Gate) EnterDialogue(reader, explorationID int64) (leave func(), err err
 			} else {
 				g.dialogueRuns[reader]--
 			}
-			delete(g.explorations, explorationID)
+			if nodeID != 0 {
+				delete(g.nodes, nodeID)
+			}
 		})
 	}, nil
 }
