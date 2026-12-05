@@ -115,7 +115,7 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	if inUse {
 		// the reader's runs go to their own model, set up or not the site's
 		available = true
-		notice.Provider, notice.Search = own.Model+"（自带模型）", own.SearchName()
+		notice.Provider, notice.Search = own.Label()+"（自带模型）", own.SearchName()
 		ownCap := own.Capability()
 		caps = assistant.AICapabilities{Analysis: ownCap, Followup: ownCap}
 	} else {

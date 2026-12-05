@@ -31,8 +31,10 @@ import {
   defaultModelDisplayName,
   draftRowToPayload,
   extractProviderPrefix,
+  FORMAT_DESCS,
   lookupModelDefault,
   mapBatchFailures,
+  PROVIDER_TAGS,
   RATE_KEYS,
   routeChoice,
   searchLabel,
@@ -104,23 +106,6 @@ const RATE_FIELDS: [keyof Rates, string][] = [
   ['output', '输出'],
   ['search', '搜索'],
 ];
-
-const FORMAT_DESCS: Record<string, string> = {
-  openai: '经典 /chat/completions 兼容协议，绝大多数国产与中转服务支持。',
-  openai_responses: 'OpenAI 官方推荐协议，支持原生 web_search 与推理摘要回传。',
-  anthropic: 'Anthropic 官方协议，支持原生 web_search / web_fetch 与 thinking。',
-};
-
-const PROVIDER_TAGS: Record<string, string> = {
-  deepseek: '内置 DeepSeek 搜索 · 支持思考',
-  openai: 'Responses API 原生联网与推理',
-  anthropic: 'Claude 原生搜索抓取 · Thinking',
-  gemini: 'Google OpenAI 兼容 · 长上下文',
-  glm: '智谱开放平台 · 混合推理',
-  kimi: '月之暗面 Moonshot · 长上下文',
-  minimax: 'MiniMax M2 系列 · 思维链兼容',
-  qwen: '阿里云百炼 · Qwen3 系列',
-};
 
 const contextLabel = (m: SiteModel) => `${Math.round((m.contextWindow ?? 128000) / 1000)}k 上下文`;
 const isZeroRates = (r: Rates) =>

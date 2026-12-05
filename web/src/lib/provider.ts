@@ -48,6 +48,23 @@ export function chooseProvider<F extends Fields>(f: F, next: string, presets: Pr
 // address ('' when it has none).
 export interface Format { id: string; name: string; baseUrl: string }
 
+export const FORMAT_DESCS: Record<string, string> = {
+  openai: '经典 /chat/completions 兼容协议，绝大多数国产与中转服务支持。',
+  openai_responses: 'OpenAI 官方推荐协议，支持原生 web_search 与推理摘要回传。',
+  anthropic: 'Anthropic 官方协议，支持原生 web_search / web_fetch 与 thinking。',
+};
+
+export const PROVIDER_TAGS: Record<string, string> = {
+  deepseek: '内置 DeepSeek 搜索 · 支持思考',
+  openai: 'Responses API 原生联网与推理',
+  anthropic: 'Claude 原生搜索抓取 · Thinking',
+  gemini: 'Google OpenAI 兼容 · 长上下文',
+  glm: '智谱开放平台 · 混合推理',
+  kimi: '月之暗面 Moonshot · 长上下文',
+  minimax: 'MiniMax M2 系列 · 思维链兼容',
+  qwen: '阿里云百炼 · Qwen3 系列',
+};
+
 // chooseFormat switches the form to another interface format: an address
 // still blank or still holding a default (of a format or a provider) takes
 // the new format's, a provider of another format is dropped, and so is a

@@ -427,6 +427,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/me/translation-api/{provider}", s.signedIn(s.deleteTranslationAPI))
 	s.mux.HandleFunc("POST /api/me/ai-notice", s.signedIn(s.readNotice))
 	s.mux.HandleFunc("GET /api/me/own-model", s.signedIn(s.getOwnModel))
+	s.mux.HandleFunc("GET /api/me/own-model/options", s.signedIn(s.ownModelOptions))
 	s.mux.HandleFunc("PUT /api/me/own-model", s.signedIn(s.saveOwnModel))
 	s.mux.HandleFunc("POST /api/me/own-model/fetch", s.signedIn(s.fetchOwnModels))
 	s.mux.HandleFunc("DELETE /api/me/own-model", s.signedIn(s.deleteOwnModel))

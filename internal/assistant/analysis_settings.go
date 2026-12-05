@@ -112,7 +112,7 @@ func (m OwnModel) Capability() ModelCapability {
 	cap := ModelCapability{
 		WebSearch: m.Search != RouteOff,
 		Thinking:  m.SupportsThinking,
-		ModelName: m.Model,
+		ModelName: m.Label(),
 		Source:    "own",
 	}
 	if !cap.WebSearch {

@@ -39,6 +39,7 @@ type OwnModel struct {
 	Provider         Provider    `json:"provider"`
 	BaseURL          string      `json:"baseUrl"`
 	Model            string      `json:"model"`
+	DisplayName      string      `json:"displayName"`
 	ContextWindow    int         `json:"contextWindow"`
 	Search           SearchRoute `json:"search"`
 	SupportsThinking bool        `json:"supportsThinking"`
@@ -46,6 +47,14 @@ type OwnModel struct {
 	TavilyLast4      string      `json:"tavilyLast4"`
 	InUse            bool        `json:"inUse"`
 	UpdatedAt        time.Time   `json:"updatedAt"`
+}
+
+// Label is the name shown for this own model: DisplayName when set, else Model.
+func (m OwnModel) Label() string {
+	if s := strings.TrimSpace(m.DisplayName); s != "" {
+		return s
+	}
+	return m.Model
 }
 
 // OwnModelInput is a reader's own model as they submit it. An empty Key
@@ -56,6 +65,7 @@ type OwnModelInput struct {
 	BaseURL          string      `json:"baseUrl"`
 	Key              string      `json:"key"`
 	Model            string      `json:"model"`
+	DisplayName      string      `json:"displayName"`
 	ContextWindow    *int        `json:"contextWindow"`
 	Search           SearchRoute `json:"search"`
 	SupportsThinking bool        `json:"supportsThinking"`
@@ -83,11 +93,11 @@ func NewOwnModels(db *pgxpool.Pool, box *secret.Box, adapterFor AdapterFor, sear
 // Open tells whether the deployer opened own models.
 func (s *OwnModels) Open() bool { return s.open }
 
-const ownColumns = `format, provider, base_url, model, context_window, search, supports_thinking, key_last4, tavily_last4, in_use, updated_at`
+const ownColumns = `format, provider, base_url, model, display_name, context_window, search, supports_thinking, key_last4, tavily_last4, in_use, updated_at`
 
 func scanOwn(row pgx.Row) (OwnModel, error) {
 	var m OwnModel
-	err := row.Scan(&m.Format, &m.Provider, &m.BaseURL, &m.Model, &m.ContextWindow, &m.Search, &m.SupportsThinking, &m.KeyLast4, &m.TavilyLast4, &m.InUse, &m.UpdatedAt)
+	err := row.Scan(&m.Format, &m.Provider, &m.BaseURL, &m.Model, &m.DisplayName, &m.ContextWindow, &m.Search, &m.SupportsThinking, &m.KeyLast4, &m.TavilyLast4, &m.InUse, &m.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return m, ErrOwnModelNotFound
 	}
@@ -109,6 +119,7 @@ func validateOwn(in OwnModelInput) (OwnModelInput, error) {
 	var problems []string
 	in.Format, in.BaseURL, _, problems = validateEndpoint(in.Format, in.Provider, in.BaseURL)
 	in.Model = strings.TrimSpace(in.Model)
+	in.DisplayName = strings.TrimSpace(in.DisplayName)
 	in.Key = strings.TrimSpace(in.Key)
 	in.TavilyKey = strings.TrimSpace(in.TavilyKey)
 	if in.Model == "" {
@@ -251,17 +262,18 @@ func (s *OwnModels) Save(ctx context.Context, user int64, in OwnModelInput) (Own
 		tavilyKey, tavilyLast4 = s.box.Seal(in.TavilyKey, ownTavilyPurpose(user)), lastFour(in.TavilyKey)
 	}
 	m, err := scanOwn(tx.QueryRow(ctx, `
-		INSERT INTO own_models (user_id, format, provider, base_url, api_key, key_last4, model, context_window, search, supports_thinking, tavily_key, tavily_last4)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		INSERT INTO own_models (user_id, format, provider, base_url, api_key, key_last4, model, display_name, context_window, search, supports_thinking, tavily_key, tavily_last4)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 		ON CONFLICT (user_id) DO UPDATE SET format = EXCLUDED.format, provider = EXCLUDED.provider,
-			base_url = EXCLUDED.base_url, model = EXCLUDED.model, context_window = EXCLUDED.context_window,
-			search = EXCLUDED.search, supports_thinking = EXCLUDED.supports_thinking, updated_at = now(),
-			api_key = CASE WHEN $13 THEN EXCLUDED.api_key ELSE own_models.api_key END,
-			key_last4 = CASE WHEN $13 THEN EXCLUDED.key_last4 ELSE own_models.key_last4 END,
-			tavily_key = CASE WHEN $14 THEN EXCLUDED.tavily_key ELSE own_models.tavily_key END,
-			tavily_last4 = CASE WHEN $14 THEN EXCLUDED.tavily_last4 ELSE own_models.tavily_last4 END
+			base_url = EXCLUDED.base_url, model = EXCLUDED.model, display_name = EXCLUDED.display_name,
+			context_window = EXCLUDED.context_window, search = EXCLUDED.search,
+			supports_thinking = EXCLUDED.supports_thinking, updated_at = now(),
+			api_key = CASE WHEN $14 THEN EXCLUDED.api_key ELSE own_models.api_key END,
+			key_last4 = CASE WHEN $14 THEN EXCLUDED.key_last4 ELSE own_models.key_last4 END,
+			tavily_key = CASE WHEN $15 THEN EXCLUDED.tavily_key ELSE own_models.tavily_key END,
+			tavily_last4 = CASE WHEN $15 THEN EXCLUDED.tavily_last4 ELSE own_models.tavily_last4 END
 		RETURNING `+ownColumns,
-		user, in.Format, in.Provider, in.BaseURL, modelKey, modelLast4, in.Model, *in.ContextWindow, in.Search, in.SupportsThinking, tavilyKey, tavilyLast4,
+		user, in.Format, in.Provider, in.BaseURL, modelKey, modelLast4, in.Model, in.DisplayName, *in.ContextWindow, in.Search, in.SupportsThinking, tavilyKey, tavilyLast4,
 		in.Key != "", in.TavilyKey != "" || in.Search != RouteTavily))
 	if err != nil {
 		return OwnModel{}, err
@@ -311,9 +323,10 @@ func (s *OwnModels) InUse(ctx context.Context, user int64) (OwnModel, bool, erro
 }
 
 // ForReader is the turn a reader's run takes on their own model, read as
-// the run starts (ADR 0010); ok is false when they do not run on one. It
-// is not charged, thinks with the provider's default, and reaches the web
-// only the way the reader chose, on their own keys.
+// the run starts (ADR 0010, ADR 0020); ok is false when they do not run on
+// one. It is not charged, exposes its declared SupportsThinking capability for
+// per-run toggle clamping (ApplyRunToggles), and reaches the web only the way
+// the reader chose, on their own keys.
 func (s *OwnModels) ForReader(ctx context.Context, user int64) (Turn, bool, error) {
 	if !s.open {
 		return Turn{}, false, nil
@@ -324,7 +337,7 @@ func (s *OwnModels) ForReader(ctx context.Context, user int64) (Turn, bool, erro
 		keys sealedKeys
 	)
 	err := s.db.QueryRow(ctx, "SELECT "+ownColumns+", api_key, tavily_key FROM own_models WHERE user_id = $1 AND in_use", user).
-		Scan(&m.Format, &m.Provider, &m.BaseURL, &m.Model, &m.ContextWindow, &m.Search, &m.SupportsThinking, &m.KeyLast4, &m.TavilyLast4, &m.InUse, &m.UpdatedAt, &keys.model, &keys.tavily)
+		Scan(&m.Format, &m.Provider, &m.BaseURL, &m.Model, &m.DisplayName, &m.ContextWindow, &m.Search, &m.SupportsThinking, &m.KeyLast4, &m.TavilyLast4, &m.InUse, &m.UpdatedAt, &keys.model, &keys.tavily)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Turn{}, false, nil
 	}
@@ -340,7 +353,7 @@ func (s *OwnModels) ForReader(ctx context.Context, user int64) (Turn, bool, erro
 		Adapter:          s.adapterFor(s.endpoint(m.Format, m.Provider, m.BaseURL, key)),
 		Model:            m.Model,
 		SupportsThinking: m.SupportsThinking,
-		DisplayName:      m.Model,
+		DisplayName:      m.Label(),
 		ContextWindow:    m.ContextWindow,
 		ProviderWeb:      m.Search == RouteProvider,
 	}
