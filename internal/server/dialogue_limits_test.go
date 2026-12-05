@@ -209,7 +209,12 @@ func TestFollowupThinkingZeroTextRetriesWithThinkingOff(t *testing.T) {
 	bob := a.user("bob")
 	_, _, exp := pinnedExploration(t, bob)
 
-	turn, last := ask(t, bob, exp, firstTurn(t, bob, exp), "复杂问题")
+	events1, r1 := postEvents(t, bob, fmt.Sprintf("/api/explorations/%d/turns", exp), map[string]any{
+		"after": firstTurn(t, bob, exp), "question": question("复杂问题"), "thinking": true,
+	})
+	expectStatus(t, r1, http.StatusOK)
+	last := lastEvent(t, events1)
+	turn, _ := last.data["result"].(map[string]any)
 	if last.name != "done" || turn["reply"] != "关闭思考后顺利回答。" {
 		t.Fatalf("expected retry success, got %+v (%v)", last, turn)
 	}
@@ -236,7 +241,11 @@ func TestFollowupThinkingZeroTextRetriesWithThinkingOff(t *testing.T) {
 	bob2 := a2.user("bob")
 	_, _, exp2 := pinnedExploration(t, bob2)
 
-	_, last2 := ask(t, bob2, exp2, firstTurn(t, bob2, exp2), "还是写不出来")
+	events2, r2 := postEvents(t, bob2, fmt.Sprintf("/api/explorations/%d/turns", exp2), map[string]any{
+		"after": firstTurn(t, bob2, exp2), "question": question("还是写不出来"), "thinking": true,
+	})
+	expectStatus(t, r2, http.StatusOK)
+	last2 := lastEvent(t, events2)
 	if last2.name != "error" {
 		t.Fatalf("expected error event, got %+v", last2)
 	}

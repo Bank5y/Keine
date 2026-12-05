@@ -1,8 +1,36 @@
-// A provider configuration (ADR 0008) as the admin page offers it: choosing
-// one fills in its address and display name, so only the key and the model
-// name are left to type.
+// A provider configuration (ADR 0008, ADR 0020) as the admin page and
+// reader own-model page offer it: choosing one fills in its address,
+// recommended protocol, display name, and per-model official defaults.
 
-export interface Preset { id: string; name: string; format: string; baseUrl: string; displayName: string }
+import type { BatchModelFailure } from '@/lib/api';
+
+export interface Rates {
+  input: number;
+  cacheRead: number;
+  cacheWrite: number;
+  output: number;
+  search: number;
+}
+
+export interface ModelDefault {
+  model: string;
+  contextWindow: number;
+  maxOutput: number;
+  searchRoute: SearchRoute;
+  supportsThinking: boolean;
+  rates: Rates;
+}
+
+export interface Preset {
+  id: string;
+  name: string;
+  format: string;
+  allowedFormats?: string[];
+  baseUrl: string;
+  displayName: string;
+  defaultSearchRoute?: SearchRoute;
+  models?: ModelDefault[];
+}
 
 interface Fields { provider: string; baseUrl: string; displayName: string }
 
@@ -26,15 +54,21 @@ export interface Format { id: string; name: string; baseUrl: string }
 // search route the format does not offer.
 export function chooseFormat<F extends Fields & { format: string; searchRoute: SearchRoute }>(f: F, next: string, formats: Format[], presets: Preset[]): F {
   const defaults = [...formats.map((x) => x.baseUrl), ...presets.map((p) => p.baseUrl)];
-  const provider = presets.some((p) => p.id === f.provider && p.format === next) ? f.provider : '';
+  const provider = presets.some((p) => p.id === f.provider && allowsFormat(p, next)) ? f.provider : '';
   const baseUrl = f.baseUrl === '' || defaults.includes(f.baseUrl) ? formats.find((x) => x.id === next)?.baseUrl ?? '' : f.baseUrl;
   return { ...f, format: next, provider, baseUrl, searchRoute: keepRoute(f.searchRoute, next, provider) };
 }
 
-// How a model's runs reach the web (ADR 0008, #128, #129): left to resolve
-// (an Anthropic model searches with the provider's own tools, a DeepSeek
-// model with DeepSeek, any other with the site's Tavily key), a route
-// named, or no web at all.
+// allowsFormat checks whether a preset supports the given upstream format.
+export function allowsFormat(preset: Preset | undefined, format: string): boolean {
+  if (!preset) return false;
+  return preset.format === format || Boolean(preset.allowedFormats?.includes(format));
+}
+
+// How a model's runs reach the web (ADR 0008, ADR 0020): left to resolve
+// (an Anthropic / OpenAI Responses model searches with the provider's own
+// tools, a DeepSeek model with DeepSeek, any other with the site's Tavily
+// key), a route named, or no web at all.
 export type SearchRoute = '' | 'provider' | 'tavily' | 'deepseek' | 'off';
 
 const routeNames: Record<Exclude<SearchRoute, ''>, string> = {
@@ -44,7 +78,7 @@ const routeNames: Record<Exclude<SearchRoute, ''>, string> = {
 // searchRoutes are the routes a model of the format and provider can take,
 // first the one that resolves.
 export function searchRoutes(format: string, provider: string): { id: SearchRoute; label: string }[] {
-  const own = format === 'anthropic';
+  const own = format === 'anthropic' || format === 'openai_responses';
   const ds = provider === 'deepseek';
   const auto = own ? routeNames.provider : ds ? routeNames.deepseek : 'Tavily, 需要站点的 Tavily key';
   return [
@@ -66,3 +100,122 @@ export const routeChoice = (r: SearchRoute) => (r === '' ? '自动' : routeNames
 // searchLabel is what a model searches with now, as the server resolved it.
 export const searchLabel = (m: { search: SearchRoute; searchReady: boolean }) =>
   !m.searchReady || m.search === '' ? '没有搜索路线' : routeNames[m.search];
+
+// lookupModelDefault finds official metadata for modelId within provider
+// (or across all presets when providerId is ''), preferring exact match then
+// longest dated/variant prefix separated by '-' or ':'.
+export function lookupModelDefault(presets: Preset[], providerId: string, modelId: string): ModelDefault | null {
+  const clean = modelId.trim().toLowerCase();
+  if (!clean) return null;
+  const candidates = providerId
+    ? (presets.find((p) => p.id === providerId)?.models ?? [])
+    : presets.flatMap((p) => p.models ?? []);
+  const exact = candidates.find((c) => c.model.toLowerCase() === clean);
+  if (exact) return exact;
+  let best: ModelDefault | null = null;
+  let bestLen = 0;
+  for (const c of candidates) {
+    const base = c.model.toLowerCase();
+    if ((clean.startsWith(`${base}-`) || clean.startsWith(`${base}:`)) && base.length > bestLen) {
+      best = c;
+      bestLen = base.length;
+    }
+  }
+  return best;
+}
+
+export function defaultModelDisplayName(providerName: string, modelId: string): string {
+  const p = providerName.trim();
+  const m = modelId.trim();
+  if (!p) return m;
+  if (!m) return p;
+  return `${p}/${m}`;
+}
+
+export type RateKey = keyof Rates;
+export const RATE_KEYS: RateKey[] = ['input', 'cacheRead', 'cacheWrite', 'output', 'search'];
+
+export interface ModelDraftRow {
+  uid: string;
+  model: string;
+  displayName: string;
+  displayNameCustomized: boolean;
+  contextWindow: string;
+  maxOutput: string;
+  searchRoute: SearchRoute;
+  supportsThinking: boolean;
+  rates: Record<RateKey, string>;
+  officialRates: Rates | null;
+  ratesMode: 'zero' | 'official' | 'custom';
+  testError?: string;
+}
+
+export function createModelDraftRow(
+  providerName: string,
+  providerId: string,
+  modelId: string,
+  presets: Preset[],
+  fetchedDefault?: Partial<ModelDefault> | null,
+): ModelDraftRow {
+  const preset = presets.find((p) => p.id === providerId);
+  const catalog = lookupModelDefault(presets, providerId, modelId);
+  const merged = fetchedDefault ?? catalog;
+  const searchRoute = (merged?.searchRoute ?? preset?.defaultSearchRoute ?? '') as SearchRoute;
+  return {
+    uid: `${modelId}-${Math.random().toString(36).slice(2, 8)}`,
+    model: modelId.trim(),
+    displayName: defaultModelDisplayName(providerName || preset?.displayName || '', modelId),
+    displayNameCustomized: false,
+    contextWindow: String(merged?.contextWindow ?? 128000),
+    maxOutput: String(merged?.maxOutput ?? 8192),
+    searchRoute,
+    supportsThinking: merged?.supportsThinking ?? false,
+    rates: { input: '', cacheRead: '', cacheWrite: '', output: '', search: '' },
+    officialRates: merged?.rates ?? null,
+    ratesMode: 'zero',
+  };
+}
+
+function parseNonNegOrZero(raw: string): number {
+  const trimmed = raw.trim();
+  if (!trimmed) return 0;
+  const n = Number(trimmed);
+  return Number.isFinite(n) && n >= 0 ? n : 0;
+}
+
+export function draftRowToPayload(
+  base: { format: string; provider: string; baseUrl: string; key: string },
+  row: ModelDraftRow,
+  presets: Preset[],
+) {
+  const preset = presets.find((p) => p.id === base.provider);
+  const provider = base.provider && allowsFormat(preset, base.format) ? base.provider : '';
+  const cw = row.contextWindow.trim();
+  const mo = row.maxOutput.trim();
+  const rates: Rates = {
+    input: parseNonNegOrZero(row.rates.input),
+    cacheRead: parseNonNegOrZero(row.rates.cacheRead),
+    cacheWrite: parseNonNegOrZero(row.rates.cacheWrite),
+    output: parseNonNegOrZero(row.rates.output),
+    search: parseNonNegOrZero(row.rates.search),
+  };
+  return {
+    format: base.format,
+    provider,
+    baseUrl: base.baseUrl.trim(),
+    key: base.key,
+    model: row.model.trim(),
+    displayName: row.displayName.trim(),
+    contextWindow: cw === '' ? null : Number(cw),
+    maxOutput: mo === '' ? null : Number(mo),
+    searchRoute: keepRoute(row.searchRoute, base.format, provider),
+    supportsThinking: row.supportsThinking,
+    rates,
+  };
+}
+
+export function mapBatchFailures(rows: ModelDraftRow[], failures: BatchModelFailure[]): ModelDraftRow[] {
+  const byIndex = new Map<number, string>();
+  for (const f of failures) byIndex.set(f.index, f.message || '测试连接没通过');
+  return rows.map((r, i) => ({ ...r, testError: byIndex.get(i) }));
+}

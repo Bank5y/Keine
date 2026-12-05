@@ -3,6 +3,7 @@ import { BookOpen, ChevronLeft, Copy, FileText, GitBranch, Menu, Plus, RotateCcw
 import { toast } from 'sonner';
 import { Credit, documentParts, Lookups, Notice, Ticker } from '@/components/analysis-popover';
 import { Confirm } from '@/components/confirm';
+import { DialogueToggles } from '@/components/dialogue-toggles';
 import { ReportView } from '@/components/exploration-report';
 import { CitedMarkdown } from '@/components/cited-markdown';
 import { MathText } from '@/components/math-text';
@@ -27,6 +28,7 @@ import { latestFileForPath, selectPreviewFile, syncPreviewSelection, type Previe
 import { goToSection } from '@/lib/papers';
 import { readQuestion } from '@/lib/quotes';
 import { Link } from '@/lib/router';
+import { loadDialogueToggles, resolveToggle, saveDialogueToggles, type AnalysisSettings } from '@/lib/run-toggles';
 import { useUser } from '@/lib/session';
 import { cn } from '@/lib/utils';
 
@@ -377,11 +379,24 @@ export function ExplorationDialogue({ detail: d, initialNodeId, onDetail, onClos
   };
   escTaken.current = () => pop();
 
+  // Remember the reader's preferred dialogue web/thinking toggles across turns/nodes/retries (#308).
+  const user = useUser();
+  const followupCap = user?.aiCapabilities?.followup;
+  const [togglePrefs, setTogglePrefs] = useState<AnalysisSettings>(() => loadDialogueToggles());
+  const updateTogglePrefs = (next: AnalysisSettings) => {
+    setTogglePrefs(next);
+    saveDialogueToggles(next);
+  };
+  const effectiveToggles = {
+    webSearch: resolveToggle(togglePrefs.webSearch, followupCap?.webSearch ?? true),
+    thinking: resolveToggle(togglePrefs.thinking, followupCap?.thinking ?? true),
+  };
+
   // what a node's box sends: on in the node, or a new node, opened only
   // now its first question goes, and gone to once it is kept
   const send = async (at: DialogueNode, next: Next) => {
     if (next.to === 'turn') {
-      const t = await go(String(at.id), next.question, (on, s) => askTurn(d.id, next.after, next.question, on, s));
+      const t = await go(String(at.id), next.question, (on, s) => askTurn(d.id, next.after, next.question, on, s, effectiveToggles));
       if (t) applyDetail((cur) => withTurn(cur, at.id, t as Turn));
       return;
     }
@@ -391,7 +406,7 @@ export function ExplorationDialogue({ detail: d, initialNodeId, onDetail, onClos
     lastOpenings.current.set(layer, nextOpening);
     setReporting(false);
     setViewingOpeningKey(layer);
-    const n = await go(layer, next.question, (on, s) => openNode(d.id, next.fork, next.kind, next.question, on, s), { opening: nextOpening });
+    const n = await go(layer, next.question, (on, s) => openNode(d.id, next.fork, next.kind, next.question, on, s, effectiveToggles), { opening: nextOpening });
     const stillViewing = viewingOpeningKeyRef.current === layer;
     if (!n) {
       if (stillViewing) setViewingOpeningKey(null);
@@ -414,7 +429,7 @@ export function ExplorationDialogue({ detail: d, initialNodeId, onDetail, onClos
   };
 
   const retry = async (atNodeId: number, t: Turn) => {
-    const got = await go(String(atNodeId), t.question, (on, s) => retryTurn(d.id, t.id, on, s), { retry: t.id });
+    const got = await go(String(atNodeId), t.question, (on, s) => retryTurn(d.id, t.id, on, s, effectiveToggles), { retry: t.id });
     if (got) applyDetail((cur) => withTurn(cur, atNodeId, got as Turn));
   };
 
@@ -472,7 +487,8 @@ export function ExplorationDialogue({ detail: d, initialNodeId, onDetail, onClos
                         busy={!!nodePending} stopping={stoppingFor(l.key)} atEndFirst={kept?.id === n.id && kept.atEnd} activeFileId={preview?.file.id ?? null} fileCache={fileCache}
                         openings={openings} runningNodeIds={runningNodeIds} onOpenOpening={openOpening}
                         onOpen={open} onSend={(next) => void send(n, next)} onStop={() => void stop(l.key)} onRetry={(t) => void retry(n.id, t)}
-                        onBack={pop} onDelete={() => setDeleting(n)} onOpenFile={openFile} />
+                        onBack={pop} onDelete={() => setDeleting(n)} onOpenFile={openFile}
+                        toggles={<DialogueToggles prefs={togglePrefs} capability={followupCap} disabled={!!nodePending} onChange={updateTogglePrefs} />} />
                     ) : null}
                   </div>
                 </section>
@@ -655,7 +671,7 @@ export function useFollow(scroller: RefObject<HTMLDivElement | null>, pending: P
 // ask the next question. The box is the node's own, kept while the reader
 // is in a node above it: what is typed (the passages quoted from replies
 // among the words), the kind of node to open with it and the turn marked.
-function NodeView({ d, node, pending, refused, busy, stopping, atEndFirst, activeFileId, fileCache, openings, runningNodeIds, onOpenOpening, onOpen, onSend, onStop, onRetry, onBack, onDelete, onOpenFile }: {
+function NodeView({ d, node, pending, refused, busy, stopping, atEndFirst, activeFileId, fileCache, openings, runningNodeIds, onOpenOpening, onOpen, onSend, onStop, onRetry, onBack, onDelete, onOpenFile, toggles }: {
   d: ExplorationDetail; node: DialogueNode; pending: Pending | null; refused: Refused | null; busy: boolean; stopping: boolean;
   // a node just opened from a reply the reader followed to its end opens at its end
   atEndFirst: boolean;
@@ -666,6 +682,7 @@ function NodeView({ d, node, pending, refused, busy, stopping, atEndFirst, activ
   onOpenOpening: (key: string) => void;
   onOpen: (id: number) => void; onSend: (next: Next) => void; onStop: () => void; onRetry: (t: Turn) => void;
   onBack: () => boolean; onDelete: () => void; onOpenFile: (f: TurnFile) => void;
+  toggles?: ReactNode;
 }) {
   const hint = carried(node);
   const parent = node.parentId == null ? null : d.nodes.find((n) => n.id === node.parentId) ?? null;
@@ -736,7 +753,8 @@ function NodeView({ d, node, pending, refused, busy, stopping, atEndFirst, activ
             ) : null}
           </>
         ) : null}
-        onKind={(k) => { carryDo({ type: 'kind', kind: k }); setMenu(false); field.current?.focus(); }} onChange={setAsked} onSend={submit} onStop={onStop} />
+        onKind={(k) => { carryDo({ type: 'kind', kind: k }); setMenu(false); field.current?.focus(); }} onChange={setAsked} onSend={submit} onStop={onStop}
+        toggles={toggles} />
     </div>
   );
 }
@@ -996,10 +1014,10 @@ export function KindMenu({ head, full, kind, onKind }: { head: string; full: boo
 // (the kind of node, the turn marked) on a line of their own at its top,
 // the field with the quotes among the words, and under them ＋ for the
 // kinds of node (menu), why it cannot be sent (blocked), and send.
-function Composer({ field, busy, stopping, blocked, ready, placeholder, turnNo, menu, onMenu, menuHead, full, kind, menuDisabled, onKind, tags, onChange, onSend, onStop }: {
+function Composer({ field, busy, stopping, blocked, ready, placeholder, turnNo, menu, onMenu, menuHead, full, kind, menuDisabled, onKind, tags, onChange, onSend, onStop, toggles }: {
   field: RefObject<FieldHandle | null>; busy: boolean; stopping: boolean; blocked: string; ready: boolean; placeholder: string; turnNo: TurnNo;
   menu: boolean; onMenu: (on: boolean) => void; menuHead: string; full: boolean; kind: NewKind | null; menuDisabled?: boolean;
-  onKind: (k: NewKind) => void; tags: ReactNode; onChange: (q: Question) => void; onSend: () => void; onStop: () => void;
+  onKind: (k: NewKind) => void; tags: ReactNode; onChange: (q: Question) => void; onSend: () => void; onStop: () => void; toggles?: ReactNode;
 }) {
   const box = useRef<HTMLDivElement>(null);
   // the kinds go on a press anywhere else
@@ -1018,6 +1036,7 @@ function Composer({ field, busy, stopping, blocked, ready, placeholder, turnNo, 
         <div className="dlg-card-foot">
           <button type="button" className={cn('exp-page-plus', menu && 'on')} aria-label="开节点" title="开一个新节点" aria-expanded={menu} disabled={menuDisabled} onClick={() => onMenu(!menu)}><Plus /></button>
           <span className="dlg-card-note">{blocked}</span>
+          {toggles}
           <button type="button" className={cn('dlg-send', busy && 'stop')} aria-label={busy ? '停止生成' : '发送'} title={busy ? '停止生成' : '发送'} disabled={busy ? stopping : !ready} onClick={busy ? onStop : onSend}>
             {busy ? <Square /> : <ArrowUp />}
           </button>

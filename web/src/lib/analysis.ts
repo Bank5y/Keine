@@ -144,6 +144,8 @@ export function readEvents(buf: string): { events: AnalysisEvent[]; rest: string
 // of a selection and hands on each event, ending with 'end' when the stream
 // closes. A refusal before the run (a JSON error) comes as an error event;
 // aborting the signal stops it without one.
+export interface RunToggleOpts { webSearch?: boolean; thinking?: boolean }
+
 export async function analyze(
   place: Place,
   quote: { quote: string; prefix: string; suffix: string },
@@ -151,10 +153,17 @@ export async function analyze(
   on: (e: AnalysisEvent) => void,
   signal: AbortSignal,
   question?: string,
+  opts?: RunToggleOpts,
 ) {
   return postStream(
     placePath(place) + '/analysis',
-    { ...quote, length, ...(question ? { question } : {}) },
+    {
+      ...quote,
+      length,
+      ...(question ? { question } : {}),
+      ...(opts?.webSearch !== undefined ? { webSearch: opts.webSearch } : {}),
+      ...(opts?.thinking !== undefined ? { thinking: opts.thinking } : {}),
+    },
     on as (e: StreamEvent) => void,
     signal,
   );

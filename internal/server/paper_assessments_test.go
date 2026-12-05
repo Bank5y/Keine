@@ -143,3 +143,25 @@ func TestAnAssessmentThatDoesNotScoreIsNotKept(t *testing.T) {
 		t.Errorf("%d assessments, want the site's one try and alice's", len(m.assessCalls()))
 	}
 }
+
+func TestSitePaperAssessmentForcesThinkingOff(t *testing.T) {
+	t.Parallel()
+	var seenThinking []bool
+	m := newScriptedModel()
+	m.assess = func(req assistant.Request) (string, error) {
+		seenThinking = append(seenThinking, req.Thinking)
+		return threes, nil
+	}
+	a := aiAppThinking(t, m, true)
+	alice := a.user("alice")
+	p := addPaper(t, alice, "2210.03629")
+	_ = waitAssessment(t, alice, p["id"], "text")
+	if len(seenThinking) == 0 {
+		t.Fatal("expected site assessment call")
+	}
+	for i, th := range seenThinking {
+		if th {
+			t.Fatalf("site assessment call %d had Thinking=true, want false", i)
+		}
+	}
+}

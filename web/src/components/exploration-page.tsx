@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 import { documentParts } from '@/components/analysis-popover';
 import { CitedMarkdown } from '@/components/cited-markdown';
 import { Confirm } from '@/components/confirm';
+import { DialogueToggles } from '@/components/dialogue-toggles';
 import { AnswerLinks, Asking, CreditLine, deleteText, Dot, FirstTurnReply, ForkChips, ForkHead, KindMenu, nameOf, OpeningHead, Refusal, Tag, TakeSelection, useFollow, useRuns, withNode, withTurn } from '@/components/exploration-dialogue';
 import { QuotedWords, type TurnNo } from '@/components/quote-field';
 import { ReportView } from '@/components/exploration-report';
@@ -24,6 +25,8 @@ import { latestFileForPath, selectPreviewFile, syncPreviewSelection, type Previe
 import { readQuestion } from '@/lib/quotes';
 import { generateReport, refusalTitle } from '@/lib/reports';
 import { navigate } from '@/lib/router';
+import { loadDialogueToggles, resolveToggle, saveDialogueToggles, type AnalysisSettings } from '@/lib/run-toggles';
+import { useUser } from '@/lib/session';
 import { useKeyboardInset } from '@/lib/use-keyboard-inset';
 import { cn, highlightsSupported } from '@/lib/utils';
 
@@ -309,8 +312,20 @@ function Dialogue({ d, initialNodeId, tree, send, onDetail, onDeleted }: {
     return () => { CSS.highlights.delete(CARRIED); };
   }, [carriedRange]);
 
+  const user = useUser();
+  const followupCap = user?.aiCapabilities?.followup;
+  const [togglePrefs, setTogglePrefs] = useState<AnalysisSettings>(() => loadDialogueToggles());
+  const updateTogglePrefs = (next: AnalysisSettings) => {
+    setTogglePrefs(next);
+    saveDialogueToggles(next);
+  };
+  const effectiveToggles = {
+    webSearch: resolveToggle(togglePrefs.webSearch, followupCap?.webSearch ?? true),
+    thinking: resolveToggle(togglePrefs.thinking, followupCap?.thinking ?? true),
+  };
+
   const retry = async (atNodeId: number, t: Turn) => {
-    const got = await go(String(atNodeId), t.question, (on, s) => retryTurn(d.id, t.id, on, s), { retry: t.id });
+    const got = await go(String(atNodeId), t.question, (on, s) => retryTurn(d.id, t.id, on, s, effectiveToggles), { retry: t.id });
     if (got) applyDetail((cur) => withTurn(cur, atNodeId, got as Turn));
   };
 
@@ -332,14 +347,14 @@ function Dialogue({ d, initialNodeId, tree, send, onDetail, onDeleted }: {
     carryDo({ type: 'sent' });
     setMenu(false);
     if (next.to === 'turn') {
-      const t = await go(String(at), next.question, (on, s) => askTurn(d.id, next.after, next.question, on, s));
+      const t = await go(String(at), next.question, (on, s) => askTurn(d.id, next.after, next.question, on, s, effectiveToggles));
       if (t) applyDetail((cur) => withTurn(cur, at, t as Turn));
       return;
     }
     const layer = openingLayerKey(`local-${++openingSeq.current}`);
     const nextOpening: Opening = { kind: next.kind, fork: next.fork };
     setViewingOpeningKey(layer);
-    const n = await go(layer, next.question, (on, s) => openNode(d.id, next.fork, next.kind, next.question, on, s), { opening: nextOpening });
+    const n = await go(layer, next.question, (on, s) => openNode(d.id, next.fork, next.kind, next.question, on, s, effectiveToggles), { opening: nextOpening });
     const stillViewing = viewingOpeningKeyRef.current === layer;
     if (!n) {
       if (stillViewing) setViewingOpeningKey(null);
@@ -461,7 +476,8 @@ function Dialogue({ d, initialNodeId, tree, send, onDetail, onDeleted }: {
             ) : null}
           </>
         )}
-        onKind={(k) => { carryDo({ type: 'kind', kind: k }); setMenu(false); }} kind={carry.kind} onSend={() => void submit()} onStop={() => void stop(activeLayer)} />
+        onKind={(k) => { carryDo({ type: 'kind', kind: k }); setMenu(false); }} kind={carry.kind} onSend={() => void submit()} onStop={() => void stop(activeLayer)}
+        toggles={<DialogueToggles prefs={togglePrefs} capability={followupCap} disabled={!!mine} onChange={updateTogglePrefs} />} />
       {/* the left edge hints at the drawer */}
       <span className="exp-page-edge" aria-hidden style={{ opacity: shown ? 0 : 1 }} />
       <div className={cn('exp-tree-scrim', !swiping && 'settled')} style={{ opacity: (shown / W) * 0.32, pointerEvents: tree ? 'auto' : 'none' }}
@@ -630,10 +646,10 @@ function TurnView({ d, turn: t, first, last, busy, full, forking, selected, turn
 // with the credit line: ＋ on its left offers the kinds of node (menu),
 // the tags show what the question carries, and blocked says why it cannot
 // be sent, in place of the placeholder.
-function Composer({ text, onText, busy, stopping, blocked, ready, placeholder, menu, onMenu, menuHead, full, kind, menuDisabled, onKind, tags, onSend, onStop }: {
+function Composer({ text, onText, busy, stopping, blocked, ready, placeholder, menu, onMenu, menuHead, full, kind, menuDisabled, onKind, tags, onSend, onStop, toggles }: {
   text: string; onText: (t: string) => void; busy: boolean; stopping: boolean; blocked: string; ready: boolean; placeholder: string;
   menu: boolean; onMenu: (on: boolean) => void; menuHead: string; full: boolean; kind: NewKind | null; menuDisabled?: boolean;
-  onKind: (k: NewKind) => void; tags: ReactNode; onSend: () => void; onStop: () => void;
+  onKind: (k: NewKind) => void; tags: ReactNode; onSend: () => void; onStop: () => void; toggles?: ReactNode;
 }) {
   const keyboard = useKeyboardInset(true);
   const foot = useRef<HTMLDivElement>(null);
@@ -656,6 +672,7 @@ function Composer({ text, onText, busy, stopping, blocked, ready, placeholder, m
             onChange={(e) => onText(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }} />
         </div>
+        {toggles}
         <button type="button" className={cn('dlg-send', busy && 'stop')} aria-label={busy ? '停止生成' : '发送'} title={busy ? '停止生成' : '发送'} disabled={busy ? stopping : !ready} onClick={busy ? onStop : send}>
           {busy ? <Square /> : <ArrowUp />}
         </button>

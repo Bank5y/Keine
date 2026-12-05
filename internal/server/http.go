@@ -29,6 +29,8 @@ type apiError struct {
 	// Credits are what a run would cost against what is left, when that
 	// is not enough.
 	Credits any `json:"credits,omitempty"`
+	// Failures lists per-model errors from a batch model connection test.
+	Failures any `json:"failures,omitempty"`
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

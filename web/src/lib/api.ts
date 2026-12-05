@@ -3,9 +3,16 @@
 // of individual problems.
 
 export interface Problem { path?: string; message: string }
+export interface BatchModelFailure { index: number; model: string; displayName: string; code?: string; category?: string; message: string }
 
 export class ApiError extends Error {
-  constructor(public status: number, public code: string, message: string, public problems: Problem[] = []) {
+  constructor(
+    public status: number,
+    public code: string,
+    message: string,
+    public problems: Problem[] = [],
+    public failures: BatchModelFailure[] = [],
+  ) {
     super(message);
   }
 }
@@ -22,7 +29,7 @@ async function parse(res: Response) {
   if (!res.ok) {
     const e = body?.error;
     if (res.status === 401 && e?.code === 'unauthenticated') onUnauthorized();
-    throw new ApiError(res.status, e?.code || 'http_' + res.status, e?.message || `请求失败 (${res.status})`, e?.problems || []);
+    throw new ApiError(res.status, e?.code || 'http_' + res.status, e?.message || `请求失败 (${res.status})`, e?.problems || [], e?.failures || []);
   }
   return body;
 }

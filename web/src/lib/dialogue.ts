@@ -290,14 +290,16 @@ async function run(path: string, body: unknown, on: (e: StreamEvent) => void, si
   return end;
 }
 
-export const askTurn = (exp: number, after: number, question: Question, on: (e: StreamEvent) => void, signal: AbortSignal) =>
-  run(`${base(exp)}/turns`, { after, question }, on, signal);
+export interface DialogueRunOpts { webSearch?: boolean; thinking?: boolean }
 
-export const retryTurn = (exp: number, turn: number, on: (e: StreamEvent) => void, signal: AbortSignal) =>
-  run(`${base(exp)}/turns/${turn}/retry`, {}, on, signal);
+export const askTurn = (exp: number, after: number, question: Question, on: (e: StreamEvent) => void, signal: AbortSignal, opts?: DialogueRunOpts) =>
+  run(`${base(exp)}/turns`, { after, question, ...(opts?.webSearch !== undefined ? { webSearch: opts.webSearch } : {}), ...(opts?.thinking !== undefined ? { thinking: opts.thinking } : {}) }, on, signal);
 
-export const openNode = (exp: number, fork: number, kind: NewKind, question: Question, on: (e: StreamEvent) => void, signal: AbortSignal) =>
-  run(`${base(exp)}/nodes`, { fork, kind, question }, on, signal);
+export const retryTurn = (exp: number, turn: number, on: (e: StreamEvent) => void, signal: AbortSignal, opts?: DialogueRunOpts) =>
+  run(`${base(exp)}/turns/${turn}/retry`, { ...(opts?.webSearch !== undefined ? { webSearch: opts.webSearch } : {}), ...(opts?.thinking !== undefined ? { thinking: opts.thinking } : {}) }, on, signal);
+
+export const openNode = (exp: number, fork: number, kind: NewKind, question: Question, on: (e: StreamEvent) => void, signal: AbortSignal, opts?: DialogueRunOpts) =>
+  run(`${base(exp)}/nodes`, { fork, kind, question, ...(opts?.webSearch !== undefined ? { webSearch: opts.webSearch } : {}), ...(opts?.thinking !== undefined ? { thinking: opts.thinking } : {}) }, on, signal);
 
 // interruption says why a kept reply stops short
 export const INTERRUPTED: Record<string, { title: string; body: string }> = {

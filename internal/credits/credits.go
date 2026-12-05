@@ -159,14 +159,18 @@ func Cost(u assistant.Usage, searches int, r assistant.Rates) float64 {
 
 // Estimate is what a run is expected to cost before it starts (#123):
 // the first input at the input rate and three times over as cache hits,
-// 2,000 output tokens (4,000 thinking) and two searches.
+// 2,000 output tokens (4,000 thinking) and two searches when web is enabled.
 func Estimate(input int, t assistant.Turn) float64 {
 	out := int64(2000)
 	if t.Thinking {
 		out = 4000
 	}
+	searches := 0
+	if t.Searches() {
+		searches = 2
+	}
 	in, hits := int64(input), int64(input)*3
-	return Cost(assistant.Usage{Input: &in, CacheRead: &hits, Output: &out}, 2, t.Rates)
+	return Cost(assistant.Usage{Input: &in, CacheRead: &hits, Output: &out}, searches, t.Rates)
 }
 
 // Record is one run's usage, kept apart from any message.

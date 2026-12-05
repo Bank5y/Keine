@@ -4,6 +4,7 @@ import type { AIProblem } from '@/lib/ai';
 import type { Account } from '@/lib/credits';
 import type { LookupMode } from '@/lib/lookup';
 import type { OwnModelsState } from '@/lib/own-model';
+import type { AICapabilities, AnalysisSettings } from '@/lib/run-toggles';
 import type { TranslationAPISummary } from '@/lib/translation-api';
 
 export interface User {
@@ -27,6 +28,9 @@ export interface User {
   lookupMode?: LookupMode;
   // the reader's active external translation API summary (#278)
   translationApi?: TranslationAPISummary;
+  // personal analysis web/thinking settings & active model capabilities (#308)
+  analysisSettings?: AnalysisSettings;
+  aiCapabilities?: AICapabilities;
 }
 
 // undefined: still checking; null: signed out
@@ -63,6 +67,12 @@ export async function loadUser() {
 export async function readNotice() {
   await api('POST', '/api/me/ai-notice');
   if (current) set({ ...current, aiNoticeRead: true });
+}
+
+export async function saveAnalysisSettings(next: AnalysisSettings) {
+  const saved = await api<AnalysisSettings>('PUT', '/api/me/analysis-settings', next);
+  if (current) set({ ...current, analysisSettings: saved });
+  return saved;
 }
 
 // login signs in, then loads the reader as a page load does: the sign-in's

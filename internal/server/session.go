@@ -105,11 +105,31 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		writeInternal(w, r, err)
 		return
 	}
+	analysisPrefs, err := s.models.AnalysisSettings(r.Context(), u.ID)
+	if err != nil {
+		writeInternal(w, r, err)
+		return
+	}
+	var caps assistant.AICapabilities
 	available := problem == nil
 	if inUse {
 		// the reader's runs go to their own model, set up or not the site's
 		available = true
 		notice.Provider, notice.Search = own.Model+"（自带模型）", own.SearchName()
+		ownCap := own.Capability()
+		caps = assistant.AICapabilities{Analysis: ownCap, Followup: ownCap}
+	} else {
+		anaCap, err := s.models.TurnCapability(r.Context(), assistant.TurnAnalysis)
+		if err != nil {
+			writeInternal(w, r, err)
+			return
+		}
+		folCap, err := s.models.TurnCapability(r.Context(), assistant.TurnFollowup)
+		if err != nil {
+			writeInternal(w, r, err)
+			return
+		}
+		caps = assistant.AICapabilities{Analysis: anaCap, Followup: folCap}
 	}
 	writeJSON(w, http.StatusOK, struct {
 		auth.User
@@ -129,7 +149,23 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 		LookupMode lookup.Mode `json:"lookupMode"`
 		// TranslationAPI is the reader's active external translation API summary (#278)
 		TranslationAPI lookup.TranslationAPISummary `json:"translationApi"`
-	}{u, available, adminOnly(u, problem), notice, account, ownModelsState{Enabled: s.own.Open(), InUse: inUse, Offline: inUse && own.Search == assistant.RouteOff}, mode, apiSummary})
+		// AnalysisSettings are the reader's personal web/thinking defaults (#308)
+		AnalysisSettings assistant.AnalysisSettings `json:"analysisSettings"`
+		// AICapabilities describe what the active models support for analysis & followup (#308)
+		AICapabilities assistant.AICapabilities `json:"aiCapabilities"`
+	}{u, available, adminOnly(u, problem), notice, account, ownModelsState{Enabled: s.own.Open(), InUse: inUse, Offline: inUse && own.Search == assistant.RouteOff}, mode, apiSummary, analysisPrefs, caps})
+}
+
+func (s *Server) setAnalysisSettings(w http.ResponseWriter, r *http.Request) {
+	var in assistant.AnalysisSettings
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if err := s.models.SetAnalysisSettings(r.Context(), currentUser(r).ID, in); err != nil {
+		writeInternal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, in)
 }
 
 // ownModelsState is what /api/me says of own models: Offline when the

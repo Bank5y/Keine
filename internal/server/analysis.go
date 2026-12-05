@@ -30,6 +30,27 @@ type analysisRequest struct {
 	Translated string `json:"translated"`
 	// Question turns the request into a free-form inquiry when non-empty.
 	Question string `json:"question"`
+	// WebSearch and Thinking allow per-inquiry overrides (#308); ignored for
+	// plain selection analysis, which reads personal analysis settings.
+	WebSearch *bool `json:"webSearch,omitempty"`
+	Thinking  *bool `json:"thinking,omitempty"`
+}
+
+func (s *Server) analysisRunToggles(ctx context.Context, userID int64, question string, in analysisRequest) (wantWeb, wantThinking bool, err error) {
+	prefs, err := s.models.AnalysisSettings(ctx, userID)
+	if err != nil {
+		return false, false, err
+	}
+	wantWeb, wantThinking = prefs.WebSearch, prefs.Thinking
+	if question != "" {
+		if in.WebSearch != nil {
+			wantWeb = *in.WebSearch
+		}
+		if in.Thinking != nil {
+			wantThinking = *in.Thinking
+		}
+	}
+	return wantWeb, wantThinking, nil
 }
 
 // writeRunError answers a run turned away before it started (#131); it
@@ -83,10 +104,17 @@ func (s *Server) analyze(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	turn, err := s.readerTurn(ctx, currentUser(r).ID, assistant.TurnAnalysis)
+	user := currentUser(r).ID
+	turn, err := s.readerTurn(ctx, user, assistant.TurnAnalysis)
 	if !writeOwnModelError(w, r, err) {
 		return
 	}
+	wantWeb, wantThinking, err := s.analysisRunToggles(ctx, user, question, in)
+	if err != nil {
+		writeInternal(w, r, err)
+		return
+	}
+	turn = assistant.ApplyRunToggles(turn, wantWeb, wantThinking)
 	p, err := s.courses.Passage(ctx, currentUser(r), id, lessonID, anchor.Quote{Exact: in.Quote, Prefix: in.Prefix, Suffix: in.Suffix})
 	if !writeAnnotationError(w, r, err) {
 		return
@@ -114,7 +142,6 @@ func (s *Server) analyze(w http.ResponseWriter, r *http.Request) {
 	if !writeRunError(w, r, err) {
 		return
 	}
-	user := currentUser(r).ID
 	if !turn.Own && !writeCreditsError(w, r, s.credits.Afford(ctx, user, credits.Estimate(assistant.EstimateMessages(msgs), turn))) {
 		return
 	}
