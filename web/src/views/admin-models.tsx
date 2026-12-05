@@ -416,16 +416,17 @@ export function AdminModels({ path }: { path: string }) {
 
 function rowFromSiteModel(m: SiteModel, presets: Preset[]): ModelDraftRow {
   const catalog = lookupModelDefault(presets, m.provider, m.model);
+  const zero = !m.rates || isZeroRates(m.rates);
   return {
     uid: `edit-${m.id}`,
     model: m.model,
     displayName: m.displayName,
     displayNameCustomized: true,
-    contextWindow: m.contextWindow ? String(m.contextWindow) : '128000',
-    maxOutput: m.maxOutput ? String(m.maxOutput) : '8192',
+    contextWindow: m.contextWindow ? String(m.contextWindow) : '',
+    maxOutput: m.maxOutput ? String(m.maxOutput) : '',
     searchRoute: m.searchRoute,
     supportsThinking: m.supportsThinking,
-    rates: m.rates
+    rates: m.rates && !zero
       ? {
           input: String(m.rates.input),
           cacheRead: String(m.rates.cacheRead),
@@ -435,7 +436,7 @@ function rowFromSiteModel(m: SiteModel, presets: Preset[]): ModelDraftRow {
         }
       : { input: '', cacheRead: '', cacheWrite: '', output: '', search: '' },
     officialRates: catalog?.rates ?? null,
-    ratesMode: m.rates ? 'custom' : 'zero',
+    ratesMode: zero ? 'zero' : 'custom',
   };
 }
 
@@ -719,16 +720,29 @@ function ModelDialog({
           ) : null}
 
           <div className="grid grid-cols-1 gap-x-4 sm:grid-cols-2">
-            <div className="field">
-              <label htmlFor="mn">名称（供应商标识）</label>
-              <Input
-                id="mn"
-                placeholder="例如：OpenAI"
-                value={providerName}
-                onChange={(e) => changeProviderName(e.target.value)}
-              />
-              <span className="hint">用于自动生成「供应商/模型名」默认显示名称。</span>
-            </div>
+            {editing ? (
+              <div className="field">
+                <label htmlFor="mn">显示名称</label>
+                <Input
+                  id="mn"
+                  placeholder="例如：OpenAI/gpt-5.4"
+                  value={draftRows[0]?.displayName ?? ''}
+                  onChange={(e) => draftRows[0] && updateRow(draftRows[0].uid, { displayName: e.target.value, displayNameCustomized: true })}
+                />
+                <span className="hint">站点内展示名称，如「供应商/模型名」。</span>
+              </div>
+            ) : (
+              <div className="field">
+                <label htmlFor="mn">名称（供应商标识）</label>
+                <Input
+                  id="mn"
+                  placeholder="例如：OpenAI"
+                  value={providerName}
+                  onChange={(e) => changeProviderName(e.target.value)}
+                />
+                <span className="hint">用于自动生成「供应商/模型名」默认显示名称。</span>
+              </div>
+            )}
             <div className="field">
               <label htmlFor="mk">API Key</label>
               <Input
@@ -968,6 +982,7 @@ function ModelDialog({
                           <label>上下文窗口 (token)</label>
                           <Input
                             inputMode="numeric"
+                            placeholder="128000"
                             className="h-9 font-mono"
                             value={row.contextWindow}
                             onChange={(e) => updateRow(row.uid, { contextWindow: e.target.value })}
@@ -977,6 +992,7 @@ function ModelDialog({
                           <label>最大输出 (token)</label>
                           <Input
                             inputMode="numeric"
+                            placeholder="8192"
                             className="h-9 font-mono"
                             value={row.maxOutput}
                             onChange={(e) => updateRow(row.uid, { maxOutput: e.target.value })}

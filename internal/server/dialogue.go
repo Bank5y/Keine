@@ -29,15 +29,15 @@ type turnRequest struct {
 	Thinking  *bool           `json:"thinking,omitempty"`
 }
 
-func runTogglesFrom(web, thinking *bool) (wantWeb, wantThinking bool) {
-	wantWeb = true
+func runTogglesFrom(web, thinking *bool) assistant.AnalysisSettings {
+	out := assistant.DefaultAnalysisSettings()
 	if web != nil {
-		wantWeb = *web
+		out.WebSearch = *web
 	}
 	if thinking != nil {
-		wantThinking = *thinking
+		out.Thinking = *thinking
 	}
-	return wantWeb, wantThinking
+	return out
 }
 
 func writeDialogueError(w http.ResponseWriter, r *http.Request, err error) bool {
@@ -85,8 +85,8 @@ func (s *Server) askTurn(w http.ResponseWriter, r *http.Request) {
 	if !writeDialogueError(w, r, err) {
 		return
 	}
-	wantWeb, wantThinking := runTogglesFrom(in.WebSearch, in.Thinking)
-	if !s.converse(w, r, d, in.After, asked(in.Question), nil, wantWeb, wantThinking, runDescriptor{
+	toggles := runTogglesFrom(in.WebSearch, in.Thinking)
+	if !s.converse(w, r, d, in.After, asked(in.Question), nil, toggles, runDescriptor{
 		Kind:     runKindTurn,
 		NodeID:   nodeIDOfTurn(d, in.After),
 		Question: in.Question,
@@ -124,8 +124,8 @@ func (s *Server) openNode(w http.ResponseWriter, r *http.Request) {
 	if !writeDialogueError(w, r, err) {
 		return
 	}
-	wantWeb, wantThinking := runTogglesFrom(in.WebSearch, in.Thinking)
-	s.converse(w, r, d, in.Fork, forked(in.Kind, in.Question), s.linksFor(user, d), wantWeb, wantThinking, runDescriptor{
+	toggles := runTogglesFrom(in.WebSearch, in.Thinking)
+	s.converse(w, r, d, in.Fork, forked(in.Kind, in.Question), s.linksFor(user, d), toggles, runDescriptor{
 		Kind:       runKindNode,
 		ForkTurnID: in.Fork,
 		NodeKind:   in.Kind,
@@ -188,8 +188,8 @@ func (s *Server) retryTurn(w http.ResponseWriter, r *http.Request) {
 	if target.Turn.ParentID == nil {
 		links = s.linksFor(user, d)
 	}
-	wantWeb, wantThinking := runTogglesFrom(in.WebSearch, in.Thinking)
-	s.converse(w, r, d, before, askedIn(target.Turn), links, wantWeb, wantThinking, runDescriptor{
+	toggles := runTogglesFrom(in.WebSearch, in.Thinking)
+	s.converse(w, r, d, before, askedIn(target.Turn), links, toggles, runDescriptor{
 		Kind:        runKindRetry,
 		NodeID:      target.Node.ID,
 		RetryTurnID: turnID,
@@ -271,7 +271,7 @@ func lessonIDOfKey(c course.Detail, key string) int64 {
 // executes in a background goroutine decoupled from the HTTP connection,
 // buffering SSE events for replay/reconnect, and streams to w until done
 // or the client disconnects.
-func (s *Server) converse(w http.ResponseWriter, r *http.Request, d course.ExplorationDetail, after int64, q assistant.Asked, links *answerLinks, wantWeb, wantThinking bool, desc runDescriptor, save keep, check func() error) bool {
+func (s *Server) converse(w http.ResponseWriter, r *http.Request, d course.ExplorationDetail, after int64, q assistant.Asked, links *answerLinks, toggles assistant.AnalysisSettings, desc runDescriptor, save keep, check func() error) bool {
 	ctx := r.Context()
 	user := currentUser(r)
 	if check != nil && !writeDialogueError(w, r, check()) {
@@ -281,7 +281,7 @@ func (s *Server) converse(w http.ResponseWriter, r *http.Request, d course.Explo
 	if !writeOwnModelError(w, r, err) {
 		return false
 	}
-	turn = assistant.ApplyRunToggles(turn, wantWeb, wantThinking)
+	turn = assistant.ApplyRunToggles(turn, toggles)
 	chain, ok := d.Chain(after)
 	if !ok || len(chain) == 0 {
 		writeDialogueError(w, r, course.ErrTurnNotFound)

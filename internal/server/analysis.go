@@ -36,21 +36,20 @@ type analysisRequest struct {
 	Thinking  *bool `json:"thinking,omitempty"`
 }
 
-func (s *Server) analysisRunToggles(ctx context.Context, userID int64, question string, in analysisRequest) (wantWeb, wantThinking bool, err error) {
+func (s *Server) analysisRunToggles(ctx context.Context, userID int64, question string, in analysisRequest) (assistant.AnalysisSettings, error) {
 	prefs, err := s.models.AnalysisSettings(ctx, userID)
 	if err != nil {
-		return false, false, err
+		return assistant.AnalysisSettings{}, err
 	}
-	wantWeb, wantThinking = prefs.WebSearch, prefs.Thinking
 	if question != "" {
 		if in.WebSearch != nil {
-			wantWeb = *in.WebSearch
+			prefs.WebSearch = *in.WebSearch
 		}
 		if in.Thinking != nil {
-			wantThinking = *in.Thinking
+			prefs.Thinking = *in.Thinking
 		}
 	}
-	return wantWeb, wantThinking, nil
+	return prefs, nil
 }
 
 // writeRunError answers a run turned away before it started (#131); it
@@ -109,12 +108,12 @@ func (s *Server) analyze(w http.ResponseWriter, r *http.Request) {
 	if !writeOwnModelError(w, r, err) {
 		return
 	}
-	wantWeb, wantThinking, err := s.analysisRunToggles(ctx, user, question, in)
+	toggles, err := s.analysisRunToggles(ctx, user, question, in)
 	if err != nil {
 		writeInternal(w, r, err)
 		return
 	}
-	turn = assistant.ApplyRunToggles(turn, wantWeb, wantThinking)
+	turn = assistant.ApplyRunToggles(turn, toggles)
 	p, err := s.courses.Passage(ctx, currentUser(r), id, lessonID, anchor.Quote{Exact: in.Quote, Prefix: in.Prefix, Suffix: in.Suffix})
 	if !writeAnnotationError(w, r, err) {
 		return

@@ -4,7 +4,7 @@ import { toast } from 'sonner';
 import { documentParts } from '@/components/analysis-popover';
 import { CitedMarkdown } from '@/components/cited-markdown';
 import { Confirm } from '@/components/confirm';
-import { DialogueToggles } from '@/components/dialogue-toggles';
+import { DialogueToggles, useDialogueToggles } from '@/components/dialogue-toggles';
 import { AnswerLinks, Asking, CreditLine, deleteText, Dot, FirstTurnReply, ForkChips, ForkHead, KindMenu, nameOf, OpeningHead, Refusal, Tag, TakeSelection, useFollow, useRuns, withNode, withTurn } from '@/components/exploration-dialogue';
 import { QuotedWords, type TurnNo } from '@/components/quote-field';
 import { ReportView } from '@/components/exploration-report';
@@ -25,8 +25,6 @@ import { latestFileForPath, selectPreviewFile, syncPreviewSelection, type Previe
 import { readQuestion } from '@/lib/quotes';
 import { generateReport, refusalTitle } from '@/lib/reports';
 import { navigate } from '@/lib/router';
-import { loadDialogueToggles, resolveToggle, saveDialogueToggles, type AnalysisSettings } from '@/lib/run-toggles';
-import { useUser } from '@/lib/session';
 import { useKeyboardInset } from '@/lib/use-keyboard-inset';
 import { cn, highlightsSupported } from '@/lib/utils';
 
@@ -312,17 +310,7 @@ function Dialogue({ d, initialNodeId, tree, send, onDetail, onDeleted }: {
     return () => { CSS.highlights.delete(CARRIED); };
   }, [carriedRange]);
 
-  const user = useUser();
-  const followupCap = user?.aiCapabilities?.followup;
-  const [togglePrefs, setTogglePrefs] = useState<AnalysisSettings>(() => loadDialogueToggles());
-  const updateTogglePrefs = (next: AnalysisSettings) => {
-    setTogglePrefs(next);
-    saveDialogueToggles(next);
-  };
-  const effectiveToggles = {
-    webSearch: resolveToggle(togglePrefs.webSearch, followupCap?.webSearch ?? true),
-    thinking: resolveToggle(togglePrefs.thinking, followupCap?.thinking ?? true),
-  };
+  const { togglePrefs, updateTogglePrefs, followupCap, effectiveToggles } = useDialogueToggles();
 
   const retry = async (atNodeId: number, t: Turn) => {
     const got = await go(String(atNodeId), t.question, (on, s) => retryTurn(d.id, t.id, on, s, effectiveToggles), { retry: t.id });

@@ -1,7 +1,26 @@
+import { useState } from 'react';
 import { Brain, Globe } from 'lucide-react';
 import { toast } from 'sonner';
-import { resolveToggle, type AnalysisSettings, type ModelCapability } from '@/lib/run-toggles';
+import { loadDialogueToggles, resolveToggle, saveDialogueToggles, type AnalysisSettings, type ModelCapability } from '@/lib/run-toggles';
+import { useUser } from '@/lib/session';
 import { cn } from '@/lib/utils';
+
+// useDialogueToggles shares remembered dialogue toggle state and capability
+// clamping between the desktop drawer and mobile exploration page (#308).
+export function useDialogueToggles() {
+  const user = useUser();
+  const followupCap = user?.aiCapabilities?.followup;
+  const [togglePrefs, setTogglePrefs] = useState<AnalysisSettings>(() => loadDialogueToggles());
+  const updateTogglePrefs = (next: AnalysisSettings) => {
+    setTogglePrefs(next);
+    saveDialogueToggles(next);
+  };
+  const effectiveToggles = {
+    webSearch: resolveToggle(togglePrefs.webSearch, followupCap?.webSearch ?? true),
+    thinking: resolveToggle(togglePrefs.thinking, followupCap?.thinking ?? true),
+  };
+  return { togglePrefs, updateTogglePrefs, followupCap, effectiveToggles };
+}
 
 // DialogueToggles renders compact web-search and thinking icon buttons next to
 // the exploration dialogue send button, constrained by the active model's

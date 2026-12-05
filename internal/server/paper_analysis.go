@@ -66,12 +66,12 @@ func (s *Server) analyzePaper(w http.ResponseWriter, r *http.Request) {
 	if !writeOwnModelError(w, r, err) {
 		return
 	}
-	wantWeb, wantThinking, err := s.analysisRunToggles(ctx, viewer.ID, question, in)
+	toggles, err := s.analysisRunToggles(ctx, viewer.ID, question, in)
 	if err != nil {
 		writeInternal(w, r, err)
 		return
 	}
-	turn = assistant.ApplyRunToggles(turn, wantWeb, wantThinking)
+	turn = assistant.ApplyRunToggles(turn, toggles)
 	d, t, reading, err := s.paperReading(ctx, viewer, id)
 	if !writePaperError(w, r, err) {
 		return

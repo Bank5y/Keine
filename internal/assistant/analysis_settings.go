@@ -126,11 +126,11 @@ func (m OwnModel) Capability() ModelCapability {
 
 // ApplyRunToggles applies user-requested web/thinking toggles to a resolved
 // turn, clamped strictly by the model's declared capabilities.
-func ApplyRunToggles(t Turn, wantWeb, wantThinking bool) Turn {
-	if !(t.Searches() && wantWeb) {
+func ApplyRunToggles(t Turn, toggles AnalysisSettings) Turn {
+	if !(t.Searches() && toggles.WebSearch) {
 		t.Web = nil
 		t.ProviderWeb = false
 	}
-	t.Thinking = t.SupportsThinking && wantThinking
+	t.Thinking = t.SupportsThinking && toggles.Thinking
 	return t
 }

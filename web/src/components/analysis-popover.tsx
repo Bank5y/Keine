@@ -213,19 +213,23 @@ export function AnalysisPopover({ place, quote, at, mode = 'analyze', onClose, o
             </button>
           </div>
 
-          {!askToggles.canWeb || !askToggles.canThink ? (
-            <span className="ask-toggle-reason" title={!askToggles.canWeb ? askToggles.webReason : askToggles.thinkReason}>
+          {(!askToggles.canWeb || !askToggles.canThink) ? (
+            <span
+              className="ask-toggle-reason"
+              title={[!askToggles.canWeb ? askToggles.webReason : '', !askToggles.canThink ? askToggles.thinkReason : ''].filter(Boolean).join('；')}
+            >
               <Info size={12} />
-              <span>{!askToggles.canWeb ? askToggles.webReason : askToggles.thinkReason}</span>
+              <span>{[!askToggles.canWeb ? askToggles.webReason : '', !askToggles.canThink ? askToggles.thinkReason : ''].filter(Boolean).join('；')}</span>
             </span>
-          ) : askToggles.webOverridden || askToggles.thinkOverridden ? (
+          ) : null}
+          {askToggles.webOverridden || askToggles.thinkOverridden ? (
             <button type="button" className="ask-toggle-reset" onClick={() => setAskOverride({})}>
               <RotateCcw size={11} />
               恢复个人默认
             </button>
-          ) : (
+          ) : askToggles.canWeb && askToggles.canThink ? (
             <span className="ask-toggle-hint">默认继承个人设置</span>
-          )}
+          ) : null}
         </div>
         {!user?.aiNoticeRead ? (
           <>
@@ -281,7 +285,10 @@ export function AnalysisPopover({ place, quote, at, mode = 'analyze', onClose, o
           {noticeOpen ? (
             <div className="analysis-notice-panel" id="analysis-notice">
               <div className="analysis-notice-title">发给第三方服务的内容</div>
-              <Notice search={user?.aiSearch} paper={'paperId' in place} />
+              <Notice
+                search={isAsk ? ((submittedToggles?.webSearch ?? askToggles.webSearch) ? user?.aiSearch : undefined) : user?.aiSearch}
+                paper={'paperId' in place}
+              />
             </div>
           ) : null}
           {foot}

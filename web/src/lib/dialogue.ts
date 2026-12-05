@@ -3,6 +3,7 @@
 // a stack of drawers; the node map draws the whole tree.
 
 import { postStream, type StreamEvent } from '@/lib/analysis';
+import { runToggleFields, type RunToggleOverrides } from '@/lib/run-toggles';
 import type { CourseLink, DialogueNode, PaperLink, NodeKind, Question, Turn } from '@/lib/explorations';
 import { track, type ToolActivity } from '@/lib/progress';
 import { MAX_QUOTES } from '@/lib/quotes';
@@ -290,16 +291,14 @@ async function run(path: string, body: unknown, on: (e: StreamEvent) => void, si
   return end;
 }
 
-export interface DialogueRunOpts { webSearch?: boolean; thinking?: boolean }
+export const askTurn = (exp: number, after: number, question: Question, on: (e: StreamEvent) => void, signal: AbortSignal, opts?: RunToggleOverrides) =>
+  run(`${base(exp)}/turns`, { after, question, ...runToggleFields(opts) }, on, signal);
 
-export const askTurn = (exp: number, after: number, question: Question, on: (e: StreamEvent) => void, signal: AbortSignal, opts?: DialogueRunOpts) =>
-  run(`${base(exp)}/turns`, { after, question, ...(opts?.webSearch !== undefined ? { webSearch: opts.webSearch } : {}), ...(opts?.thinking !== undefined ? { thinking: opts.thinking } : {}) }, on, signal);
+export const retryTurn = (exp: number, turn: number, on: (e: StreamEvent) => void, signal: AbortSignal, opts?: RunToggleOverrides) =>
+  run(`${base(exp)}/turns/${turn}/retry`, runToggleFields(opts), on, signal);
 
-export const retryTurn = (exp: number, turn: number, on: (e: StreamEvent) => void, signal: AbortSignal, opts?: DialogueRunOpts) =>
-  run(`${base(exp)}/turns/${turn}/retry`, { ...(opts?.webSearch !== undefined ? { webSearch: opts.webSearch } : {}), ...(opts?.thinking !== undefined ? { thinking: opts.thinking } : {}) }, on, signal);
-
-export const openNode = (exp: number, fork: number, kind: NewKind, question: Question, on: (e: StreamEvent) => void, signal: AbortSignal, opts?: DialogueRunOpts) =>
-  run(`${base(exp)}/nodes`, { fork, kind, question, ...(opts?.webSearch !== undefined ? { webSearch: opts.webSearch } : {}), ...(opts?.thinking !== undefined ? { thinking: opts.thinking } : {}) }, on, signal);
+export const openNode = (exp: number, fork: number, kind: NewKind, question: Question, on: (e: StreamEvent) => void, signal: AbortSignal, opts?: RunToggleOverrides) =>
+  run(`${base(exp)}/nodes`, { fork, kind, question, ...runToggleFields(opts) }, on, signal);
 
 // interruption says why a kept reply stops short
 export const INTERRUPTED: Record<string, { title: string; body: string }> = {

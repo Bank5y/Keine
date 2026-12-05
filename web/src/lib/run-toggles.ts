@@ -30,6 +30,13 @@ export interface RunToggleOverrides {
   thinking?: boolean;
 }
 
+export function runToggleFields(opts?: RunToggleOverrides): RunToggleOverrides {
+  return {
+    ...(opts?.webSearch !== undefined ? { webSearch: opts.webSearch } : {}),
+    ...(opts?.thinking !== undefined ? { thinking: opts.thinking } : {}),
+  };
+}
+
 export interface ResolvedAskToggles {
   webSearch: boolean;
   thinking: boolean;

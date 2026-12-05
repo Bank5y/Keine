@@ -3,7 +3,7 @@ import { BookOpen, ChevronLeft, Copy, FileText, GitBranch, Menu, Plus, RotateCcw
 import { toast } from 'sonner';
 import { Credit, documentParts, Lookups, Notice, Ticker } from '@/components/analysis-popover';
 import { Confirm } from '@/components/confirm';
-import { DialogueToggles } from '@/components/dialogue-toggles';
+import { DialogueToggles, useDialogueToggles } from '@/components/dialogue-toggles';
 import { ReportView } from '@/components/exploration-report';
 import { CitedMarkdown } from '@/components/cited-markdown';
 import { MathText } from '@/components/math-text';
@@ -28,7 +28,6 @@ import { latestFileForPath, selectPreviewFile, syncPreviewSelection, type Previe
 import { goToSection } from '@/lib/papers';
 import { readQuestion } from '@/lib/quotes';
 import { Link } from '@/lib/router';
-import { loadDialogueToggles, resolveToggle, saveDialogueToggles, type AnalysisSettings } from '@/lib/run-toggles';
 import { useUser } from '@/lib/session';
 import { cn } from '@/lib/utils';
 
@@ -379,18 +378,7 @@ export function ExplorationDialogue({ detail: d, initialNodeId, onDetail, onClos
   };
   escTaken.current = () => pop();
 
-  // Remember the reader's preferred dialogue web/thinking toggles across turns/nodes/retries (#308).
-  const user = useUser();
-  const followupCap = user?.aiCapabilities?.followup;
-  const [togglePrefs, setTogglePrefs] = useState<AnalysisSettings>(() => loadDialogueToggles());
-  const updateTogglePrefs = (next: AnalysisSettings) => {
-    setTogglePrefs(next);
-    saveDialogueToggles(next);
-  };
-  const effectiveToggles = {
-    webSearch: resolveToggle(togglePrefs.webSearch, followupCap?.webSearch ?? true),
-    thinking: resolveToggle(togglePrefs.thinking, followupCap?.thinking ?? true),
-  };
+  const { togglePrefs, updateTogglePrefs, followupCap, effectiveToggles } = useDialogueToggles();
 
   // what a node's box sends: on in the node, or a new node, opened only
   // now its first question goes, and gone to once it is kept
