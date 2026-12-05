@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Bank5y/keine/internal/anchor"
 	"github.com/Bank5y/keine/internal/assistant"
@@ -179,13 +180,15 @@ func (s *Server) retryTurn(w http.ResponseWriter, r *http.Request) {
 		before = *target.Turn.ParentID
 	case target.Node.ForkTurnID != nil:
 		before = *target.Node.ForkTurnID
+	case d.IsFree():
+		before = 0
 	default:
 		writeDialogueError(w, r, course.ErrNotRetriable) // the analysis is never asked again
 		return
 	}
 	// a node's first turn tried again is the turn it forks with still
 	var links *answerLinks
-	if target.Turn.ParentID == nil {
+	if target.Turn.ParentID == nil && !d.IsFree() {
 		links = s.linksFor(user, d)
 	}
 	toggles := runTogglesFrom(in.WebSearch, in.Thinking)
@@ -263,6 +266,91 @@ func lessonIDOfKey(c course.Detail, key string) int64 {
 	return 0
 }
 
+// createFreeExploration creates a new free exploration immediately upon the
+// reader's first question (in the specified project or the user's built-in
+// 「默认」 project) and streams its first answer as a background dialogue run
+// (#309, ADR 0019).
+func (s *Server) createFreeExploration(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ProjectID int64           `json:"projectId,omitempty"`
+		Question  course.Question `json:"question"`
+		WebSearch *bool           `json:"webSearch,omitempty"`
+		Thinking  *bool           `json:"thinking,omitempty"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if utf8.RuneCountInString(in.Question.Text) > course.MaxQuestion {
+		writeDialogueError(w, r, course.ErrQuestionTooLong)
+		return
+	}
+	if !course.ValidQuestion(in.Question) {
+		writeDialogueError(w, r, course.ErrBadInput)
+		return
+	}
+	ctx := r.Context()
+	user := currentUser(r)
+	if err := s.courses.CheckExplorationProject(ctx, user, in.ProjectID); !writeExplorationError(w, r, err) {
+		return
+	}
+	turn, err := s.readerTurn(ctx, user.ID, assistant.TurnFollowup)
+	if !writeOwnModelError(w, r, err) {
+		return
+	}
+	toggles := runTogglesFrom(in.WebSearch, in.Thinking)
+	turn = assistant.ApplyRunToggles(turn, toggles)
+
+	ws, err := s.workspaceAt(ctx, user, 0, nil)
+	if !writeDialogueError(w, r, err) {
+		return
+	}
+	q := asked(in.Question)
+	msgs := assistant.FollowupContext{Free: true, Files: ws.Manifest()}.Messages(q)
+	if assistant.EstimateMessages(msgs) > assistant.LimitsOf(turn).Input {
+		writeError(w, http.StatusUnprocessableEntity, "context_too_long", "这个问题太长，模型容纳不下，请精简后再试。")
+		return
+	}
+	account, err := s.credits.Account(ctx, user.ID)
+	if err != nil {
+		writeInternal(w, r, err)
+		return
+	}
+	if turn.Own {
+		account.Remaining = nil
+	}
+	if account.Remaining != nil && *account.Remaining <= 0 {
+		writeCreditsError(w, r, &credits.InsufficientError{Remaining: *account.Remaining})
+		return
+	}
+	gateLeave, err := s.runs.EnterDialogue(user.ID, 0)
+	if !writeRunError(w, r, err) {
+		return
+	}
+	d, mainNodeID, err := s.courses.CreateFreeExploration(ctx, user, in.ProjectID, in.Question)
+	if err != nil {
+		gateLeave()
+		writeExplorationError(w, r, err)
+		return
+	}
+	w.Header().Set("X-Exploration-Id", strconv.FormatInt(d.ID, 10))
+	desc := runDescriptor{
+		Kind:     runKindTurn,
+		NodeID:   mainNodeID,
+		Question: in.Question,
+	}
+	s.launchDialogueRun(w, r, user, d, 0, turn, account, nil, nil, ws, msgs, q, nil, desc, gateLeave,
+		func(bgRun *dialogueRun) {
+			_ = bgRun.publish("exploration", map[string]any{
+				"exploration": explorationView{d, in.Question.Text},
+				"run":         bgRun.summary(),
+			})
+		},
+		func(ctx context.Context, reply string, meta turnMeta, files []course.NewTurnFile) (any, error) {
+			return s.courses.AddFirstTurn(ctx, user, d.ID, mainNodeID, course.NewTurn{Question: in.Question, Reply: reply, Meta: meta, Files: files})
+		},
+	)
+}
+
 // converse runs a turn of the dialogue after turn `after` (ADR 0008,
 // #136, #297): the follow-up skill on the follow-up turn's model, with the
 // analysis's tools and limits, its context assembled from the
@@ -282,10 +370,16 @@ func (s *Server) converse(w http.ResponseWriter, r *http.Request, d course.Explo
 		return false
 	}
 	turn = assistant.ApplyRunToggles(turn, toggles)
-	chain, ok := d.Chain(after)
-	if !ok || len(chain) == 0 {
-		writeDialogueError(w, r, course.ErrTurnNotFound)
-		return false
+	var chain []course.Turn
+	if after == 0 && d.IsFree() {
+		chain = nil
+	} else {
+		var ok bool
+		chain, ok = d.Chain(after)
+		if !ok || len(chain) == 0 {
+			writeDialogueError(w, r, course.ErrTurnNotFound)
+			return false
+		}
 	}
 	ws, err := s.workspaceAt(ctx, user, d.ID, chain)
 	if !writeDialogueError(w, r, err) {
@@ -314,11 +408,14 @@ func (s *Server) converse(w http.ResponseWriter, r *http.Request, d course.Explo
 		return false
 	}
 	// the run reads the course, or the paper, it is on, and links its
-	// answer there
+	// answer there; a free exploration mounts neither course nor paper tools.
 	var tools []assistant.Tool
 	var linker assistant.Linker
 	var lessonID int64
-	if d.PaperID != 0 {
+	switch {
+	case d.IsFree():
+		links = nil
+	case d.PaperID != 0:
 		_, _, reading, err := s.paperReading(ctx, user, d.PaperID)
 		if !writePaperError(w, r, err) {
 			return false
@@ -327,7 +424,7 @@ func (s *Server) converse(w http.ResponseWriter, r *http.Request, d course.Explo
 		if links != nil {
 			linker = links.onPaper(reading)
 		}
-	} else {
+	default:
 		c, err := s.courses.Get(ctx, user, d.CourseID)
 		if !writeAnnotationError(w, r, err) {
 			return false
@@ -342,13 +439,24 @@ func (s *Server) converse(w http.ResponseWriter, r *http.Request, d course.Explo
 	if !writeRunError(w, r, err) {
 		return false
 	}
+	return s.launchDialogueRun(w, r, user, d, lessonID, turn, account, tools, linker, ws, msgs, q, links, desc, gateLeave, nil, save)
+}
 
+func (s *Server) launchDialogueRun(
+	w http.ResponseWriter, r *http.Request, user auth.User,
+	d course.ExplorationDetail, lessonID int64,
+	turn assistant.Turn, account credits.Account,
+	tools []assistant.Tool, linker assistant.Linker, ws *assistant.Workspace,
+	msgs []assistant.Message, q assistant.Asked, links *answerLinks,
+	desc runDescriptor, gateLeave func(), beforeStart func(*dialogueRun), save keep,
+) bool {
 	runCtx, cancel := context.WithCancelCause(s.runCtx)
 	bgRun := &dialogueRun{
 		id:               newRunID(),
 		userID:           user.ID,
 		explorationID:    d.ID,
 		explorationTitle: d.Title,
+		source:           d.Source,
 		courseID:         d.CourseID,
 		lessonID:         lessonID,
 		paperID:          d.PaperID,
@@ -357,6 +465,9 @@ func (s *Server) converse(w http.ResponseWriter, r *http.Request, d course.Explo
 		cancel:           cancel,
 		status:           runStatusRunning,
 		subs:             map[chan struct{}]struct{}{},
+	}
+	if beforeStart != nil {
+		beforeStart(bgRun)
 	}
 	s.dialogueRuns.start(bgRun)
 
@@ -393,7 +504,7 @@ func (s *Server) converse(w http.ResponseWriter, r *http.Request, d course.Explo
 		reply := out.Text
 		keepCtx := context.WithoutCancel(s.runCtx)
 		s.recordRun(keepCtx, user.ID, assistant.TurnFollowup, turn, meta)
-		tm := newTurnMeta(turn, assistant.FollowupPromptOf(d.PaperID != 0), meta)
+		tm := newTurnMeta(turn, assistant.FollowupPromptFor(d.PaperID != 0, d.IsFree()), meta)
 		tm.NodeNote = q.Note
 		if links != nil {
 			tm.CourseLinks, tm.PaperLinks = links.chosen(out.Links)
@@ -467,6 +578,9 @@ type answerLinks struct {
 }
 
 func (s *Server) linksFor(viewer auth.User, d course.ExplorationDetail) *answerLinks {
+	if d.IsFree() {
+		return nil
+	}
 	return &answerLinks{s: s, viewer: viewer, d: d}
 }
 
@@ -544,8 +658,17 @@ func toNewTurnFiles(changes []assistant.WorkspaceChange) []course.NewTurnFile {
 
 // followupMessages assembles a question's context (ADR 0011): the
 // background from the analysis's snapshot, the first exchange, and the
-// dialogue along the question's chain after the analysis.
+// dialogue along the question's chain after the analysis. Free explorations
+// have no analysis snapshot and include every turn in chain as history (#309).
 func (s *Server) followupMessages(ctx context.Context, viewer auth.User, d course.ExplorationDetail, chain []course.Turn, q assistant.Asked, files []assistant.WorkspaceFileSummary) ([]assistant.Message, error) {
+	if d.IsFree() {
+		fc := assistant.FollowupContext{Free: true, Files: files}
+		for _, t := range chain {
+			fc.History = append(fc.History, assistant.Exchange{Asked: askedIn(t), Reply: t.Reply})
+			fc.Citable = append(fc.Citable, turnSources(t)...)
+		}
+		return fc.Messages(q), nil
+	}
 	raw, err := s.courses.Snapshot(ctx, viewer, d.ID)
 	if err != nil {
 		return nil, err
@@ -612,6 +735,9 @@ func firstQuestion(d course.ExplorationDetail) string {
 		if q := strings.TrimSpace(d.Nodes[0].Turns[0].Question.Text); q != "" {
 			return q
 		}
+	}
+	if d.IsFree() {
+		return ""
 	}
 	return assistant.FirstQuestion(d.Quote, d.Title)
 }

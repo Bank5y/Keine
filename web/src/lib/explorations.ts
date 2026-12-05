@@ -151,17 +151,24 @@ export interface DialogueNode {
   createdAt: string;
 }
 
+export type ExplorationSource = 'course' | 'paper' | 'free';
+
 export interface ExplorationDetail {
   id: number;
-  // the course it was made on; 0 on a paper, which paperId names
+  source?: ExplorationSource;
+  // the course it was made on; 0 on a paper or free exploration
   courseId: number;
+  courseTitle?: string;
+  lessonId?: number;
   paperId?: number;
   paperTitle?: string;
+  projectId?: number;
+  projectName?: string;
   quote: string;
   state: Exploration['state'];
   lessonTitle: string;
   // the exploration document (ADR 0012): title, concept and concept
-  // explanation, fixed once pinned
+  // explanation, fixed once pinned (empty on free explorations)
   title: string;
   concept: string;
   explanation: string;
@@ -169,9 +176,37 @@ export interface ExplorationDetail {
   firstQuestion: string;
   nodes: DialogueNode[];
   createdAt: string;
+  activeAt?: string;
+}
+
+export interface RecentExploration {
+  id: number;
+  source: ExplorationSource;
+  title: string;
+  courseId?: number;
+  courseTitle?: string;
+  lessonId?: number;
+  lessonTitle?: string;
+  paperId?: number;
+  paperTitle?: string;
+  projectId?: number;
+  projectName?: string;
+  nodes: number;
+  activeAt: string;
+  createdAt: string;
+}
+
+export function isFreeExploration(d: Pick<ExplorationDetail, 'source' | 'projectId' | 'courseId' | 'paperId'>): boolean {
+  return d.source === 'free' || (!!d.projectId && d.projectId > 0) || (!d.courseId && !d.paperId);
 }
 
 export const getExploration = (id: number) => api<ExplorationDetail>('GET', `/api/explorations/${id}`);
+
+export const renameExploration = (id: number, title: string) =>
+  api<ExplorationDetail>('PATCH', `/api/explorations/${id}`, { title });
+
+export const getRecentExplorations = (limit = 5) =>
+  api<{ explorations: RecentExploration[] }>('GET', `/api/explorations/recent?limit=${limit}`).then((r) => r.explorations ?? []);
 
 export const deleteExploration = (id: number) => api<void>('DELETE', `/api/explorations/${id}`);
 

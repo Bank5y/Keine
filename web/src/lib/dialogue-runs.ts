@@ -4,7 +4,7 @@
 import { getStream, type StreamEvent } from '@/lib/analysis';
 import { api } from '@/lib/api';
 import { openingLayerKey, stepRun, type Ended, type NewKind, type Opening, type Run } from '@/lib/dialogue';
-import type { Question } from '@/lib/explorations';
+import type { ExplorationSource, Question } from '@/lib/explorations';
 
 export type DialogueRunStatus = 'running' | 'done' | 'stopped' | 'error';
 export type DialogueRunKind = 'turn' | 'node' | 'retry';
@@ -13,6 +13,7 @@ export interface DialogueRunSummary {
   id: string;
   explorationId: number;
   explorationTitle: string;
+  source?: ExplorationSource;
   courseId?: number;
   lessonId?: number;
   paperId?: number;

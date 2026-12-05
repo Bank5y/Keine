@@ -44,12 +44,13 @@ type runDescriptor struct {
 // dialogueRunSummary is the public JSON view of an active or recently finished
 // background exploration dialogue run (#297, #298).
 type dialogueRunSummary struct {
-	ID               string `json:"id"`
-	ExplorationID    int64  `json:"explorationId"`
-	ExplorationTitle string `json:"explorationTitle"`
-	CourseID         int64  `json:"courseId,omitempty"`
-	LessonID         int64  `json:"lessonId,omitempty"`
-	PaperID          int64  `json:"paperId,omitempty"`
+	ID               string                   `json:"id"`
+	ExplorationID    int64                    `json:"explorationId"`
+	ExplorationTitle string                   `json:"explorationTitle"`
+	Source           course.ExplorationSource `json:"source,omitempty"`
+	CourseID         int64                    `json:"courseId,omitempty"`
+	LessonID         int64                    `json:"lessonId,omitempty"`
+	PaperID          int64                    `json:"paperId,omitempty"`
 	runDescriptor
 	Status       string     `json:"status"`
 	ErrorCode    string     `json:"errorCode,omitempty"`
@@ -71,6 +72,7 @@ type dialogueRun struct {
 	userID           int64
 	explorationID    int64
 	explorationTitle string
+	source           course.ExplorationSource
 	courseID         int64
 	lessonID         int64
 	paperID          int64
@@ -106,6 +108,7 @@ func (r *dialogueRun) summary() dialogueRunSummary {
 		ID:               r.id,
 		ExplorationID:    r.explorationID,
 		ExplorationTitle: r.explorationTitle,
+		Source:           r.source,
 		CourseID:         r.courseID,
 		LessonID:         r.lessonID,
 		PaperID:          r.paperID,
@@ -371,6 +374,25 @@ func (m *dialogueRuns) listFor(userID int64) []dialogueRunSummary {
 		return out[i].StartedAt.After(out[j].StartedAt)
 	})
 	return out
+}
+
+func (m *dialogueRuns) updateTitle(userID, explorationID int64, title string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, r := range m.active {
+		if r.userID == userID && r.explorationID == explorationID {
+			r.mu.Lock()
+			r.explorationTitle = title
+			r.mu.Unlock()
+		}
+	}
+	for _, r := range m.recent[userID] {
+		if r.explorationID == explorationID {
+			r.mu.Lock()
+			r.explorationTitle = title
+			r.mu.Unlock()
+		}
+	}
 }
 
 // listDialogueRuns returns the signed-in reader's active and recently finished

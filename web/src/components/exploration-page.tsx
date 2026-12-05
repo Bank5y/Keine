@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type MutableRefObject, type PointerEvent, type ReactNode } from 'react';
-import { ArrowUp, ChevronLeft, Copy, FileText, GitBranch, Plus, RotateCcw, Square, Telescope, TextQuote, Trash2, X } from 'lucide-react';
+import { ArrowUp, ChevronLeft, Copy, ExternalLink, FileText, GitBranch, Pencil, Plus, RotateCcw, Square, Telescope, TextQuote, Trash2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { documentParts } from '@/components/analysis-popover';
 import { CitedMarkdown } from '@/components/cited-markdown';
@@ -18,13 +18,14 @@ import {
   askTurn, carried, forkParentId, forksAt, FULL_TEXT, INTERRUPTED, KINDS, MAX_NODES, nextQuestion, noCarry, openingLayerKey, openingName, openNode, pathTo, retryTurn, stepCarry, turnNoIn, withoutNode,
   type Carry, type CarryEvent, type NewKind, type Opening,
 } from '@/lib/dialogue';
-import { layerForRun } from '@/lib/dialogue-runs';
+import { layerForRun, type DialogueRunSummary } from '@/lib/dialogue-runs';
 import { swipeAxis, swipeStarts, type SheetEvent, type SwipeOn } from '@/lib/exploration-sheet';
-import { deleteNode, dropExploration, getExploration, type DialogueNode, type ExplorationDetail, type ExplorationFile, type Question, type Turn, type TurnFile } from '@/lib/explorations';
+import { deleteNode, dropExploration, getExploration, isFreeExploration, type DialogueNode, type ExplorationDetail, type ExplorationFile, type Question, type Turn, type TurnFile } from '@/lib/explorations';
+import { sourceOfDetail, totalTurns, type OriginLink } from '@/lib/explore-workspace';
 import { latestFileForPath, selectPreviewFile, syncPreviewSelection, type PreviewSelection } from '@/lib/file-preview';
 import { readQuestion } from '@/lib/quotes';
 import { generateReport, refusalTitle } from '@/lib/reports';
-import { navigate } from '@/lib/router';
+import { Link, navigate } from '@/lib/router';
 import { useKeyboardInset } from '@/lib/use-keyboard-inset';
 import { cn, highlightsSupported } from '@/lib/utils';
 
@@ -85,6 +86,69 @@ export function ExplorationPage({ id, initialNodeId, tree, report, send, onDetai
       {d && report ? (
         <div className="exp-page-report">
           <ReportView exp={d.id} onBack={onClose} />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+// EmbeddedExplorationPage embeds the mobile dialogue inside the standalone
+// /explore workspace on narrow screens (#309), reusing the swipeable node tree,
+// report overlay, and file preview overlay while keeping the workspace shell.
+export function EmbeddedExplorationPage({
+  detail: d, initialNodeId, initialRun, originLink, onDetail, onRename, onDeleted,
+}: {
+  detail: ExplorationDetail; initialNodeId?: number; initialRun?: DialogueRunSummary | null;
+  originLink?: OriginLink | null; onDetail: (d: ExplorationDetail) => void;
+  onRename?: () => void; onDeleted: (id: number) => void;
+}) {
+  const [tree, setTree] = useState(false);
+  const [report, setReport] = useState(false);
+  useEffect(() => {
+    setViewingExploration(d.id);
+    return () => { setViewingExploration(null); };
+  }, [d.id]);
+  useEffect(() => {
+    setTree(false);
+    setReport(false);
+  }, [d.id]);
+  const send = (e: SheetEvent) => {
+    switch (e.type) {
+      case 'swipe':
+        setTree((open) => (open ? e.dx > -60 : e.dx > 60));
+        break;
+      case 'tapBeside':
+      case 'pickNode':
+        setTree(false);
+        break;
+      case 'openReport':
+        setReport(true);
+        break;
+      case 'close':
+        if (report) setReport(false);
+        else if (tree) setTree(false);
+        break;
+      default:
+        break;
+    }
+  };
+  return (
+    <div className="exp-page exp-page-embedded">
+      <Dialogue
+        d={d}
+        initialNodeId={initialNodeId}
+        initialRun={initialRun}
+        embedded
+        originLink={originLink}
+        tree={tree}
+        send={send}
+        onDetail={onDetail}
+        onRename={onRename}
+        onDeleted={() => onDeleted(d.id)}
+      />
+      {report ? (
+        <div className="exp-page-report">
+          <ReportView exp={d.id} onBack={() => setReport(false)} />
         </div>
       ) : null}
     </div>
@@ -152,11 +216,15 @@ const CARRIED = 'exp-carried';
 // version kept), or stopped (why)
 type ReportRun = { status: 'idle' } | { status: 'running' } | { status: 'done'; version: number } | { status: 'refused'; code: string; message: string };
 
-function Dialogue({ d, initialNodeId, tree, send, onDetail, onDeleted }: {
-  d: ExplorationDetail; initialNodeId?: number; tree: boolean; send: (e: SheetEvent) => void; onDetail: (d: ExplorationDetail) => void; onDeleted: () => void;
+function Dialogue({ d, initialNodeId, initialRun, embedded = false, originLink, tree, send, onDetail, onRename, onDeleted }: {
+  d: ExplorationDetail; initialNodeId?: number; initialRun?: DialogueRunSummary | null;
+  embedded?: boolean; originLink?: OriginLink | null;
+  tree: boolean; send: (e: SheetEvent) => void; onDetail: (d: ExplorationDetail) => void;
+  onRename?: () => void; onDeleted: () => void;
 }) {
   const onClose = () => send({ type: 'close' });
   const main = d.nodes.find((n) => n.kind === 'main')!;
+  const free = isFreeExploration(d);
   const [current, setCurrent] = useState(() => (initialNodeId && d.nodes.some((n) => n.id === initialNodeId) ? initialNodeId : main.id));
   const detailRef = useRef(d);
   detailRef.current = d;
@@ -177,7 +245,9 @@ function Dialogue({ d, initialNodeId, tree, send, onDetail, onDeleted }: {
   const didInitialFocus = useRef(false);
   useEffect(() => {
     didInitialFocus.current = false;
-  }, [d.id]);
+    setCurrent(initialNodeId && d.nodes.some((n) => n.id === initialNodeId) ? initialNodeId : main.id);
+    setViewingOpeningKey(null);
+  }, [d.id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (initialNodeId && d.nodes.some((n) => n.id === initialNodeId)) {
       setViewingOpeningKey(null);
@@ -219,7 +289,7 @@ function Dialogue({ d, initialNodeId, tree, send, onDetail, onDeleted }: {
       if (viewingOpeningKeyRef.current === layer) setViewingOpeningKey(null);
       applyDetail(() => fresh);
     },
-  });
+  }, initialRun);
   const activeOpening = viewingOpeningKey ? openings.find((o) => o.key === viewingOpeningKey) ?? null : null;
   // the node shown may be gone (deleted with its parent)
   const node = d.nodes.find((n) => n.id === current) ?? main;
@@ -382,7 +452,8 @@ function Dialogue({ d, initialNodeId, tree, send, onDetail, onDeleted }: {
   const turnNo = (id: number) => node.turns.findIndex((t) => t.id === id) + 1;
   // a quote's tag names its turn in its node
   const quoteTurn: TurnNo = turnNoIn(d.nodes);
-  const hint = carried(node);
+  const hint = carried(node, sourceOfDetail(d));
+  const hasTurns = totalTurns(d) > 0;
   return (
     <div className={cn('exp-page-dlg', swiping && 'swiping')} {...handlers}>
       <header className="exp-page-head">
@@ -405,11 +476,19 @@ function Dialogue({ d, initialNodeId, tree, send, onDetail, onDeleted }: {
             </span>
           ) : null}
         </nav>
+        {embedded && originLink ? (
+          <Link href={originLink.href} className="exp-page-icon" aria-label={originLink.label} title={originLink.label}><ExternalLink /></Link>
+        ) : null}
+        {embedded && free && onRename ? (
+          <button type="button" className="exp-page-icon" aria-label="重命名探索" title="重命名" onClick={onRename}><Pencil /></button>
+        ) : null}
         <button type="button" className={cn('exp-page-icon', reportRun.status === 'running' && 'busy')} aria-label="生成探索报告"
-          title={anyPending ? '所有节点回答完以后才能生成' : '生成探索报告'} disabled={anyPending || reportRun.status === 'running'} onClick={() => void writeReport()}><FileText /></button>
+          title={anyPending ? '所有节点回答完以后才能生成' : !hasTurns ? '第一轮回答完成后才能生成' : '生成探索报告'} disabled={anyPending || !hasTurns || reportRun.status === 'running'} onClick={() => void writeReport()}><FileText /></button>
         <button type="button" className="exp-page-icon" aria-label="删除探索" onClick={() => setDropping(true)}><Trash2 /></button>
-        {/* the most used button kept clear of the dangerous one */}
-        <button type="button" className="exp-page-icon exp-page-close" aria-label="关闭" onClick={onClose}><X /></button>
+        {!embedded ? (
+          /* the most used button kept clear of the dangerous one */
+          <button type="button" className="exp-page-icon exp-page-close" aria-label="关闭" onClick={onClose}><X /></button>
+        ) : null}
       </header>
       {reportRun.status === 'running' ? <div className="exp-page-banner" role="status"><span className="exp-page-pulse">探索报告生成中…</span></div> : null}
       {reportRun.status === 'done' ? (
@@ -433,11 +512,11 @@ function Dialogue({ d, initialNodeId, tree, send, onDetail, onDeleted }: {
           </>
         ) : (
           <>
-            {node.kind === 'main' ? <blockquote className="exp-page-quote"><MathText text={d.quote} /></blockquote> : <ForkHead d={d} node={node} />}
+            {node.kind === 'main' ? (!free && d.quote ? <blockquote className="exp-page-quote"><MathText text={d.quote} /></blockquote> : null) : <ForkHead d={d} node={node} />}
             {hint ? <p className="dlg-carried">{hint}</p> : null}
             {node.turns.map((t, i) => (
               mine?.retry === t.id ? <Asking paper={!!d.paperId} key={t.id} question={mine.question} run={mine.run} kind={node.kind} asked={<AskedBubble question={mine.question} turnNo={quoteTurn} />} /> : (
-                <TurnView key={t.id} d={d} turn={t} first={node.kind === 'main' && i === 0} last={i === node.turns.length - 1}
+                <TurnView key={t.id} d={d} turn={t} first={node.kind === 'main' && i === 0 && !free} last={i === node.turns.length - 1}
                   busy={!!mine} full={full} forking={forkAt === t.id} selected={carry.selection?.turn === t.id} turnNo={quoteTurn}
                   activeFileId={preview?.file.id ?? null} fileCache={fileCache} openings={openings} runningNodeIds={runningNodeIds} onOpenOpening={openOpening}
                   onRetry={(turn) => void retry(node.id, turn)} onOpen={open} onOpenFile={openFile} onFork={() => { carryDo({ type: 'fork', turn: t.id }); setMenu(true); }} />
@@ -451,8 +530,8 @@ function Dialogue({ d, initialNodeId, tree, send, onDetail, onDeleted }: {
       </div>
       <Composer text={text} onText={setText} busy={!!mine} stopping={mineStopping} blocked={blocked} ready={next.to !== 'none' && !tooLong}
         placeholder={carry.kind ? `问点什么，开一个新的${KINDS[carry.kind].label}…` : carry.selection ? '就这段接着问…' : '接着问…'}
-        menu={menu} onMenu={setMenu} full={full} menuDisabled={isOpening}
-        menuHead={`开一个新节点 · ${forkAt != null && forkAt !== node.turns[node.turns.length - 1].id ? `从第 ${turnNo(forkAt)} 轮岔出` : '从最后一轮岔出'}`}
+        menu={menu} onMenu={setMenu} full={full} menuDisabled={isOpening || !node.turns.length}
+        menuHead={`开一个新节点 · ${forkAt != null && forkAt !== node.turns[node.turns.length - 1]?.id ? `从第 ${turnNo(forkAt)} 轮岔出` : '从最后一轮岔出'}`}
         tags={(
           <>
             {carry.kind ? <Tag className={`kind-${carry.kind}`} label={`去掉${KINDS[carry.kind].label}`} onX={() => carryDo({ type: 'unkind' })}><Dot kind={carry.kind} />{KINDS[carry.kind].label}</Tag> : null}

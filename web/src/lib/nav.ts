@@ -1,4 +1,4 @@
-import { BookMarked, FileText, Library, NotebookPen, UserRound, type LucideIcon } from 'lucide-react';
+import { BookMarked, FileText, Library, NotebookPen, Telescope, UserRound, type LucideIcon } from 'lucide-react';
 import type { User } from '@/lib/session';
 
 // The main navigation, declared once: the desktop masthead and the narrow
@@ -22,6 +22,7 @@ export interface NavItem {
 const ITEMS: NavItem[] = [
   { label: '课程库', icon: Library, href: '/library', covers: ['/library'], surfaces: ['top', 'bottom'] },
   { label: '论文', icon: FileText, href: '/papers', covers: ['/papers'], surfaces: ['top', 'bottom'] },
+  { label: '探索', icon: Telescope, href: '/explore', covers: ['/explore'], surfaces: ['top', 'bottom'] },
   { label: '我的课程', icon: BookMarked, href: '/mine', covers: ['/mine'], surfaces: ['top', 'bottom'] },
   { label: '笔记', icon: NotebookPen, href: '/notes', covers: ['/notes'], surfaces: ['top', 'bottom'] },
   // the admin pages are reached from 我的 on a phone, so they count under it

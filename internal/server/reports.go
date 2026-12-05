@@ -55,6 +55,10 @@ func (s *Server) generateReport(w http.ResponseWriter, r *http.Request) {
 	if !writeExplorationError(w, r, err) {
 		return
 	}
+	if len(taken) == 0 {
+		writeExplorationError(w, r, course.ErrBadInput)
+		return
+	}
 	size := assistant.EstimateMessages(msgs)
 	if size > assistant.ReportInput(turn) {
 		writeRunError(w, r, assistant.ErrReportTooLong)
@@ -85,7 +89,7 @@ func (s *Server) generateReport(w http.ResponseWriter, r *http.Request) {
 	}
 	kept, err := s.courses.AddReport(context.WithoutCancel(ctx), user, id, course.NewReport{
 		Title: rep.Title, Summary: rep.Summary, Body: rep.Body, Points: rep.Points,
-		References: refs, TurnIDs: taken, Meta: newTurnMeta(turn, assistant.ReportPromptOf(d.PaperID != 0), meta),
+		References: refs, TurnIDs: taken, Meta: newTurnMeta(turn, assistant.ReportPromptFor(d.PaperID != 0, d.IsFree()), meta),
 	})
 	if err != nil {
 		slog.Error("report not kept", "user", user.ID, "err", err)
@@ -100,17 +104,20 @@ func (s *Server) generateReport(w http.ResponseWriter, r *http.Request) {
 // too the turns taken in, in the order they were made, and the references:
 // what those turns looked up, each place once.
 func (s *Server) reportMessages(ctx context.Context, viewer auth.User, d course.ExplorationDetail) ([]assistant.Message, []int64, []course.Reference, error) {
-	raw, err := s.courses.Snapshot(ctx, viewer, d.ID)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	var snap analysisSnapshot
-	if err := json.Unmarshal(raw, &snap); err != nil {
-		return nil, nil, nil, err
-	}
-	rc := assistant.ReportContext{Title: d.Title, FirstQuestion: firstQuestion(d), Paper: d.PaperID != 0}
-	for _, m := range snap.Messages {
-		rc.Snapshot = append(rc.Snapshot, assistant.Message{Role: m.Role, Content: m.Content})
+	rc := assistant.ReportContext{Title: d.Title, Paper: d.PaperID != 0, Free: d.IsFree()}
+	if !d.IsFree() {
+		raw, err := s.courses.Snapshot(ctx, viewer, d.ID)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		var snap analysisSnapshot
+		if err := json.Unmarshal(raw, &snap); err != nil {
+			return nil, nil, nil, err
+		}
+		rc.FirstQuestion = firstQuestion(d)
+		for _, m := range snap.Messages {
+			rc.Snapshot = append(rc.Snapshot, assistant.Message{Role: m.Role, Content: m.Content})
+		}
 	}
 	// the main node first, then each node after the one it forked from
 	at := map[int64]int{}
@@ -131,7 +138,7 @@ func (s *Server) reportMessages(ctx context.Context, viewer auth.User, d course.
 			}
 		}
 		list := n.Turns
-		if n.Kind == course.NodeMain && len(list) > 0 {
+		if !d.IsFree() && n.Kind == course.NodeMain && len(list) > 0 {
 			rc.FirstReply = list[0].Reply
 			list = list[1:]
 		}
