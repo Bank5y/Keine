@@ -185,6 +185,13 @@ describe('selectOwnModel', () => {
     expect(pickedQw.search).toBe('tavily');
     expect(pickedQw.contextWindow).toBe('262144');
     expect(pickedQw.supportsThinking).toBe(true);
+
+    // When format overrides preset (relay station), lookup falls back across all presets
+    const relay = switchOwnFormat(oa, 'anthropic', formats, presets);
+    const pickedClaude = selectOwnModel(relay, 'claude-opus-4-6', presets);
+    expect(pickedClaude.contextWindow).toBe('1000000');
+    expect(pickedClaude.search).toBe('provider');
+    expect(pickedClaude.supportsThinking).toBe(true);
   });
 });
 
@@ -222,9 +229,11 @@ describe('ownBody and ownFetchBody', () => {
     });
   });
 
-  it('keeps tavilyKey only when search is tavily and maps empty contextWindow to null', () => {
+  it('keeps tavilyKey only when search is tavily, maps empty contextWindow to null, and forwards non-positive contextWindow for server validation', () => {
     const f = { ...pickOwnProvider('qwen', presets), contextWindow: '', tavilyKey: ' tvly-999 ' };
     expect(ownBody(f, presets)).toMatchObject({ contextWindow: null, search: 'off', tavilyKey: '' });
+    expect(ownBody({ ...f, contextWindow: '0' }, presets).contextWindow).toBe(0);
+    expect(ownBody({ ...f, contextWindow: '-100' }, presets).contextWindow).toBe(-100);
     expect(ownBody({ ...f, search: 'tavily' }, presets)).toMatchObject({ search: 'tavily', tavilyKey: 'tvly-999' });
   });
 });

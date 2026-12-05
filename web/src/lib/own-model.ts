@@ -4,10 +4,12 @@
 // single model per reader and hiding admin-only rate fields.
 
 import {
-  allowsFormat,
   defaultModelDisplayName,
+  effectiveProvider,
   extractProviderPrefix,
   lookupModelDefault,
+  resolveFormatBaseUrl,
+  supportsNativeWebSearch,
   type Format,
   type ModelDefault,
   type Preset,
@@ -77,21 +79,12 @@ export function ownSearchLabel(search: OwnSearch): string {
   return OWN_SEARCH_LABELS[search] ?? '不联网';
 }
 
-// effectiveOwnProvider drops a preset provider when the reader overrode the
-// upstream format in advanced options to one that preset does not allow.
-export function effectiveOwnProvider(provider: string, format: string, presets: Preset[]): string {
-  if (!provider) return '';
-  const preset = presets.find((p) => p.id === provider);
-  return preset && allowsFormat(preset, format) ? provider : '';
-}
-
 // ownSearchChoices are the web search routes available to an own model of the
 // given upstream format and provider, with no web first.
 export function ownSearchChoices(format: string, provider: string): { id: OwnSearch; label: string }[] {
-  const nativeWeb = format === 'anthropic' || format === 'openai_responses';
   return [
     { id: 'off', label: '不联网' },
-    ...(nativeWeb ? [{ id: 'provider' as const, label: '服务商自带搜索（需要你的服务支持）' }] : []),
+    ...(supportsNativeWebSearch(format) ? [{ id: 'provider' as const, label: '服务商自带搜索（需要你的服务支持）' }] : []),
     ...(provider === 'deepseek' ? [{ id: 'deepseek' as const, label: 'DeepSeek 搜索（用同一个 key）' }] : []),
     { id: 'tavily', label: 'Tavily（填你自己的 key）' },
   ];
@@ -105,17 +98,15 @@ function ownDefaultSearch(
   route: SearchRoute | undefined,
   format: string,
   provider: string,
-  preserveTavily = false,
   currentSearch?: OwnSearch,
 ): OwnSearch {
-  if (route === 'provider' && (format === 'anthropic' || format === 'openai_responses')) return 'provider';
+  if (route === 'provider' && supportsNativeWebSearch(format)) return 'provider';
   if (route === 'deepseek' && provider === 'deepseek') return 'deepseek';
   if (route === 'off') return 'off';
   // Site RouteAuto ('') resolves to site Tavily for site models; an own model
   // cannot use the site's Tavily key, so start offline unless the reader
   // explicitly selected their own Tavily key.
-  if (preserveTavily && currentSearch === 'tavily') return 'tavily';
-  return 'off';
+  return currentSearch === 'tavily' ? 'tavily' : 'off';
 }
 
 // pickOwnProvider initializes an OwnForm for one of the 8 official presets or
@@ -145,18 +136,11 @@ export function pickOwnProvider(providerId: string, presets: Preset[]): OwnForm 
 // blank or known-default address with the new format/preset default while
 // keeping custom relay URLs, and drops unsupported search routes to 'off'.
 export function switchOwnFormat(f: OwnForm, nextFormat: string, formats: Format[], presets: Preset[]): OwnForm {
-  const preset = presets.find((p) => p.id === f.provider);
-  const effProvider = effectiveOwnProvider(f.provider, nextFormat, presets);
-  const defaultUrls = [...formats.map((x) => x.baseUrl), ...presets.map((p) => p.baseUrl)].filter(Boolean);
-  const cur = f.baseUrl.trim();
-  const baseUrl =
-    !cur || defaultUrls.includes(cur)
-      ? (effProvider && preset ? preset.baseUrl : formats.find((x) => x.id === nextFormat)?.baseUrl ?? '')
-      : f.baseUrl;
+  const effProvider = effectiveProvider(f.provider, nextFormat, presets);
   return {
     ...f,
     format: nextFormat,
-    baseUrl,
+    baseUrl: resolveFormatBaseUrl(f.baseUrl, f.provider, nextFormat, formats, presets),
     search: keepOwnSearch(f.search, nextFormat, effProvider),
   };
 }
@@ -170,8 +154,8 @@ export function selectOwnModel(
   fetchedDefault?: Partial<ModelDefault> | null,
 ): OwnForm {
   const clean = modelId.trim();
-  const effProvider = effectiveOwnProvider(f.provider, f.format, presets);
-  const catalog = lookupModelDefault(presets, f.provider, clean);
+  const effProvider = effectiveProvider(f.provider, f.format, presets);
+  const catalog = lookupModelDefault(presets, effProvider, clean);
   const merged = fetchedDefault ?? catalog;
   return {
     ...f,
@@ -179,7 +163,7 @@ export function selectOwnModel(
     contextWindow: merged?.contextWindow ? String(merged.contextWindow) : f.contextWindow,
     search:
       merged?.searchRoute !== undefined
-        ? ownDefaultSearch(merged.searchRoute, f.format, effProvider, true, f.search)
+        ? ownDefaultSearch(merged.searchRoute, f.format, effProvider, f.search)
         : keepOwnSearch(f.search, f.format, effProvider),
     supportsThinking: merged?.supportsThinking ?? f.supportsThinking,
   };
@@ -206,8 +190,9 @@ export function ownForm(m: OwnModel, presets: Preset[]): OwnForm {
 
 // ownBody builds the PUT /api/me/own-model payload; empty keys keep stored ones.
 export function ownBody(f: OwnForm, presets: Preset[]) {
-  const effProvider = effectiveOwnProvider(f.provider, f.format, presets);
-  const n = Number.parseInt(f.contextWindow.trim(), 10);
+  const effProvider = effectiveProvider(f.provider, f.format, presets);
+  const cw = f.contextWindow.trim();
+  const parsedCw = cw === '' ? null : Number.parseInt(cw, 10);
   const cleanModel = f.model.trim();
   const search = keepOwnSearch(f.search, f.format, effProvider);
   return {
@@ -217,7 +202,7 @@ export function ownBody(f: OwnForm, presets: Preset[]) {
     key: f.key.trim(),
     model: cleanModel,
     displayName: defaultModelDisplayName(f.providerName, cleanModel),
-    contextWindow: Number.isFinite(n) && n > 0 ? n : null,
+    contextWindow: parsedCw === null ? null : Number.isFinite(parsedCw) ? parsedCw : 0,
     search,
     supportsThinking: f.supportsThinking,
     tavilyKey: search === 'tavily' ? f.tavilyKey.trim() : '',
@@ -228,7 +213,7 @@ export function ownBody(f: OwnForm, presets: Preset[]) {
 export function ownFetchBody(f: OwnForm, presets: Preset[]) {
   return {
     format: f.format,
-    provider: effectiveOwnProvider(f.provider, f.format, presets),
+    provider: effectiveProvider(f.provider, f.format, presets),
     baseUrl: f.baseUrl.trim(),
     key: f.key.trim(),
   };

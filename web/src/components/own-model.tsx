@@ -1,17 +1,13 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Switch } from 'radix-ui';
 import {
-  ArrowLeft,
   Brain,
-  Check,
-  ChevronDown,
   Download,
   Eye,
   EyeOff,
   Globe,
   Loader2,
   Pencil,
-  SlidersHorizontal,
   Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -20,10 +16,10 @@ import { Dialog } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { ErrorBox } from '@/components/common';
 import { ModelCombobox, type ModelComboboxOption } from '@/components/model-combobox';
+import { FormatAdvancedSection, ProviderCardGrid, SelectedProviderBar } from '@/components/model-provider-fields';
 import { ProviderIcon } from '@/components/provider-icons';
 import { api, ApiError, type Problem } from '@/lib/api';
 import {
-  effectiveOwnProvider,
   emptyOwn,
   ownBody,
   ownFetchBody,
@@ -39,28 +35,21 @@ import {
   type OwnSearch,
 } from '@/lib/own-model';
 import {
-  FORMAT_DESCS,
-  lookupModelDefault,
-  PROVIDER_TAGS,
+  apiProblems,
+  buildModelComboboxOptions,
+  effectiveProvider,
+  presetModelsToFetched,
+  type FetchedUpstreamModel,
   type Format,
-  type ModelDefault,
   type Preset,
 } from '@/lib/provider';
 import { loadUser } from '@/lib/session';
 import { cn } from '@/lib/utils';
 
-interface FetchedUpstreamModel {
-  id: string;
-  defaults?: Partial<ModelDefault> | null;
-}
-
 type ModalMode =
   | { kind: 'pick' }
   | { kind: 'provider'; providerId: string }
   | { kind: 'edit' };
-
-const problemsOf = (ex: ApiError): Problem[] =>
-  ex.problems.map((p) => (typeof p === 'string' ? { message: p } : p));
 
 // OwnModelSection is the reader's own model on the account page (ADR 0010,
 // ADR 0020): graphical provider picker, 3 native protocols, upstream model
@@ -288,6 +277,7 @@ function OwnModelDialog({
   onSaved: (m: OwnModel) => void;
 }) {
   const [step, setStep] = useState<'pick' | 'configure'>('pick');
+  const [switchedProvider, setSwitchedProvider] = useState(false);
   const [f, setF] = useState<OwnForm>(emptyOwn);
   const [showKey, setShowKey] = useState(false);
   const [showTavilyKey, setShowTavilyKey] = useState(false);
@@ -311,6 +301,7 @@ function OwnModelDialog({
     setAdvancedOpen(false);
     setComboOpen(false);
     setFetchedFromRemote(false);
+    setSwitchedProvider(mode.kind !== 'edit');
 
     if (mode.kind === 'pick') {
       setStep('pick');
@@ -319,40 +310,38 @@ function OwnModelDialog({
     } else if (mode.kind === 'provider') {
       const p = presets.find((x) => x.id === mode.providerId);
       setF(pickOwnProvider(mode.providerId, presets));
-      setFetched(p?.models?.length ? p.models.map((m) => ({ id: m.model, defaults: m })) : []);
+      setFetched(presetModelsToFetched(p));
       setStep('configure');
     } else if (saved) {
       const p = presets.find((x) => x.id === saved.provider);
       setF(ownForm(saved, presets));
-      setFetched(p?.models?.length ? p.models.map((m) => ({ id: m.model, defaults: m })) : []);
+      setFetched(presetModelsToFetched(p));
       setStep('configure');
     }
   }, [mode, saved, presets]);
 
   const activePreset = presets.find((p) => p.id === f.provider);
-  const effProvider = effectiveOwnProvider(f.provider, f.format, presets);
+  const effProvider = effectiveProvider(f.provider, f.format, presets);
   const searchOpts = ownSearchChoices(f.format, effProvider);
-  const editingSameSaved = Boolean(saved && mode?.kind === 'edit');
-  const canKeepSavedKey = Boolean(saved?.keyLast4);
+  const editingSameSaved = Boolean(saved && mode?.kind === 'edit' && !switchedProvider);
+  const sameSavedHost = Boolean(
+    saved && f.baseUrl.trim().replace(/\/+$/, '') === saved.baseUrl.trim().replace(/\/+$/, ''),
+  );
+  const canKeepSavedKey = Boolean(editingSameSaved && saved?.keyLast4 && sameSavedHost);
+  const needsNewKey = !canKeepSavedKey && Boolean(effProvider) && !f.key.trim();
   const needsTavily = f.search === 'tavily' && !saved?.tavilyLast4 && !f.tavilyKey.trim();
 
-  const comboOptions = useMemo<ModelComboboxOption[]>(() => {
-    const seen = new Set<string>();
-    const out: ModelComboboxOption[] = [];
-    for (const item of fetched) {
-      if (!item.id || seen.has(item.id)) continue;
-      seen.add(item.id);
-      const matched = Boolean(item.defaults || lookupModelDefault(presets, f.provider, item.id));
-      out.push({ id: item.id, matched, defaults: item.defaults });
-    }
-    return out;
-  }, [fetched, presets, f.provider]);
+  const comboOptions = useMemo<ModelComboboxOption[]>(
+    () => buildModelComboboxOptions(fetched, presets, effProvider),
+    [fetched, presets, effProvider],
+  );
 
   function chooseProvider(id: string) {
     const p = presets.find((x) => x.id === id);
     setF(pickOwnProvider(id, presets));
-    setFetched(p?.models?.length ? p.models.map((m) => ({ id: m.model, defaults: m })) : []);
+    setFetched(presetModelsToFetched(p));
     setFetchedFromRemote(false);
+    setSwitchedProvider(true);
     setShowKey(false);
     setShowTavilyKey(false);
     setAdvancedOpen(false);
@@ -376,7 +365,11 @@ function OwnModelDialog({
       if (list.length > 0) setComboOpen(true);
       toast.success(`已拉取 ${list.length} 个可用模型，可在下拉框中选择`);
     } catch (ex) {
-      setErr({ message: ex instanceof ApiError ? ex.message : '拉取模型列表失败' });
+      setErr(
+        ex instanceof ApiError
+          ? { message: ex.message, problems: apiProblems(ex) }
+          : { message: '拉取模型列表失败' },
+      );
     } finally {
       setFetching(false);
     }
@@ -392,11 +385,11 @@ function OwnModelDialog({
       toast.success('连通性测试通过，已保存自带模型');
       onSaved(m);
     } catch (ex) {
-      if (ex instanceof ApiError) {
-        setErr({ message: ex.message, problems: problemsOf(ex) });
-      } else {
-        setErr({ message: '保存失败' });
-      }
+      setErr(
+        ex instanceof ApiError
+          ? { message: ex.message, problems: apiProblems(ex) }
+          : { message: '保存失败' },
+      );
       setBusy(false);
     }
   }
@@ -415,7 +408,7 @@ function OwnModelDialog({
         ? `${formatName}${saved?.keyLast4 ? ` · 已存 Key ····${saved.keyLast4}` : ' · 未保存 Key'}`
         : '填写凭证与请求地址，点击「拉取模型」可直接选择并自动回填默认能力';
 
-  const canSubmit = !busy && Boolean(f.baseUrl.trim()) && Boolean(f.model.trim()) && !needsTavily;
+  const canSubmit = !busy && Boolean(f.baseUrl.trim()) && Boolean(f.model.trim()) && !needsNewKey && !needsTavily;
 
   return (
     <Dialog
@@ -430,32 +423,7 @@ function OwnModelDialog({
       {step === 'pick' ? (
         <>
           <div className="modal-models-body">
-            <div className="provider-card-grid">
-              {presets.map((p) => (
-                <button key={p.id} type="button" className="provider-card" onClick={() => chooseProvider(p.id)}>
-                  <div className="provider-card-top">
-                    <span className="provider-card-logo">
-                      <ProviderIcon id={p.id} size={20} />
-                    </span>
-                    <span className="provider-card-proto">{formats.find((x) => x.id === p.format)?.name ?? p.format}</span>
-                  </div>
-                  <div className="provider-card-name">{p.name}</div>
-                  <div className="provider-card-desc">{PROVIDER_TAGS[p.id] ?? p.baseUrl}</div>
-                  <div className="provider-card-meta">内置 {p.models?.length ?? 0} 个预设模型</div>
-                </button>
-              ))}
-              <button key="custom" type="button" className="provider-card" onClick={() => chooseProvider('')}>
-                <div className="provider-card-top">
-                  <span className="provider-card-logo">
-                    <ProviderIcon id="custom" size={20} />
-                  </span>
-                  <span className="provider-card-proto">三协议兼容</span>
-                </div>
-                <div className="provider-card-name">自定义</div>
-                <div className="provider-card-desc">中转站 · vLLM / LiteLLM / OpenRouter</div>
-                <div className="provider-card-meta">支持自由切换三套上游格式</div>
-              </button>
-            </div>
+            <ProviderCardGrid presets={presets} formats={formats} onPick={chooseProvider} />
           </div>
           <div className="modal-models-foot">
             <span className="modal-models-foot-note">每位读者可保存 1 个个人自带模型，无需配置计费费率</span>
@@ -467,21 +435,11 @@ function OwnModelDialog({
       ) : (
         <form onSubmit={submit} className="model-form modal-models-form">
           <div className="modal-models-body">
-            <div className="provider-selected-bar">
-              <div className="provider-selected-info">
-                <span className="provider-selected-icon">
-                  <ProviderIcon id={f.provider || 'custom'} size={17} />
-                </span>
-                <div className="min-w-0">
-                  <strong>{activePreset?.name ?? '自定义'}</strong>
-                  <span>{PROVIDER_TAGS[f.provider] ?? '自定义端点或中转服务'}</span>
-                </div>
-              </div>
-              <Button size="sm" variant="ghost" type="button" onClick={() => setStep('pick')}>
-                <ArrowLeft size={13} />
-                更换服务商
-              </Button>
-            </div>
+            <SelectedProviderBar
+              providerId={f.provider}
+              preset={activePreset}
+              onChangeProvider={() => setStep('pick')}
+            />
 
             <div className="model-conn-grid">
               <div className="field">
@@ -537,51 +495,14 @@ function OwnModelDialog({
               </div>
             </div>
 
-            <div className="model-adv">
-              <button
-                type="button"
-                className="model-adv-toggle"
-                aria-expanded={advancedOpen}
-                onClick={() => setAdvancedOpen((v) => !v)}
-              >
-                <SlidersHorizontal size={13} />
-                <span>高级选项</span>
-                <span className="model-adv-pill">{formatName}</span>
-                <ChevronDown size={14} className={cn('model-adv-chev', advancedOpen && 'open')} />
-              </button>
-              {advancedOpen ? (
-                <div className="model-adv-body">
-                  <div className="model-adv-desc">
-                    切换上游协议格式（对接中转站时可用其他协议覆盖默认配置）
-                  </div>
-                  <div className="model-format-grid" role="radiogroup" aria-label="上游协议格式">
-                    {formats.map((fmt) => {
-                      const recommended = fmt.id === activePreset?.format;
-                      const selected = f.format === fmt.id;
-                      return (
-                        <button
-                          key={fmt.id}
-                          type="button"
-                          role="radio"
-                          aria-checked={selected}
-                          className={cn('model-format-card', selected && 'on')}
-                          onClick={() => setF((x) => switchOwnFormat(x, fmt.id, formats, presets))}
-                        >
-                          <div className="model-format-head">
-                            <b>{fmt.name}</b>
-                            <span className="model-format-tags">
-                              {recommended ? <span className="model-rec-badge">推荐</span> : null}
-                              {selected ? <Check size={13} className="text-[var(--explore)]" /> : null}
-                            </span>
-                          </div>
-                          <p>{FORMAT_DESCS[fmt.id] ?? fmt.baseUrl}</p>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              ) : null}
-            </div>
+            <FormatAdvancedSection
+              open={advancedOpen}
+              onToggle={() => setAdvancedOpen((v) => !v)}
+              format={f.format}
+              formats={formats}
+              recommendedFormat={activePreset?.format}
+              onSelectFormat={(fmtId) => setF((x) => switchOwnFormat(x, fmtId, formats, presets))}
+            />
 
             <div className="model-rows-head">
               <div className="model-rows-title">
@@ -593,8 +514,14 @@ function OwnModelDialog({
                   type="button"
                   size="sm"
                   variant="outline"
-                  disabled={fetching || !f.baseUrl.trim()}
-                  title={!f.baseUrl.trim() ? '请先填写请求地址' : '经 SSRF 防护从上游拉取可用模型列表'}
+                  disabled={fetching || !f.baseUrl.trim() || needsNewKey}
+                  title={
+                    !f.baseUrl.trim()
+                      ? '请先填写请求地址'
+                      : needsNewKey
+                        ? '请先填写该服务商的 API Key'
+                        : '经 SSRF 防护从上游拉取可用模型列表'
+                  }
                   onClick={() => void fetchModels()}
                 >
                   {fetching ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
@@ -701,13 +628,15 @@ function OwnModelDialog({
             <span className="modal-models-foot-note">
               {!f.baseUrl.trim()
                 ? '请先填写请求地址'
-                : !f.model.trim()
-                  ? '请选择或输入模型 ID'
-                  : needsTavily
-                    ? '选择 Tavily 搜索需填写 Tavily key'
-                    : f.search === 'tavily'
-                      ? '保存前将测试模型连通性并验证 Tavily key'
-                      : '保存前将通过 SSRF 防护测试模型流式与工具调用'}
+                : needsNewKey
+                  ? '请先填写该服务商的 API Key'
+                  : !f.model.trim()
+                    ? '请选择或输入模型 ID'
+                    : needsTavily
+                      ? '选择 Tavily 搜索需填写 Tavily key'
+                      : f.search === 'tavily'
+                        ? '保存前将测试模型连通性并验证 Tavily key'
+                        : '保存前将通过 SSRF 防护测试模型流式与工具调用'}
             </span>
             <div className="modal-models-foot-acts">
               <Button type="button" variant="outline" onClick={onClose} disabled={busy}>

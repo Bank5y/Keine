@@ -2,11 +2,14 @@ package server_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -704,5 +707,110 @@ func TestOwnModelFetchAnthropicFormat(t *testing.T) {
 	defaults := m0["defaults"].(map[string]any)
 	if m0["id"] != "claude-opus-4-6" || defaults["supportsThinking"] != true || defaults["searchRoute"] != "provider" {
 		t.Fatalf("anthropic defaults mismatch: %v", m0)
+	}
+}
+
+func TestOwnModelWireThinkingAndToolWebToggle(t *testing.T) {
+	t.Parallel()
+	// 1. DeepSeek tool-route webSearch toggle off removes web_search/web_fetch tools
+	own := newScriptedModel(texts(goodAnswer), texts(goodAnswer))
+	_, bob := ownApp(t, newScriptedModel(), own, newFakeSearch(), "off")
+	bob.mustOK(bob.do("PUT", ownPath, map[string]any{
+		"format": "openai", "provider": "deepseek", "baseUrl": ownURL,
+		"key": "", "model": "deepseek-chat", "displayName": "DeepSeek/deepseek-chat",
+		"contextWindow": 128000, "search": "deepseek", "supportsThinking": true,
+	}))
+	courseID, lessonID := analysisColumn(t, bob)
+
+	bob.mustOK(bob.do("PUT", "/api/me/analysis-settings", map[string]any{"webSearch": false, "thinking": true}))
+	evOff, rOff := analyze(t, bob, courseID, lessonID, agentQuote)
+	expectStatus(t, rOff, http.StatusOK)
+	if lastEvent(t, evOff).name != "done" {
+		t.Fatalf("deepseek web-off analysis failed: %+v", lastEvent(t, evOff))
+	}
+	cOff := own.calls()[len(own.calls())-1]
+	if !cOff.Thinking || slices.ContainsFunc(cOff.Tools, func(ts assistant.ToolSpec) bool { return strings.HasPrefix(ts.Name, "web_") }) {
+		t.Fatalf("expected Thinking=true and no web tools when webSearch=false, got thinking=%v tools=%v", cOff.Thinking, cOff.Tools)
+	}
+
+	bob.mustOK(bob.do("PUT", "/api/me/analysis-settings", map[string]any{"webSearch": true, "thinking": false}))
+	evOn, rOn := analyze(t, bob, courseID, lessonID, agentQuote)
+	expectStatus(t, rOn, http.StatusOK)
+	if lastEvent(t, evOn).name != "done" {
+		t.Fatalf("deepseek web-on analysis failed: %+v", lastEvent(t, evOn))
+	}
+	cOn := own.calls()[len(own.calls())-1]
+	if cOn.Thinking || !slices.ContainsFunc(cOn.Tools, func(ts assistant.ToolSpec) bool { return ts.Name == "web_search" }) {
+		t.Fatalf("expected Thinking=false and web_search declared when webSearch=true, got thinking=%v tools=%v", cOn.Thinking, cOn.Tools)
+	}
+
+	// 2. Wire-level check through real adapters: OpenAI Responses + Anthropic thinking passthrough
+	var mu sync.Mutex
+	var wireReqs []map[string]any
+	wireSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		mu.Lock()
+		wireReqs = append(wireReqs, body)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		switch r.URL.Path {
+		case "/v1/responses":
+			_, _ = fmt.Fprintf(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":%q}\n\n", goodAnswer)
+			_, _ = fmt.Fprint(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":10,\"output_tokens\":20}}}\n\n")
+		case "/v1/messages":
+			_, _ = fmt.Fprint(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-opus-4-6\",\"content\":[],\"usage\":{\"input_tokens\":10,\"output_tokens\":0}}}\n\n")
+			_, _ = fmt.Fprint(w, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+			_, _ = fmt.Fprintf(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":%q}}\n\n", goodAnswer)
+			_, _ = fmt.Fprint(w, "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
+			_, _ = fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":20}}\n\n")
+			_, _ = fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer wireSrv.Close()
+
+	wireApp := newApp(t, withMasterKey(masterKey), withOwnModels("127.0.0.0/8"))
+	alice := wireApp.user("alice")
+	cID, lID := analysisColumn(t, alice)
+	alice.mustOK(alice.do("PUT", "/api/me/analysis-settings", map[string]any{"webSearch": true, "thinking": true}))
+
+	// OpenAI Responses wire test
+	alice.mustOK(alice.do("PUT", ownPath, map[string]any{
+		"format": "openai_responses", "provider": "openai", "baseUrl": wireSrv.URL + "/v1",
+		"key": "sk-wire-oa-1234", "model": "gpt-5.4", "displayName": "OpenAI/gpt-5.4",
+		"contextWindow": 1050000, "search": "provider", "supportsThinking": true,
+	}))
+	alice.mustOK(alice.do("PUT", ownPath+"/use", map[string]any{"on": true}))
+	evOA, rOA := analyze(t, alice, cID, lID, agentQuote)
+	expectStatus(t, rOA, http.StatusOK)
+	if lastEvent(t, evOA).name != "done" {
+		t.Fatalf("wire openai_responses analysis failed: %+v", lastEvent(t, evOA))
+	}
+	mu.Lock()
+	oaBody := wireReqs[len(wireReqs)-1]
+	mu.Unlock()
+	if reasoning, _ := oaBody["reasoning"].(map[string]any); reasoning == nil || reasoning["effort"] != "medium" {
+		t.Fatalf("expected wire openai_responses reasoning.effort=medium, got %v", oaBody["reasoning"])
+	}
+
+	// Anthropic Messages wire test
+	alice.mustOK(alice.do("PUT", ownPath, map[string]any{
+		"format": "anthropic", "provider": "anthropic", "baseUrl": wireSrv.URL,
+		"key": "sk-wire-ant-1234", "model": "claude-opus-4-6", "displayName": "Anthropic/claude-opus-4-6",
+		"contextWindow": 1000000, "search": "provider", "supportsThinking": true,
+	}))
+	evAnt, rAnt := analyze(t, alice, cID, lID, agentQuote)
+	expectStatus(t, rAnt, http.StatusOK)
+	if lastEvent(t, evAnt).name != "done" {
+		t.Fatalf("wire anthropic analysis failed: %+v", lastEvent(t, evAnt))
+	}
+	mu.Lock()
+	antBody := wireReqs[len(wireReqs)-1]
+	mu.Unlock()
+	if thinking, _ := antBody["thinking"].(map[string]any); thinking == nil || thinking["type"] != "adaptive" {
+		t.Fatalf("expected wire anthropic thinking.type=adaptive, got %v", antBody["thinking"])
 	}
 }

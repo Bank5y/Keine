@@ -2,7 +2,63 @@
 // reader own-model page offer it: choosing one fills in its address,
 // recommended protocol, display name, and per-model official defaults.
 
-import type { BatchModelFailure } from '@/lib/api';
+import type { ApiError, BatchModelFailure, Problem } from '@/lib/api';
+
+export interface FetchedUpstreamModel {
+  id: string;
+  defaults?: Partial<ModelDefault> | null;
+}
+
+export function apiProblems(ex: ApiError): Problem[] {
+  return ex.problems.map((p) => (typeof p === 'string' ? { message: p } : p));
+}
+
+export function supportsNativeWebSearch(format: string): boolean {
+  return format === 'anthropic' || format === 'openai_responses';
+}
+
+export function effectiveProvider(provider: string, format: string, presets: Preset[]): string {
+  if (!provider) return '';
+  const preset = presets.find((p) => p.id === provider);
+  return preset && allowsFormat(preset, format) ? provider : '';
+}
+
+export function presetModelsToFetched(preset: Preset | undefined): FetchedUpstreamModel[] {
+  return preset?.models?.length ? preset.models.map((m) => ({ id: m.model, defaults: m })) : [];
+}
+
+export function buildModelComboboxOptions(
+  fetched: FetchedUpstreamModel[],
+  presets: Preset[],
+  providerId: string,
+): { id: string; matched: boolean; defaults?: Partial<ModelDefault> | null }[] {
+  const seen = new Set<string>();
+  const out: { id: string; matched: boolean; defaults?: Partial<ModelDefault> | null }[] = [];
+  for (const item of fetched) {
+    if (!item.id || seen.has(item.id)) continue;
+    seen.add(item.id);
+    const matched = Boolean(item.defaults || lookupModelDefault(presets, providerId, item.id));
+    out.push({ id: item.id, matched, defaults: item.defaults });
+  }
+  return out;
+}
+
+// resolveFormatBaseUrl updates a blank or known-default address when switching
+// upstream protocol while keeping any custom/relay URL typed by the user.
+export function resolveFormatBaseUrl(
+  currentBaseUrl: string,
+  providerId: string,
+  nextFormat: string,
+  formats: Format[],
+  presets: Preset[],
+): string {
+  const defaults = [...formats.map((x) => x.baseUrl), ...presets.map((p) => p.baseUrl)].filter(Boolean);
+  const cur = currentBaseUrl.trim();
+  if (cur && !defaults.includes(cur)) return currentBaseUrl;
+  const preset = presets.find((p) => p.id === providerId);
+  if (preset && allowsFormat(preset, nextFormat)) return preset.baseUrl;
+  return formats.find((x) => x.id === nextFormat)?.baseUrl ?? '';
+}
 
 export interface Rates {
   input: number;
@@ -95,7 +151,7 @@ const routeNames: Record<Exclude<SearchRoute, ''>, string> = {
 // searchRoutes are the routes a model of the format and provider can take,
 // first the one that resolves.
 export function searchRoutes(format: string, provider: string): { id: SearchRoute; label: string }[] {
-  const own = format === 'anthropic' || format === 'openai_responses';
+  const own = supportsNativeWebSearch(format);
   const ds = provider === 'deepseek';
   const auto = own ? routeNames.provider : ds ? routeNames.deepseek : 'Tavily, 需要站点的 Tavily key';
   return [
@@ -224,8 +280,7 @@ export function selectDraftRowModel(
   fetchedDefault?: Partial<ModelDefault> | null,
 ): ModelDraftRow {
   const clean = modelId.trim();
-  const preset = presets.find((p) => p.id === providerId);
-  const effectiveProvider = preset && allowsFormat(preset, format) ? providerId : '';
+  const effectiveProviderId = effectiveProvider(providerId, format, presets);
   const catalog = lookupModelDefault(presets, providerId, clean);
   const merged = fetchedDefault ?? catalog;
   const nextOfficial = merged?.rates ?? null;
@@ -257,8 +312,8 @@ export function selectDraftRowModel(
     contextWindow: merged?.contextWindow ? String(merged.contextWindow) : (row.contextWindow || '128000'),
     maxOutput: merged?.maxOutput ? String(merged.maxOutput) : (row.maxOutput || '8192'),
     searchRoute: merged?.searchRoute !== undefined
-      ? keepRoute(merged.searchRoute, format, effectiveProvider)
-      : keepRoute(row.searchRoute, format, effectiveProvider),
+      ? keepRoute(merged.searchRoute, format, effectiveProviderId)
+      : keepRoute(row.searchRoute, format, effectiveProviderId),
     supportsThinking: merged?.supportsThinking ?? row.supportsThinking,
     officialRates: nextOfficial,
     rates: nextRates,
@@ -279,8 +334,7 @@ export function draftRowToPayload(
   row: ModelDraftRow,
   presets: Preset[],
 ) {
-  const preset = presets.find((p) => p.id === base.provider);
-  const provider = base.provider && allowsFormat(preset, base.format) ? base.provider : '';
+  const provider = effectiveProvider(base.provider, base.format, presets);
   const cw = row.contextWindow.trim();
   const mo = row.maxOutput.trim();
   const rates: Rates = {
