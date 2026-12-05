@@ -51,6 +51,22 @@ func (s *Server) saveOwnModel(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, m)
 }
 
+func (s *Server) fetchOwnModels(w http.ResponseWriter, r *http.Request) {
+	if !writeOwnModelError(w, r, s.ownOpen()) {
+		return
+	}
+	var in assistant.FetchModelsInput
+	if !readJSON(w, r, &in) {
+		return
+	}
+	in.ModelID = nil
+	models, err := s.own.FetchModels(r.Context(), currentUser(r).ID, in)
+	if !writeOwnModelError(w, r, err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"models": models})
+}
+
 // deleteOwnModel deletes the reader's own model, which turns it off too.
 func (s *Server) deleteOwnModel(w http.ResponseWriter, r *http.Request) {
 	if !writeOwnModelError(w, r, s.own.Delete(r.Context(), currentUser(r).ID)) {

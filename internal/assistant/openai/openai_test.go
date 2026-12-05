@@ -432,3 +432,150 @@ func TestEmptyAndToolArgChunksEmitPing(t *testing.T) {
 		t.Fatalf("expected >= 3 EventPing events (comment + empty delta + tool arg chunks), got %d: %+v", pings, events)
 	}
 }
+
+func TestAllChatProvidersThinkingAndReasoningPassback(t *testing.T) {
+	cases := []struct {
+		name           string
+		provider       assistant.Provider
+		model          string
+		thinking       bool
+		wantKey        string
+		wantVal        any // nil means wantKey must be absent
+		wantSplit      bool
+		wantPassReason bool
+	}{
+		{"glm on", assistant.ProviderGLM, "glm-5", true, "thinking", map[string]any{"type": "enabled"}, false, true},
+		{"glm off", assistant.ProviderGLM, "glm-5", false, "thinking", map[string]any{"type": "disabled"}, false, true},
+		{"kimi on", assistant.ProviderKimi, "kimi-k2.5", true, "thinking", map[string]any{"type": "enabled"}, false, true},
+		{"kimi off", assistant.ProviderKimi, "kimi-k2.5", false, "thinking", map[string]any{"type": "disabled"}, false, true},
+		{"qwen on", assistant.ProviderQwen, "qwen3-max", true, "enable_thinking", true, false, true},
+		{"qwen off", assistant.ProviderQwen, "qwen3-max", false, "enable_thinking", false, false, true},
+		{"minimax on", assistant.ProviderMiniMax, "MiniMax-M2.7", true, "thinking", map[string]any{"type": "adaptive"}, true, true},
+		{"minimax off", assistant.ProviderMiniMax, "MiniMax-M2.7", false, "thinking", map[string]any{"type": "disabled"}, true, true},
+		{"gemini on", assistant.ProviderGemini, "gemini-2.5-flash", true, "reasoning_effort", "medium", false, true},
+		{"gemini 2.5 flash off", assistant.ProviderGemini, "gemini-2.5-flash", false, "reasoning_effort", "none", false, true},
+		{"gemini 2.5 pro off", assistant.ProviderGemini, "gemini-2.5-pro", false, "reasoning_effort", "low", false, true},
+		{"gemini 3 off", assistant.ProviderGemini, "gemini-3.1-pro-preview", false, "reasoning_effort", "low", false, true},
+		{"gemini 2.0 off", assistant.ProviderGemini, "gemini-2.0-flash", false, "reasoning_effort", nil, false, true},
+		{"openai chat on", assistant.ProviderOpenAI, "gpt-5.4", true, "reasoning_effort", "medium", false, false},
+		{"openai 5.4 off", assistant.ProviderOpenAI, "gpt-5.4", false, "reasoning_effort", "none", false, false},
+		{"openai 5 off", assistant.ProviderOpenAI, "gpt-5", false, "reasoning_effort", "minimal", false, false},
+		{"openai o3 off", assistant.ProviderOpenAI, "o3", false, "reasoning_effort", "low", false, false},
+		{"openai 4.1 off", assistant.ProviderOpenAI, "gpt-4.1", false, "reasoning_effort", nil, false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rp := newReplay(t, "text.sse")
+			a := openai.New(assistant.Endpoint{Format: assistant.FormatOpenAI, Provider: tc.provider, BaseURL: rp.srv.URL + "/v1", Key: "sk-test"})
+			if _, _, err := collect(t, a, assistant.Request{Model: tc.model, Messages: history, Thinking: tc.thinking}); err != nil {
+				t.Fatal(err)
+			}
+			got, exists := rp.body[tc.wantKey]
+			if tc.wantVal == nil {
+				if exists {
+					t.Errorf("%s: unexpected %s = %v", tc.name, tc.wantKey, got)
+				}
+			} else if !exists || showVal(got) != showVal(tc.wantVal) {
+				t.Errorf("%s: %s = %s, want %s", tc.name, tc.wantKey, showVal(got), showVal(tc.wantVal))
+			}
+			if tc.wantSplit {
+				if rp.body["reasoning_split"] != true {
+					t.Errorf("%s: expected reasoning_split=true, got %v", tc.name, rp.body["reasoning_split"])
+				}
+			} else if _, ok := rp.body["reasoning_split"]; ok {
+				t.Errorf("%s: unexpected reasoning_split = %v", tc.name, rp.body["reasoning_split"])
+			}
+			msgs := rp.body["messages"].([]any)
+			_, hasReason := msgs[1].(map[string]any)["reasoning_content"]
+			if hasReason != tc.wantPassReason {
+				t.Errorf("%s: reasoning_content passback = %v, want %v", tc.name, hasReason, tc.wantPassReason)
+			}
+		})
+	}
+}
+
+func showVal(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+func TestMiniMaxReasoningDetailsStream(t *testing.T) {
+	raw := "data: {\"choices\":[{\"delta\":{\"reasoning_details\":[{\"text\":\"先分析\"},{\"text\":\"问题。\"}]}}]}\n\n" +
+		"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"不重复\",\"reasoning\":\"不重复\",\"reasoning_details\":[{\"text\":\"不重复\"}]}}]}\n\n" +
+		"data: {\"choices\":[{\"delta\":{\"content\":\"答案\"},\"finish_reason\":\"stop\"}]}\n\n" +
+		"data: [DONE]\n\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(raw))
+	}))
+	defer srv.Close()
+	a := openai.New(assistant.Endpoint{Format: assistant.FormatOpenAI, Provider: assistant.ProviderMiniMax, BaseURL: srv.URL, Key: "k"})
+	events, _, err := collect(t, a, hello)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := text(events, assistant.EventReasoning); got != "先分析问题。不重复" {
+		t.Fatalf("reasoning = %q, want %q", got, "先分析问题。不重复")
+	}
+	if got := text(events, assistant.EventText); got != "答案" {
+		t.Fatalf("text = %q", got)
+	}
+}
+
+func TestGeminiThoughtSignatureRoundTripWithinRun(t *testing.T) {
+	stream1 := "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_g1\",\"function\":{\"name\":\"search_course\",\"arguments\":\"{\\\"q\\\":\"},\"extra_content\":{\"google\":{\"thought_signature\":\"sig_abc_123\"}}}]}}]}\n\n" +
+		"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"Raft\\\"}\"},\"extra_content\":null}]},\"finish_reason\":\"tool_calls\"}]}\n\n" +
+		"data: [DONE]\n\n"
+	stream2 := "data: {\"choices\":[{\"delta\":{\"content\":\"完成。\"},\"finish_reason\":\"stop\"}]}\n\n" +
+		"data: [DONE]\n\n"
+	var bodies []map[string]any
+	callIdx := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var b map[string]any
+		_ = json.Unmarshal(raw, &b)
+		bodies = append(bodies, b)
+		w.Header().Set("Content-Type", "text/event-stream")
+		if callIdx == 0 {
+			_, _ = w.Write([]byte(stream1))
+		} else {
+			_, _ = w.Write([]byte(stream2))
+		}
+		callIdx++
+	}))
+	defer srv.Close()
+
+	a := openai.New(assistant.Endpoint{Format: assistant.FormatOpenAI, Provider: assistant.ProviderGemini, BaseURL: srv.URL, Key: "k"})
+	req1 := assistant.Request{
+		Model:    "gemini-2.5-flash",
+		Thinking: true,
+		Messages: []assistant.Message{{Role: assistant.RoleUser, Content: "查 Raft"}},
+	}
+	events, res1, err := collect(t, a, req1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := calls(events)
+	if len(c) != 1 || c[0].ID != "call_g1" {
+		t.Fatalf("calls = %+v", c)
+	}
+	req2 := assistant.Request{
+		Model:    "gemini-2.5-flash",
+		Thinking: true,
+		Messages: []assistant.Message{
+			{Role: assistant.RoleUser, Content: "查 Raft"},
+			{Role: assistant.RoleAssistant, Reasoning: "", ToolCalls: c, Native: res1.Native},
+			{Role: assistant.RoleTool, ToolCallID: "call_g1", Content: "第 5 讲"},
+		},
+	}
+	if _, _, err := collect(t, a, req2); err != nil {
+		t.Fatal(err)
+	}
+	msgs := bodies[1]["messages"].([]any)
+	tc := msgs[1].(map[string]any)["tool_calls"].([]any)[0].(map[string]any)
+	ec, _ := tc["extra_content"].(map[string]any)
+	g, _ := ec["google"].(map[string]any)
+	if g["thought_signature"] != "sig_abc_123" {
+		t.Fatalf("expected extra_content.google.thought_signature passed back within run, got %s", showVal(tc))
+	}
+}

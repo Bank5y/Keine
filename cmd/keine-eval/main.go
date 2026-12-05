@@ -326,8 +326,8 @@ func modelTurn(ctx context.Context, file string, models *assistant.Models, kind 
 	if err := yaml.Unmarshal(raw, &m); err != nil {
 		return assistant.Turn{}, fmt.Errorf("%s: %w", file, err)
 	}
-	if m.Model == "" || (m.Format != assistant.FormatOpenAI && m.Format != assistant.FormatAnthropic) {
-		return assistant.Turn{}, fmt.Errorf("%s: needs format (openai or anthropic) and model", file)
+	if m.Model == "" || (m.Format != assistant.FormatOpenAI && m.Format != assistant.FormatOpenAIResponses && m.Format != assistant.FormatAnthropic) {
+		return assistant.Turn{}, fmt.Errorf("%s: needs format (openai, openai_responses or anthropic) and model", file)
 	}
 	if m.BaseURL == "" {
 		m.BaseURL = assistant.DefaultBaseURL(m.Format, m.Provider)

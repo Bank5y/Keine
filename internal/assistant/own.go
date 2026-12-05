@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -36,29 +35,31 @@ var (
 // OwnModel is a reader's own model as they see it: the keys only by
 // their last four.
 type OwnModel struct {
-	Format        string      `json:"format"`
-	Provider      Provider    `json:"provider"`
-	BaseURL       string      `json:"baseUrl"`
-	Model         string      `json:"model"`
-	ContextWindow int         `json:"contextWindow"`
-	Search        SearchRoute `json:"search"`
-	KeyLast4      string      `json:"keyLast4"`
-	TavilyLast4   string      `json:"tavilyLast4"`
-	InUse         bool        `json:"inUse"`
-	UpdatedAt     time.Time   `json:"updatedAt"`
+	Format           string      `json:"format"`
+	Provider         Provider    `json:"provider"`
+	BaseURL          string      `json:"baseUrl"`
+	Model            string      `json:"model"`
+	ContextWindow    int         `json:"contextWindow"`
+	Search           SearchRoute `json:"search"`
+	SupportsThinking bool        `json:"supportsThinking"`
+	KeyLast4         string      `json:"keyLast4"`
+	TavilyLast4      string      `json:"tavilyLast4"`
+	InUse            bool        `json:"inUse"`
+	UpdatedAt        time.Time   `json:"updatedAt"`
 }
 
 // OwnModelInput is a reader's own model as they submit it. An empty Key
 // or TavilyKey keeps the stored one.
 type OwnModelInput struct {
-	Format        string      `json:"format"`
-	Provider      Provider    `json:"provider"`
-	BaseURL       string      `json:"baseUrl"`
-	Key           string      `json:"key"`
-	Model         string      `json:"model"`
-	ContextWindow *int        `json:"contextWindow"`
-	Search        SearchRoute `json:"search"`
-	TavilyKey     string      `json:"tavilyKey"`
+	Format           string      `json:"format"`
+	Provider         Provider    `json:"provider"`
+	BaseURL          string      `json:"baseUrl"`
+	Key              string      `json:"key"`
+	Model            string      `json:"model"`
+	ContextWindow    *int        `json:"contextWindow"`
+	Search           SearchRoute `json:"search"`
+	SupportsThinking bool        `json:"supportsThinking"`
+	TavilyKey        string      `json:"tavilyKey"`
 }
 
 // OwnModels keeps the readers' own models (ADR 0010): at most one each,
@@ -82,11 +83,11 @@ func NewOwnModels(db *pgxpool.Pool, box *secret.Box, adapterFor AdapterFor, sear
 // Open tells whether the deployer opened own models.
 func (s *OwnModels) Open() bool { return s.open }
 
-const ownColumns = `format, provider, base_url, model, context_window, search, key_last4, tavily_last4, in_use, updated_at`
+const ownColumns = `format, provider, base_url, model, context_window, search, supports_thinking, key_last4, tavily_last4, in_use, updated_at`
 
 func scanOwn(row pgx.Row) (OwnModel, error) {
 	var m OwnModel
-	err := row.Scan(&m.Format, &m.Provider, &m.BaseURL, &m.Model, &m.ContextWindow, &m.Search, &m.KeyLast4, &m.TavilyLast4, &m.InUse, &m.UpdatedAt)
+	err := row.Scan(&m.Format, &m.Provider, &m.BaseURL, &m.Model, &m.ContextWindow, &m.Search, &m.SupportsThinking, &m.KeyLast4, &m.TavilyLast4, &m.InUse, &m.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return m, ErrOwnModelNotFound
 	}
@@ -106,29 +107,10 @@ func (s *OwnModels) Get(ctx context.Context, user int64) (OwnModel, error) {
 // web.
 func validateOwn(in OwnModelInput) (OwnModelInput, error) {
 	var problems []string
-	in.BaseURL = strings.TrimSpace(in.BaseURL)
+	in.Format, in.BaseURL, _, problems = validateEndpoint(in.Format, in.Provider, in.BaseURL)
 	in.Model = strings.TrimSpace(in.Model)
 	in.Key = strings.TrimSpace(in.Key)
 	in.TavilyKey = strings.TrimSpace(in.TavilyKey)
-	if in.Provider != ProviderNone {
-		p, ok := preset(in.Provider)
-		switch {
-		case !ok:
-			problems = append(problems, "没有这个服务商配置")
-		case in.Format != p.Format:
-			problems = append(problems, p.Name+" 只能用 OpenAI 兼容格式")
-		case in.BaseURL == "":
-			in.BaseURL = p.BaseURL
-		}
-	}
-	if f, ok := formatOf(in.Format); !ok {
-		problems = append(problems, "没有这种接口格式")
-	} else if in.BaseURL == "" {
-		in.BaseURL = f.BaseURL
-	}
-	if u, err := url.Parse(in.BaseURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		problems = append(problems, "地址要以 https:// 开头（部署者允许的内网地址可以用 http://）")
-	}
 	if in.Model == "" {
 		problems = append(problems, "模型名不能为空")
 	}
@@ -149,7 +131,7 @@ func validateOwn(in OwnModelInput) (OwnModelInput, error) {
 	case RouteOff, RouteTavily:
 	case RouteProvider:
 		if !providerWeb(in.Format) {
-			problems = append(problems, "服务商自带搜索只能用于 Anthropic 格式")
+			problems = append(problems, "服务商自带搜索只能用于 Anthropic Messages 或 OpenAI Responses API 格式")
 		}
 	case RouteDeepSeek:
 		if in.Provider != ProviderDeepSeek {
@@ -269,17 +251,17 @@ func (s *OwnModels) Save(ctx context.Context, user int64, in OwnModelInput) (Own
 		tavilyKey, tavilyLast4 = s.box.Seal(in.TavilyKey, ownTavilyPurpose(user)), lastFour(in.TavilyKey)
 	}
 	m, err := scanOwn(tx.QueryRow(ctx, `
-		INSERT INTO own_models (user_id, format, provider, base_url, api_key, key_last4, model, context_window, search, tavily_key, tavily_last4)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		INSERT INTO own_models (user_id, format, provider, base_url, api_key, key_last4, model, context_window, search, supports_thinking, tavily_key, tavily_last4)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		ON CONFLICT (user_id) DO UPDATE SET format = EXCLUDED.format, provider = EXCLUDED.provider,
 			base_url = EXCLUDED.base_url, model = EXCLUDED.model, context_window = EXCLUDED.context_window,
-			search = EXCLUDED.search, updated_at = now(),
-			api_key = CASE WHEN $12 THEN EXCLUDED.api_key ELSE own_models.api_key END,
-			key_last4 = CASE WHEN $12 THEN EXCLUDED.key_last4 ELSE own_models.key_last4 END,
-			tavily_key = CASE WHEN $13 THEN EXCLUDED.tavily_key ELSE own_models.tavily_key END,
-			tavily_last4 = CASE WHEN $13 THEN EXCLUDED.tavily_last4 ELSE own_models.tavily_last4 END
+			search = EXCLUDED.search, supports_thinking = EXCLUDED.supports_thinking, updated_at = now(),
+			api_key = CASE WHEN $13 THEN EXCLUDED.api_key ELSE own_models.api_key END,
+			key_last4 = CASE WHEN $13 THEN EXCLUDED.key_last4 ELSE own_models.key_last4 END,
+			tavily_key = CASE WHEN $14 THEN EXCLUDED.tavily_key ELSE own_models.tavily_key END,
+			tavily_last4 = CASE WHEN $14 THEN EXCLUDED.tavily_last4 ELSE own_models.tavily_last4 END
 		RETURNING `+ownColumns,
-		user, in.Format, in.Provider, in.BaseURL, modelKey, modelLast4, in.Model, *in.ContextWindow, in.Search, tavilyKey, tavilyLast4,
+		user, in.Format, in.Provider, in.BaseURL, modelKey, modelLast4, in.Model, *in.ContextWindow, in.Search, in.SupportsThinking, tavilyKey, tavilyLast4,
 		in.Key != "", in.TavilyKey != "" || in.Search != RouteTavily))
 	if err != nil {
 		return OwnModel{}, err
@@ -342,7 +324,7 @@ func (s *OwnModels) ForReader(ctx context.Context, user int64) (Turn, bool, erro
 		keys sealedKeys
 	)
 	err := s.db.QueryRow(ctx, "SELECT "+ownColumns+", api_key, tavily_key FROM own_models WHERE user_id = $1 AND in_use", user).
-		Scan(&m.Format, &m.Provider, &m.BaseURL, &m.Model, &m.ContextWindow, &m.Search, &m.KeyLast4, &m.TavilyLast4, &m.InUse, &m.UpdatedAt, &keys.model, &keys.tavily)
+		Scan(&m.Format, &m.Provider, &m.BaseURL, &m.Model, &m.ContextWindow, &m.Search, &m.SupportsThinking, &m.KeyLast4, &m.TavilyLast4, &m.InUse, &m.UpdatedAt, &keys.model, &keys.tavily)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Turn{}, false, nil
 	}
@@ -354,12 +336,13 @@ func (s *OwnModels) ForReader(ctx context.Context, user int64) (Turn, bool, erro
 		return Turn{}, false, ErrOwnKeyUnreadable
 	}
 	t := Turn{
-		Own:           true,
-		Adapter:       s.adapterFor(s.endpoint(m.Format, m.Provider, m.BaseURL, key)),
-		Model:         m.Model,
-		DisplayName:   m.Model,
-		ContextWindow: m.ContextWindow,
-		ProviderWeb:   m.Search == RouteProvider,
+		Own:              true,
+		Adapter:          s.adapterFor(s.endpoint(m.Format, m.Provider, m.BaseURL, key)),
+		Model:            m.Model,
+		SupportsThinking: m.SupportsThinking,
+		DisplayName:      m.Model,
+		ContextWindow:    m.ContextWindow,
+		ProviderWeb:      m.Search == RouteProvider,
 	}
 	switch m.Search {
 	case RouteDeepSeek:

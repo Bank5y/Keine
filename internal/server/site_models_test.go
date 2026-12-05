@@ -371,8 +371,8 @@ func TestChoosingDeepSeekFillsInItsAddressAndName(t *testing.T) {
 
 	state := admin.mustOK(admin.do("GET", "/api/admin/models", nil))
 	presets := state.list("providers")
-	if len(presets) != 1 {
-		t.Fatalf("expected the DeepSeek preset, got %v", presets)
+	if len(presets) != 8 {
+		t.Fatalf("expected 8 provider presets, got %d: %v", len(presets), presets)
 	}
 	ds := presets[0].(map[string]any)
 	if ds["id"] != "deepseek" || ds["baseUrl"] != "https://api.deepseek.com" || ds["displayName"] != "DeepSeek" {
@@ -392,6 +392,101 @@ func TestChoosingDeepSeekFillsInItsAddressAndName(t *testing.T) {
 		t.Fatalf("the connection test should run with the provider configuration, got %+v", last)
 	}
 
-	r := admin.do("POST", "/api/admin/models", map[string]any{"format": "openai", "provider": "kimi", "model": "x", "baseUrl": "https://x.example", "displayName": "X"})
+	r := admin.do("POST", "/api/admin/models", map[string]any{"format": "openai", "provider": "unknown", "model": "x", "baseUrl": "https://x.example", "displayName": "X"})
 	expectError(t, r, http.StatusBadRequest, "invalid_model")
+}
+
+func TestSiteModelSupportsThinkingAndResponsesFormat(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, withMasterKey(masterKey), withModel(newScriptedModel()))
+	admin := a.admin()
+
+	created := admin.mustOK(admin.do("POST", "/api/admin/models", map[string]any{
+		"format": "openai_responses", "provider": "openai", "key": "sk-openai-12345678",
+		"model": "gpt-5.4", "supportsThinking": true, "rates": rates,
+	})).json()
+	if created["format"] != "openai_responses" || created["provider"] != "openai" ||
+		created["baseUrl"] != "https://api.openai.com/v1" || created["supportsThinking"] != true ||
+		created["search"] != "provider" || created["searchReady"] != true {
+		t.Fatalf("unexpected created responses model: %v", created)
+	}
+	id := int(created["id"].(float64))
+
+	updated := admin.mustOK(admin.do("PUT", fmt.Sprintf("/api/admin/models/%d", id), map[string]any{
+		"format": "openai_responses", "provider": "openai", "key": "",
+		"model": "gpt-4.1", "displayName": "OpenAI GPT-4.1", "supportsThinking": false, "rates": rates,
+	})).json()
+	if updated["supportsThinking"] != false || updated["model"] != "gpt-4.1" {
+		t.Fatalf("unexpected updated model: %v", updated)
+	}
+
+	// OpenAI provider rejects anthropic format
+	bad := admin.do("POST", "/api/admin/models", map[string]any{
+		"format": "anthropic", "provider": "openai", "key": "sk-1", "model": "gpt-5.4", "rates": rates,
+	})
+	expectError(t, bad, http.StatusBadRequest, "invalid_model")
+}
+
+func TestAdminFetchUpstreamModels(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, withMasterKey(masterKey), withModel(newScriptedModel()))
+	admin := a.admin()
+	alice := a.user("alice")
+
+	var failStatus int
+	var lastAuth string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lastAuth = r.Header.Get("Authorization")
+		if failStatus != 0 {
+			w.WriteHeader(failStatus)
+			_, _ = io.WriteString(w, `{"error":{"message":"bad key sk-secret-upstream"}}`)
+			return
+		}
+		if r.URL.Path != "/v1/models" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"data":[{"id":"gpt-5.4"},{"id":"gpt-4.1"}]}`)
+	}))
+	defer upstream.Close()
+
+	// Non-admin is forbidden
+	expectError(t, alice.do("POST", "/api/admin/models/fetch", map[string]any{
+		"format": "openai_responses", "provider": "openai", "baseUrl": upstream.URL + "/v1", "key": "sk-1",
+	}), http.StatusForbidden, "forbidden")
+
+	// Explicit key fetch
+	res := admin.mustOK(admin.do("POST", "/api/admin/models/fetch", map[string]any{
+		"format": "openai_responses", "provider": "openai", "baseUrl": upstream.URL + "/v1", "key": "sk-explicit-1234",
+	})).json()
+	models := res["models"].([]any)
+	if len(models) != 2 || lastAuth != "Bearer sk-explicit-1234" {
+		t.Fatalf("fetch models=%v auth=%q", models, lastAuth)
+	}
+	if models[1].(map[string]any)["defaults"].(map[string]any)["supportsThinking"] != true {
+		t.Fatalf("expected catalog defaults on gpt-5.4, got %v", models[1])
+	}
+
+	// Reuse stored key via modelId when key is blank
+	id := addModel(t, admin, map[string]any{
+		"format": "openai_responses", "provider": "openai", "baseUrl": upstream.URL + "/v1",
+		"key": "sk-saved-site-key", "model": "gpt-5.4", "displayName": "OpenAI", "rates": rates,
+	})
+	_ = admin.mustOK(admin.do("POST", "/api/admin/models/fetch", map[string]any{
+		"format": "openai_responses", "provider": "openai", "baseUrl": upstream.URL + "/v1", "key": "", "modelId": id,
+	}))
+	if lastAuth != "Bearer sk-saved-site-key" {
+		t.Fatalf("expected saved key reused, got auth=%q", lastAuth)
+	}
+
+	// Upstream error does not leak key
+	failStatus = http.StatusUnauthorized
+	errResp := admin.do("POST", "/api/admin/models/fetch", map[string]any{
+		"format": "openai_responses", "provider": "openai", "baseUrl": upstream.URL + "/v1", "key": "sk-secret-upstream",
+	})
+	expectError(t, errResp, http.StatusUnprocessableEntity, "model_fetch_failed")
+	if errResp.json()["error"].(map[string]any)["category"] != "auth" || strings.Contains(string(errResp.body), "sk-secret") {
+		t.Fatalf("unexpected error response: %s", errResp.body)
+	}
 }

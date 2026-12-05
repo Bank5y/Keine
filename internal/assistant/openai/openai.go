@@ -9,14 +9,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
 
 	"github.com/Bank5y/keine/internal/assistant"
-	"github.com/Bank5y/keine/internal/netguard"
 )
 
 type Adapter struct {
@@ -27,14 +24,23 @@ type Adapter struct {
 	serial bool
 }
 
-// rules are what a provider configuration (ADR 0008) changes on the wire.
+type thinkingMode int
+
+const (
+	thinkingNone thinkingMode = iota
+	thinkingEnabledDisabled
+	thinkingEnableBool
+	thinkingReasoningEffort
+	thinkingMiniMax
+)
+
+// rules are what a provider configuration (ADR 0008, ADR 0020) changes on the wire.
 type rules struct {
-	// thinkingSwitch sends thinking: {type: enabled|disabled}
-	thinkingSwitch bool
-	// passReasoning sends a run's earlier reasoning back as it was
-	passReasoning bool
-	// cacheHitMiss reads prompt_cache_hit_tokens / prompt_cache_miss_tokens
-	cacheHitMiss bool
+	provider             assistant.Provider
+	thinking             thinkingMode
+	passReasoning        bool
+	passThoughtSignature bool
+	cacheHitMiss         bool
 	// prefixAt is the address whose beta continues an assistant message
 	// as written (prefix completion), with thinking off: its docs say
 	// nothing of thinking. Elsewhere the model is asked to go on.
@@ -44,8 +50,34 @@ type rules struct {
 // providerRules are the rules of each provider configuration; a plain
 // endpoint has none.
 var providerRules = map[assistant.Provider]rules{
-	assistant.ProviderDeepSeek: {thinkingSwitch: true, passReasoning: true, cacheHitMiss: true,
-		prefixAt: assistant.DefaultBaseURL(assistant.FormatOpenAI, assistant.ProviderDeepSeek)},
+	assistant.ProviderDeepSeek: {
+		provider: assistant.ProviderDeepSeek, thinking: thinkingEnabledDisabled,
+		passReasoning: true, cacheHitMiss: true,
+		prefixAt: assistant.DefaultBaseURL(assistant.FormatOpenAI, assistant.ProviderDeepSeek),
+	},
+	assistant.ProviderOpenAI: {
+		provider: assistant.ProviderOpenAI, thinking: thinkingReasoningEffort,
+	},
+	assistant.ProviderGemini: {
+		provider: assistant.ProviderGemini, thinking: thinkingReasoningEffort,
+		passReasoning: true, passThoughtSignature: true,
+	},
+	assistant.ProviderGLM: {
+		provider: assistant.ProviderGLM, thinking: thinkingEnabledDisabled,
+		passReasoning: true,
+	},
+	assistant.ProviderKimi: {
+		provider: assistant.ProviderKimi, thinking: thinkingEnabledDisabled,
+		passReasoning: true,
+	},
+	assistant.ProviderMiniMax: {
+		provider: assistant.ProviderMiniMax, thinking: thinkingMiniMax,
+		passReasoning: true,
+	},
+	assistant.ProviderQwen: {
+		provider: assistant.ProviderQwen, thinking: thinkingEnableBool,
+		passReasoning: true,
+	},
 }
 
 // New returns an adapter for the endpoint: BaseURL is the part before
@@ -84,11 +116,11 @@ func (a *Adapter) Stream(ctx context.Context, req assistant.Request, emit func(a
 	}
 	resp, err := a.client.Do(hr)
 	if err != nil {
-		return assistant.Result{}, transportError(ctx, err)
+		return assistant.Result{}, assistant.TransportError(ctx, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return assistant.Result{}, statusError(resp)
+		return assistant.Result{}, assistant.StatusError(resp)
 	}
 	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/event-stream") {
 		return assistant.Result{}, &assistant.Error{Category: assistant.ErrBadResponse, Detail: "not a stream: " + ct}
@@ -119,6 +151,13 @@ type wireToolCall struct {
 		Name      string `json:"name"`
 		Arguments string `json:"arguments"`
 	} `json:"function"`
+	ExtraContent json.RawMessage `json:"extra_content,omitempty"`
+}
+
+// native holds provider-specific per-call metadata (such as Gemini
+// thought_signature on tool calls) for in-run pass-back only (ADR 0008).
+type native struct {
+	toolExtras map[string]json.RawMessage
 }
 
 type wireTool struct {
@@ -142,9 +181,18 @@ func (a *Adapter) wireRequest(req assistant.Request) map[string]any {
 		if m.Role == assistant.RoleAssistant && content == "" && len(m.ToolCalls) > 0 {
 			wm.Content = nil
 		}
+		var toolExtras map[string]json.RawMessage
+		if a.rules.passThoughtSignature {
+			if n, ok := m.Native.(native); ok {
+				toolExtras = n.toolExtras
+			}
+		}
 		for _, c := range m.ToolCalls {
 			wc := wireToolCall{ID: c.ID, Type: "function"}
 			wc.Function.Name, wc.Function.Arguments = c.Name, c.Arguments
+			if len(toolExtras) > 0 {
+				wc.ExtraContent = toolExtras[c.ID]
+			}
 			wm.ToolCalls = append(wm.ToolCalls, wc)
 		}
 		msgs = append(msgs, wm)
@@ -172,9 +220,20 @@ func (a *Adapter) wireRequest(req assistant.Request) map[string]any {
 	if req.MaxTokens > 0 {
 		body["max_tokens"] = req.MaxTokens
 	}
-	if a.rules.thinkingSwitch {
-		// thinking is on unless switched off
+	switch a.rules.thinking {
+	case thinkingEnabledDisabled:
 		body["thinking"] = map[string]string{"type": map[bool]string{true: "enabled", false: "disabled"}[req.Thinking]}
+	case thinkingEnableBool:
+		body["enable_thinking"] = req.Thinking
+	case thinkingMiniMax:
+		body["reasoning_split"] = true
+		body["thinking"] = map[string]string{"type": map[bool]string{true: "adaptive", false: "disabled"}[req.Thinking]}
+	case thinkingReasoningEffort:
+		if req.Thinking {
+			body["reasoning_effort"] = "medium"
+		} else if effort := assistant.OffReasoningEffort(a.rules.provider, req.Model); effort != "" {
+			body["reasoning_effort"] = effort
+		}
 	}
 	return body
 }
@@ -187,13 +246,18 @@ type chunk struct {
 			Content          string `json:"content"`
 			ReasoningContent string `json:"reasoning_content"`
 			// Reasoning is the field name some gateways use instead.
-			Reasoning string          `json:"reasoning"`
-			ToolCalls []toolCallDelta `json:"tool_calls"`
+			Reasoning        string            `json:"reasoning"`
+			ReasoningDetails []reasoningDetail `json:"reasoning_details"`
+			ToolCalls        []toolCallDelta   `json:"tool_calls"`
 		} `json:"delta"`
 		FinishReason *string `json:"finish_reason"`
 	} `json:"choices"`
 	Usage *wireUsage `json:"usage"`
 	Error *wireError `json:"error"`
+}
+
+type reasoningDetail struct {
+	Text string `json:"text"`
 }
 
 type toolCallDelta struct {
@@ -204,6 +268,7 @@ type toolCallDelta struct {
 		Name      string `json:"name"`
 		Arguments string `json:"arguments"`
 	} `json:"function"`
+	ExtraContent json.RawMessage `json:"extra_content"`
 }
 
 type wireUsage struct {
@@ -248,7 +313,7 @@ func readStream(ctx context.Context, r io.Reader, emit func(assistant.Event) err
 			return &assistant.Error{Category: assistant.ErrBadResponse, Detail: "chunk: " + err.Error()}
 		}
 		if c.Error != nil {
-			return streamError(c.Error)
+			return assistant.StreamError(c.Error.Type, c.Error.Code, c.Error.Message)
 		}
 		gotChunk = true
 		// a later usage replaces an earlier one: some endpoints repeat the
@@ -258,9 +323,18 @@ func readStream(ctx context.Context, r io.Reader, emit func(assistant.Event) err
 		}
 		emitted := false
 		for _, ch := range c.Choices {
-			if t := ch.Delta.ReasoningContent + ch.Delta.Reasoning; t != "" {
+			reasoningText := ch.Delta.ReasoningContent
+			if reasoningText == "" {
+				reasoningText = ch.Delta.Reasoning
+			}
+			if reasoningText == "" {
+				for _, rd := range ch.Delta.ReasoningDetails {
+					reasoningText += rd.Text
+				}
+			}
+			if reasoningText != "" {
 				emitted = true
-				if err := emit(assistant.Event{Kind: assistant.EventReasoning, Text: t}); err != nil {
+				if err := emit(assistant.Event{Kind: assistant.EventReasoning, Text: reasoningText}); err != nil {
 					return err
 				}
 			}
@@ -303,7 +377,7 @@ func readStream(ctx context.Context, r io.Reader, emit func(assistant.Event) err
 		}
 	}
 	if err := sc.Err(); err != nil {
-		return res, transportError(ctx, err)
+		return res, assistant.TransportError(ctx, err)
 	}
 	if err := flush(); err != nil {
 		return res, err
@@ -324,6 +398,17 @@ func readStream(ctx context.Context, r io.Reader, emit func(assistant.Event) err
 	if rules.cacheHitMiss && usage != nil && usage.PromptCacheHitTokens != nil && usage.PromptCacheMissTokens != nil {
 		hit, miss := *usage.PromptCacheHitTokens, *usage.PromptCacheMissTokens
 		res.Usage.CacheRead, res.Usage.Input = &hit, &miss
+	}
+	if rules.passThoughtSignature && len(asm.extras) > 0 {
+		extras := make(map[string]json.RawMessage, len(asm.extras))
+		for c, raw := range asm.extras {
+			if c.ID != "" && len(raw) > 0 {
+				extras[c.ID] = raw
+			}
+		}
+		if len(extras) > 0 {
+			res.Native = native{toolExtras: extras}
+		}
 	}
 	return res, nil
 }
@@ -372,6 +457,7 @@ func unify(u *wireUsage) assistant.Usage {
 type callAssembler struct {
 	calls   []*assistant.ToolCall
 	byIndex map[int]*assistant.ToolCall
+	extras  map[*assistant.ToolCall]json.RawMessage
 }
 
 func (a *callAssembler) add(d toolCallDelta) {
@@ -384,6 +470,12 @@ func (a *callAssembler) add(d toolCallDelta) {
 		c.Name += name
 	}
 	c.Arguments += d.Function.Arguments
+	if raw := bytes.TrimSpace(d.ExtraContent); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
+		if a.extras == nil {
+			a.extras = map[*assistant.ToolCall]json.RawMessage{}
+		}
+		a.extras[c] = append(json.RawMessage(nil), raw...)
+	}
 }
 
 // find returns the call a fragment belongs to: by id when it has one (an
@@ -425,63 +517,4 @@ func (a *callAssembler) start(index *int) *assistant.ToolCall {
 		a.byIndex[*index] = c
 	}
 	return c
-}
-
-// --- errors
-
-func transportError(ctx context.Context, err error) error {
-	if netguard.Blocked(err) {
-		return &assistant.Error{Category: assistant.ErrBlocked, Detail: err.Error()}
-	}
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return &assistant.Error{Category: assistant.ErrTimeout, Detail: err.Error()}
-	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	var ne interface{ Timeout() bool }
-	if errors.As(err, &ne) && ne.Timeout() {
-		return &assistant.Error{Category: assistant.ErrTimeout, Detail: err.Error()}
-	}
-	return &assistant.Error{Category: assistant.ErrUnavailable, Detail: err.Error()}
-}
-
-func statusError(resp *http.Response) error {
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
-	detail := fmt.Sprintf("%d: %s", resp.StatusCode, bytes.TrimSpace(raw))
-	cat := assistant.ErrInvalidRequest
-	switch {
-	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		cat = assistant.ErrAuth
-	case resp.StatusCode == http.StatusPaymentRequired || quotaMessage(string(raw)):
-		cat = assistant.ErrQuotaExhausted
-	case resp.StatusCode == http.StatusNotFound:
-		cat = assistant.ErrNotFound
-	case resp.StatusCode == http.StatusTooManyRequests:
-		cat = assistant.ErrRateLimited
-	case resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusGatewayTimeout:
-		cat = assistant.ErrTimeout
-	case resp.StatusCode >= 500:
-		cat = assistant.ErrUnavailable
-	}
-	return &assistant.Error{Category: cat, Detail: detail}
-}
-
-// quotaMessage spots "out of credit" answers, which OpenAI sends as 429.
-func quotaMessage(body string) bool {
-	return strings.Contains(body, "insufficient_quota") || strings.Contains(body, "Insufficient Balance")
-}
-
-func streamError(e *wireError) error {
-	detail := fmt.Sprintf("%s %v: %s", e.Type, e.Code, e.Message)
-	cat := assistant.ErrUnavailable
-	switch {
-	case quotaMessage(detail):
-		cat = assistant.ErrQuotaExhausted
-	case strings.Contains(detail, "rate_limit"):
-		cat = assistant.ErrRateLimited
-	case strings.Contains(detail, "invalid_request"):
-		cat = assistant.ErrInvalidRequest
-	}
-	return &assistant.Error{Category: cat, Detail: detail}
 }

@@ -83,6 +83,18 @@ func (s *Server) createModel(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, m)
 }
 
+func (s *Server) fetchAdminModels(w http.ResponseWriter, r *http.Request) {
+	var in assistant.FetchModelsInput
+	if !readJSON(w, r, &in) {
+		return
+	}
+	models, err := s.models.FetchModels(r.Context(), in)
+	if !writeModelError(w, r, err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"models": models})
+}
+
 func (s *Server) updateModel(w http.ResponseWriter, r *http.Request) {
 	id, ok := idParam(w, r, "model_not_found", "模型不存在")
 	if !ok {
@@ -140,6 +152,7 @@ func (s *Server) setTurnModel(w http.ResponseWriter, r *http.Request) {
 func writeModelError(w http.ResponseWriter, r *http.Request, err error) bool {
 	var invalid *assistant.InvalidModelError
 	var failed *assistant.TestFailedError
+	var fetchFailed *assistant.FetchFailedError
 	switch {
 	case err == nil:
 		return true
@@ -153,6 +166,18 @@ func writeModelError(w http.ResponseWriter, r *http.Request, err error) bool {
 		}
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": apiError{
 			Code: "tavily_test_failed", Message: "测试搜索没通过: " + msg, Category: string(failed.Category),
+		}})
+	case errors.As(err, &fetchFailed):
+		slog.Warn("upstream model fetch failed", "err", fetchFailed.Cause)
+		msg, ok := fetchFailureMessages[fetchFailed.Category]
+		if !ok {
+			msg, ok = testFailureMessages[fetchFailed.Category]
+		}
+		if !ok {
+			msg = "拉取模型列表失败"
+		}
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": apiError{
+			Code: "model_fetch_failed", Message: "拉取模型列表失败: " + msg, Category: string(fetchFailed.Category),
 		}})
 	case failed != nil:
 		slog.Warn("model connection test failed", "err", failed.Cause)
@@ -194,6 +219,11 @@ var tavilyFailures = map[assistant.Category]string{
 	assistant.ErrRateLimited:    "被 Tavily 限流了, 稍后再试",
 	assistant.ErrUnavailable:    "连不上 Tavily, 或它暂时不可用",
 	assistant.ErrTimeout:        "Tavily 太久没有回应",
+}
+
+var fetchFailureMessages = map[assistant.Category]string{
+	assistant.ErrInvalidRequest: "端点拒绝了查询模型列表的请求",
+	assistant.ErrBadResponse:    "端点的回应不是能读懂的模型列表格式",
 }
 
 // setTavily tests the site's Tavily key with one search and stores it.

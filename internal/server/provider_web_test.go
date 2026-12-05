@@ -218,3 +218,47 @@ func jsonOf(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
 }
+
+func TestOpenAIResponsesModelSearchesWithTheProvidersOwnTools(t *testing.T) {
+	t.Parallel()
+	f := newFakeSearch()
+	answer := texts(goodAnswer)
+	answer.events = append([]assistant.Event{
+		webStep("ws_1", "web_search", "Raft 任期", assistant.ActivityRunning, ""),
+		webStep("ws_1", "web_search", "Raft 任期", assistant.ActivityDone, "", raftPaper),
+	}, answer.events...)
+	m := &recordingTests{scriptedModel: newScriptedModel(answer)}
+	a := newApp(t, withModel(m), withMasterKey(masterKey), withSearch(f))
+	mapModel(t, a, map[string]any{"format": "openai_responses", "provider": "openai", "baseUrl": "", "model": "gpt-5.4", "displayName": "OpenAI"}, false)
+	admin := a.admin()
+	bob := a.user("bob")
+
+	model := listModels(admin)["models"].([]any)[0].(map[string]any)
+	if model["search"] != "provider" || model["searchReady"] != true || model["baseUrl"] != "https://api.openai.com/v1" {
+		t.Fatalf("model = %v", model)
+	}
+	if len(m.tests) != 1 || !m.tests[0].ProviderWeb {
+		t.Fatalf("connection test should declare ProviderWeb, got %+v", m.tests)
+	}
+	if !aiAvailable(t, bob) {
+		t.Fatal("AI unavailable")
+	}
+
+	id, lesson := analysisColumn(t, bob)
+	events, _ := analyze(t, bob, id, lesson, agentQuote)
+	done := lastEvent(t, events)
+	if done.name != "done" {
+		t.Fatalf("last event = %+v", done)
+	}
+	calls := m.calls()
+	lastReq := calls[len(calls)-1]
+	if !lastReq.ProviderWeb {
+		t.Error("expected ProviderWeb on openai_responses run")
+	}
+	if d := declared(lastReq); has(d, "web_search") || has(d, "web_fetch") {
+		t.Errorf("Keine web tools should not be declared on provider route: %v", d)
+	}
+	if q, _ := f.requests(); len(q) != 0 {
+		t.Errorf("Keine tool search route should not be called: %v", q)
+	}
+}

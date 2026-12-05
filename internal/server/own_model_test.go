@@ -349,3 +349,116 @@ func TestATavilyKeyNoLongerSearchedWithIsNotKept(t *testing.T) {
 	body["search"] = "tavily"
 	expectError(t, bob.do("PUT", ownPath, body), http.StatusBadRequest, "tavily_key_empty")
 }
+
+func TestOwnModelSupportsThinkingAndResponsesFormat(t *testing.T) {
+	t.Parallel()
+	site := newScriptedModel()
+	own := newScriptedModel(texts(goodAnswer))
+	_, bob := ownApp(t, site, own, newFakeSearch(), "off")
+
+	// Update bob's own model to openai_responses with supportsThinking=true and provider search
+	r := bob.do("PUT", ownPath, map[string]any{
+		"format":           "openai_responses",
+		"provider":         "openai",
+		"baseUrl":          ownURL,
+		"key":              "",
+		"model":            "gpt-5.4",
+		"contextWindow":    128000,
+		"search":           "provider",
+		"supportsThinking": true,
+	})
+	expectStatus(t, r, http.StatusOK)
+	saved := r.json()
+	if saved["format"] != "openai_responses" || saved["provider"] != "openai" ||
+		saved["search"] != "provider" || saved["supportsThinking"] != true {
+		t.Fatalf("saved = %v", saved)
+	}
+	got := bob.mustOK(bob.do("GET", ownPath, nil)).json()
+	if got["supportsThinking"] != true || got["format"] != "openai_responses" {
+		t.Fatalf("get = %v", got)
+	}
+
+	id, lesson := analysisColumn(t, bob)
+	analyze(t, bob, id, lesson, agentQuote)
+	if len(own.calls()) == 0 || !own.calls()[len(own.calls())-1].ProviderWeb {
+		t.Fatalf("expected ProviderWeb on own openai_responses run, calls=%+v", own.calls())
+	}
+}
+
+func TestOwnModelFetchUpstreamModelsAndSSRFGuard(t *testing.T) {
+	t.Parallel()
+	// Closed when deployer didn't open own models
+	closedApp := newApp(t, withMasterKey(masterKey))
+	expectError(t, closedApp.user("alice").do("POST", ownPath+"/fetch", map[string]any{
+		"format": "openai", "baseUrl": "https://api.openai.com/v1", "key": "sk-1",
+	}), http.StatusNotFound, "own_models_disabled")
+
+	// Mock upstream server that checks Authorization header and serves models
+	var lastAuth string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lastAuth = r.Header.Get("Authorization")
+		if r.URL.Path != "/v1/models" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5.4"},{"id":"gpt-4.1"}]}`))
+	}))
+	defer upstream.Close()
+
+	// Allow 127.0.0.0/8 for the happy-path test, keep a separate app without 127.0.0.0/8 for SSRF block tests
+	a := newApp(t, withMasterKey(masterKey), withOwnModels("127.0.0.0/8"))
+	bob := a.user("bob")
+
+	// Explicit key fetch
+	res := bob.mustOK(bob.do("POST", ownPath+"/fetch", map[string]any{
+		"format": "openai_responses", "provider": "openai", "baseUrl": upstream.URL + "/v1", "key": "sk-bob-explicit",
+	})).json()
+	if len(res["models"].([]any)) != 2 || lastAuth != "Bearer sk-bob-explicit" {
+		t.Fatalf("fetch models=%v auth=%q", res, lastAuth)
+	}
+
+	// Save own model with a key, then fetch with blank key -> reuses stored key
+	f := newFakeModel(t)
+	bob.mustOK(bob.do("PUT", ownPath, ownBody(f.url(), "sk-bob-saved-9999")))
+	_ = bob.mustOK(bob.do("POST", ownPath+"/fetch", map[string]any{
+		"format": "openai", "baseUrl": upstream.URL + "/v1", "key": "",
+	}))
+	if lastAuth != "Bearer sk-bob-saved-9999" {
+		t.Fatalf("expected stored own model key reused, got auth=%q", lastAuth)
+	}
+
+	// SSRF protection: block loopback, localhost, metadata, private IPs, public HTTP, and redirects
+	var redirected int
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { redirected++ }))
+	defer elsewhere.Close()
+	mover := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, elsewhere.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	defer mover.Close()
+
+	port := upstream.URL[strings.LastIndex(upstream.URL, ":"):]
+	ssrfApp := newApp(t, withMasterKey(masterKey), withOwnModels("169.254.0.0/16", "10.9.0.0/16"))
+	eve := ssrfApp.user("eve")
+	for _, u := range []string{
+		"https://127.0.0.1" + port + "/v1",
+		"http://127.0.0.1" + port + "/v1",
+		"https://localhost" + port + "/v1",
+		"https://10.0.0.1/v1",
+		"http://169.254.169.254/latest/meta-data",
+		"http://93.184.215.14/v1",
+	} {
+		r := eve.do("POST", ownPath+"/fetch", map[string]any{"format": "openai", "baseUrl": u, "key": "sk-1"})
+		expectError(t, r, http.StatusUnprocessableEntity, "model_fetch_failed")
+		if cat := r.json()["error"].(map[string]any)["category"]; cat != "blocked_address" {
+			t.Fatalf("%s: expected blocked_address, got %v (%s)", u, cat, r.body)
+		}
+	}
+
+	// Redirect is never followed even inside allowed network
+	r := bob.do("POST", ownPath+"/fetch", map[string]any{"format": "openai", "baseUrl": mover.URL + "/v1", "key": "sk-1"})
+	expectError(t, r, http.StatusUnprocessableEntity, "model_fetch_failed")
+	if redirected != 0 {
+		t.Fatalf("redirect was followed %d times", redirected)
+	}
+}
