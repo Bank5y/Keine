@@ -22,11 +22,8 @@ var ErrNotECDICT = errors.New("not ECDICT's CSV")
 
 // Store keeps the dictionary.
 type Store struct {
-	db *pgxpool.Pool
-	// mu guards prog, how far the download or import under way has come;
-	// kept in memory, as a restart ends it anyway
-	mu   sync.Mutex
-	prog *Progress
+	db  *pgxpool.Pool
+	box progressBox
 }
 
 func NewStore(db *pgxpool.Pool) *Store { return &Store{db: db} }
@@ -49,16 +46,55 @@ type Progress struct {
 	Total int64  `json:"total"`
 }
 
+type progressBox struct {
+	// mu guards prog, how far the download or import under way has come;
+	// kept in memory, as a restart ends it anyway
+	mu   sync.Mutex
+	prog *Progress
+}
+
+func (b *progressBox) get() *Progress {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.prog == nil {
+		return nil
+	}
+	p := *b.prog
+	return &p
+}
+
+func (b *progressBox) track(phase, file string, total int64, r io.Reader) io.Reader {
+	b.mu.Lock()
+	b.prog = &Progress{Phase: phase, File: file, Total: max(total, 0)}
+	b.mu.Unlock()
+	return &tracked{b: b, r: r}
+}
+
+func (b *progressBox) set(phase, file string, done, total int64) {
+	b.mu.Lock()
+	b.prog = &Progress{Phase: phase, File: file, Done: done, Total: max(total, 0)}
+	b.mu.Unlock()
+}
+
+func (b *progressBox) add(delta int64) {
+	b.mu.Lock()
+	if b.prog != nil {
+		b.prog.Done += delta
+	}
+	b.mu.Unlock()
+}
+
+func (b *progressBox) clear() {
+	b.mu.Lock()
+	b.prog = nil
+	b.mu.Unlock()
+}
+
 func (s *Store) State(ctx context.Context) (State, error) {
 	var st State
 	err := s.db.QueryRow(ctx, "SELECT state, error, entries FROM dict_state WHERE id = 1").Scan(&st.State, &st.Error, &st.Entries)
 	if err == nil && st.State == "downloading" {
-		s.mu.Lock()
-		if s.prog != nil {
-			p := *s.prog
-			st.Progress = &p
-		}
-		s.mu.Unlock()
+		st.Progress = s.box.get()
 	}
 	return st, err
 }
@@ -66,31 +102,22 @@ func (s *Store) State(ctx context.Context) (State, error) {
 // Track reads r, counting what is read as the progress of phase on file
 // (total bytes, 0 when not known).
 func (s *Store) Track(phase, file string, total int64, r io.Reader) io.Reader {
-	s.mu.Lock()
-	s.prog = &Progress{Phase: phase, File: file, Total: max(total, 0)}
-	s.mu.Unlock()
-	return &tracked{s: s, r: r}
+	return s.box.track(phase, file, total, r)
 }
 
 type tracked struct {
-	s *Store
+	b *progressBox
 	r io.Reader
 }
 
 func (t *tracked) Read(p []byte) (int, error) {
 	n, err := t.r.Read(p)
-	t.s.mu.Lock()
-	if t.s.prog != nil {
-		t.s.prog.Done += int64(n)
-	}
-	t.s.mu.Unlock()
+	t.b.add(int64(n))
 	return n, err
 }
 
 func (s *Store) clearProgress() {
-	s.mu.Lock()
-	s.prog = nil
-	s.mu.Unlock()
+	s.box.clear()
 }
 
 // Ready tells whether the dictionary can be looked up.

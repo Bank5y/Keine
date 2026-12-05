@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE LexicalResource SYSTEM "http://globalwordnet.github.io/schemas/WN-LMF-1.4.dtd">
+<LexicalResource xmlns:dc="https://globalwordnet.github.io/schemas/dc/">
+  <Lexicon id="omw-cmn"
+           label="Chinese Open Wordnet"
+           language="cmn-Hans"
+           email="bond@ieee.org"
+           license="https://wordnet.princeton.edu/license-and-commercial-use"
+           version="2.0">
+    <LexicalEntry id="omw-cmn-给-v">
+      <Lemma writtenForm="给" partOfSpeech="v" />
+      <Sense id="omw-cmn-给-02204104-v" synset="omw-cmn-02204104-v" />
+    </LexicalEntry>
+    <LexicalEntry id="omw-cmn-给予-v">
+      <Lemma writtenForm="给予" partOfSpeech="v" />
+      <Sense id="omw-cmn-给予-02204104-v" synset="omw-cmn-02204104-v" />
+    </LexicalEntry>
+    <LexicalEntry id="omw-cmn-赐予-v">
+      <Lemma writtenForm="赐予" partOfSpeech="v" />
+      <Sense id="omw-cmn-赐予-02204104-v" synset="omw-cmn-02204104-v" />
+    </LexicalEntry>
+    <LexicalEntry id="omw-cmn-弹性-n">
+      <Lemma writtenForm="弹性" partOfSpeech="n" />
+      <Sense id="omw-cmn-弹性-00001001-n" synset="omw-cmn-00001001-n" />
+    </LexicalEntry>
+    <LexicalEntry id="omw-cmn-转移-v">
+      <Lemma writtenForm="转移" partOfSpeech="v" />
+      <Sense id="omw-cmn-转移-02203000-v" synset="omw-cmn-02203000-v" />
+    </LexicalEntry>
+    <LexicalEntry id="omw-cmn-捐赠-v">
+      <Lemma writtenForm="捐赠" partOfSpeech="v" />
+      <Sense id="omw-cmn-捐赠-02205000-v" synset="omw-cmn-02205000-v" />
+    </LexicalEntry>
+    <LexicalEntry id="omw-cmn-拿-v">
+      <Lemma writtenForm="拿" partOfSpeech="v" />
+      <Sense id="omw-cmn-拿-02207000-v" synset="omw-cmn-02207000-v" />
+    </LexicalEntry>
+    <LexicalEntry id="omw-cmn-取回-v">
+      <Lemma writtenForm="取回" partOfSpeech="v" />
+      <Sense id="omw-cmn-取回-02210000-v" synset="omw-cmn-02210000-v" />
+    </LexicalEntry>
+    <LexicalEntry id="omw-cmn-理由-n">
+      <Lemma writtenForm="理由" partOfSpeech="n" />
+      <Sense id="omw-cmn-理由-05650000-n" synset="omw-cmn-05650000-n" />
+    </LexicalEntry>
+    <LexicalEntry id="omw-cmn-巴黎-n">
+      <Lemma writtenForm="巴黎" partOfSpeech="n" />
+      <Sense id="omw-cmn-巴黎-08932000-n" synset="omw-cmn-08932000-n" />
+    </LexicalEntry>
+    <Synset id="omw-cmn-02204104-v" ili="i32744" partOfSpeech="v" />
+    <Synset id="omw-cmn-00001001-n" ili="i35001" partOfSpeech="n" />
+    <Synset id="omw-cmn-02203000-v" ili="i32740" partOfSpeech="v" />
+    <Synset id="omw-cmn-02205000-v" ili="i32748" partOfSpeech="v" />
+    <Synset id="omw-cmn-02207000-v" ili="i32752" partOfSpeech="v" />
+    <Synset id="omw-cmn-02210000-v" ili="i32760" partOfSpeech="v" />
+    <Synset id="omw-cmn-05650000-n" ili="i66397" partOfSpeech="n" />
+    <Synset id="omw-cmn-08932000-n" ili="i83500" partOfSpeech="n" />
+  </Lexicon>
+</LexicalResource>
