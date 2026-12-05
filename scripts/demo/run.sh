@@ -39,6 +39,8 @@ export KEINE_OWN_MODELS=true KEINE_OWN_MODEL_NETWORKS=127.0.0.0/8
 export KEINE_ARXIV_MIRROR=http://127.0.0.1:$MODEL_PORT/arxiv
 # and of the dictionary (#258): a few entries of ECDICT, from internal/dict's fixtures
 export KEINE_DICTIONARY_URL=http://127.0.0.1:$MODEL_PORT/ecdict/
+export KEINE_WORDNET_URL=http://127.0.0.1:$MODEL_PORT/wordnet/english-wordnet-2025-json.zip
+export KEINE_WORDNET_OMW_URL=http://127.0.0.1:$MODEL_PORT/wordnet/omw-cmn-2.0.tar.xz
 export DEMO_URL=http://127.0.0.1:$PORT DEMO_MODEL_URL=http://127.0.0.1:$MODEL_PORT/v1
 
 stop() {

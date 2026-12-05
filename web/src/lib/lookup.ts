@@ -63,6 +63,12 @@ export function fallbackNote(f: Fallback | undefined, kind: LookupKind): string 
 
 export const RELATION_LABEL: Record<Relation['type'], string> = { synonym: '近义', antonym: '反义', hypernym: '上位', hyponym: '下位' };
 
+// creditText formats the attribution footer of a lookup card.
+export function creditText(r: Pick<Result, 'source' | 'credit' | 'kind' | 'found'>): string {
+  if (r.kind === 'sentence' || !r.found || !r.credit) return '';
+  return r.source === 'dict' ? `释义来自 ${r.credit}` : r.credit;
+}
+
 // fromTranslation is the full translation of the sentences (by id), when
 // each of them is translated: free, no model asked. A sentence of a
 // paragraph kept whole stands for its whole paragraph, given once.
