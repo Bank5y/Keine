@@ -4,6 +4,7 @@
 package lookup
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/Bank5y/keine/internal/dict"
@@ -100,8 +101,10 @@ const (
 
 // What a result's content is credited to.
 const (
-	CreditECDICT = "ECDICT（MIT）"
-	CreditAI     = "AI 生成"
+	CreditECDICT     = "ECDICT（MIT）"
+	CreditWordNet    = "WordNet（CC BY 4.0）"
+	CreditWordNetOMW = "WordNet（CC BY 4.0）· OMW"
+	CreditAI         = "AI 生成"
 )
 
 // FromEntry is a dictionary entry as a result.
@@ -117,6 +120,66 @@ func FromEntry(e dict.Entry) Result {
 		r.Forms = append(r.Forms, Form{Name: f.Label, Words: []string{f.Word}})
 	}
 	return r
+}
+
+// FromWordNet turns a standalone WordNet lookup entry into a Result.
+func FromWordNet(e dict.WordNetEntry) Result {
+	credit := CreditWordNet
+	if e.HasOMW {
+		credit = CreditWordNetOMW
+	}
+	r := Result{
+		Source:          SourceDict,
+		Credit:          credit,
+		Kind:            string(e.Kind),
+		Found:           true,
+		DictionaryReady: true,
+		Headword:        e.Headword,
+		Lemma:           e.Lemma,
+	}
+	for _, p := range e.Phonetics {
+		r.Phonetics = append(r.Phonetics, Phonetic{Region: p.Region, Symbol: p.Symbol})
+	}
+	for _, s := range e.Senses {
+		r.Senses = append(r.Senses, Sense{POS: s.POS, Means: slices.Clone(s.Means)})
+	}
+	if len(e.Forms) > 0 {
+		r.Forms = []Form{{Name: "词形变化", Words: slices.Clone(e.Forms)}}
+	}
+	r.Relations = convertRelations(e.Relations)
+	return r
+}
+
+// WithWordNetRelations enriches a Layer 1 result with Layer 2 WordNet
+// semantic relations and appends WordNet attribution when relations exist.
+func WithWordNetRelations(r Result, rels []dict.Relation) Result {
+	if len(rels) == 0 {
+		return r
+	}
+	r.Relations = convertRelations(rels)
+	if r.Credit == "" {
+		r.Credit = CreditWordNet
+	} else if !strings.Contains(r.Credit, CreditWordNet) {
+		if strings.HasSuffix(r.Credit, "）") {
+			r.Credit = r.Credit + "· " + CreditWordNet
+		} else {
+			r.Credit = r.Credit + " · " + CreditWordNet
+		}
+	}
+	return r
+}
+
+func convertRelations(rels []dict.Relation) []Relation {
+	if len(rels) == 0 {
+		return nil
+	}
+	out := make([]Relation, 0, len(rels))
+	for _, rel := range rels {
+		if len(rel.Words) > 0 {
+			out = append(out, Relation{Type: rel.Type, Words: slices.Clone(rel.Words)})
+		}
+	}
+	return out
 }
 
 // splitMeans splits a line of meanings at its commas and semicolons,

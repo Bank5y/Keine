@@ -39,6 +39,10 @@ type Config struct {
 	// DictionaryURL, when set, is where ECDICT's ecdict.csv and
 	// lemma.en.txt are downloaded from instead of GitHub (#258).
 	DictionaryURL string
+	// WordNetURL and WordNetOMWURL override the default OEWN and OMW
+	// download URLs for tests and offline demos (#280).
+	WordNetURL    string
+	WordNetOMWURL string
 
 	// Storage is "s3" (the default: media goes to the bucket the S3
 	// settings name, once they name one) or "local" (it starts off). It
@@ -63,6 +67,8 @@ func FromEnv() (Config, error) {
 		MasterKey:     os.Getenv("KEINE_MASTER_KEY"),
 		ArxivMirror:   strings.TrimSuffix(os.Getenv("KEINE_ARXIV_MIRROR"), "/"),
 		DictionaryURL: os.Getenv("KEINE_DICTIONARY_URL"),
+		WordNetURL:    os.Getenv("KEINE_WORDNET_URL"),
+		WordNetOMWURL: os.Getenv("KEINE_WORDNET_OMW_URL"),
 		DataDir:       env("KEINE_DATA_DIR", "./data"),
 		Storage:       env("KEINE_STORAGE", "s3"),
 		S3: S3{

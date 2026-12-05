@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  canTranslateSelection, cardCredit, cardOf, fallbackNote, fromTranslation,
+  canTranslateSelection, cardOf, creditText, fallbackNote, fromTranslation,
   isAPICard, sentenceMeaningLabel, sentenceSourceCredit, splitSenses, type Result,
 } from '@/lib/lookup';
 import type { UnitView } from '@/lib/translation-align';
@@ -54,8 +54,8 @@ describe('a selection translation card', () => {
     expect(cardOf(apiWord)).toBe('word');
     expect(isAPICard(apiWord)).toBe(true);
     expect(isAPICard(dictWord)).toBe(false);
-    expect(cardCredit(apiWord)).toBe('DeepL');
-    expect(cardCredit(dictWord)).toBe('释义来自 ECDICT（MIT）');
+    expect(creditText(apiWord)).toBe('DeepL');
+    expect(creditText(dictWord)).toBe('释义来自 ECDICT（MIT）');
 
     expect(canTranslateSelection('api')).toBe(true);
     expect(canTranslateSelection('ai')).toBe(true);
@@ -71,5 +71,12 @@ describe('a selection translation card', () => {
     expect(fallbackNote({ from: 'api', reason: 'invalid_key' }, 'phrase')).toBe('外接翻译 API 的 key 无效，已改用本地词典。');
     expect(fallbackNote({ from: 'api', reason: 'quota' }, 'sentence')).toBe('外接翻译 API 额度已用完，这句没有翻译。');
     expect(fallbackNote({ from: 'api', reason: 'error' }, 'sentence')).toBe('外接翻译 API 出错了，这句没有翻译。');
+  });
+  it('formats attribution lines for layered and standalone dictionary results', () => {
+    expect(creditText({ source: 'dict', kind: 'word', found: true, credit: 'ECDICT（MIT）· WordNet（CC BY 4.0）' })).toBe('释义来自 ECDICT（MIT）· WordNet（CC BY 4.0）');
+    expect(creditText({ source: 'dict', kind: 'word', found: true, credit: 'WordNet（CC BY 4.0）· OMW' })).toBe('释义来自 WordNet（CC BY 4.0）· OMW');
+    expect(creditText({ source: 'ai', kind: 'word', found: true, credit: 'AI 生成' })).toBe('AI 生成');
+    expect(creditText({ source: 'dict', kind: 'word', found: false, credit: 'ECDICT（MIT）' })).toBe('');
+    expect(creditText({ source: 'dict', kind: 'sentence', found: true, credit: 'AI 生成' })).toBe('');
   });
 });

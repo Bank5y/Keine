@@ -67,7 +67,7 @@ export function upload<T = any>(path: string, field: string, file: File, onProgr
 }
 
 // uploadFiles is upload with several files, each under its form field.
-export function uploadFiles<T = any>(path: string, files: Record<string, File>, onProgress: (p: number) => void, method = 'POST'): Promise<T> {
+export function uploadFiles<T = any>(path: string, files: Record<string, File | File[]>, onProgress: (p: number) => void, method = 'POST'): Promise<T> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open(method, path);
@@ -79,7 +79,9 @@ export function uploadFiles<T = any>(path: string, files: Record<string, File>, 
       parse(res).then(resolve, reject);
     };
     const form = new FormData();
-    for (const [field, file] of Object.entries(files)) form.append(field, file);
+    for (const [field, val] of Object.entries(files)) {
+      for (const file of Array.isArray(val) ? val : [val]) form.append(field, file);
+    }
     xhr.send(form);
   });
 }

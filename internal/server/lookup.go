@@ -45,11 +45,20 @@ func (s *Server) downloadDictionary(w http.ResponseWriter, r *http.Request) {
 // maxDictionaryUpload caps an uploaded dictionary (ecdict.csv is 63 MB).
 const maxDictionaryUpload = 512 << 20
 
+func (s *Server) dictionaryLimit() int64 {
+	if s.opts.MaxUploadBytes > 0 && s.opts.MaxUploadBytes < maxDictionaryUpload {
+		return s.opts.MaxUploadBytes
+	}
+	return maxDictionaryUpload
+}
+
 // uploadDictionary imports ECDICT uploaded by hand, where the server
-// cannot reach GitHub: ecdict.csv as the form's "entries" file, and
-// lemma.en.txt, if at hand, as its "lemmas".
+// cannot reach GitHub: ecdict.csv (or a .zip / .tar.gz source archive
+// containing it) as the form's "entries" file, and lemma.en.txt, if at
+// hand, as its "lemmas".
 func (s *Server) uploadDictionary(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxDictionaryUpload)
+	limit := s.dictionaryLimit()
+	r.Body = http.MaxBytesReader(w, r.Body, limit+1<<20)
 	mr, err := r.MultipartReader()
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "请以 multipart 表单上传词典")
@@ -64,6 +73,8 @@ func (s *Server) uploadDictionary(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}()
+	var entriesFilename string
+	var uploaded int64
 	for {
 		part, err := mr.NextPart()
 		if errors.Is(err, io.EOF) {
@@ -83,15 +94,39 @@ func (s *Server) uploadDictionary(w http.ResponseWriter, r *http.Request) {
 		}
 		os.Remove(f.Name())
 		files[name] = f
-		if _, err := io.Copy(f, part); !writeDictionaryUploadError(w, r, err) {
+		n, err := io.Copy(f, io.LimitReader(part, limit+1-uploaded))
+		if !writeDictionaryUploadError(w, r, err) {
 			return
 		}
+		uploaded += n
+		if uploaded > limit {
+			writeError(w, http.StatusRequestEntityTooLarge, "dictionary_too_large", "词典文件超过了大小上限")
+			return
+		}
+		if name == "entries" {
+			entriesFilename = part.FileName()
+		}
 	}
-	entries := files["entries"]
-	if entries == nil {
+	if files["entries"] == nil {
 		writeError(w, http.StatusBadRequest, "bad_dictionary", "缺少词典文件 ecdict.csv")
 		return
 	}
+	extEntries, extLemmas, unpacked, err := dict.UnpackUpload(files["entries"], entriesFilename, limit)
+	if !writeDictionaryUploadError(w, r, err) {
+		return
+	}
+	if unpacked {
+		_ = files["entries"].Close()
+		files["entries"] = extEntries
+		if extLemmas != nil {
+			if files["lemmas"] == nil {
+				files["lemmas"] = extLemmas
+			} else {
+				_ = extLemmas.Close()
+			}
+		}
+	}
+	entries := files["entries"]
 	for _, f := range files {
 		if _, err := f.Seek(0, io.SeekStart); err != nil {
 			writeInternal(w, r, err)
@@ -126,6 +161,12 @@ func writeDictionaryUploadError(w http.ResponseWriter, r *http.Request, err erro
 		return true
 	case errors.Is(err, dict.ErrNotECDICT):
 		writeError(w, http.StatusBadRequest, "bad_dictionary", "这不是 ECDICT 的 ecdict.csv：表头缺少 word、phonetic、translation、exchange、tag 等列")
+	case errors.Is(err, dict.ErrMissingECDICTCSV):
+		writeError(w, http.StatusBadRequest, "bad_dictionary", "压缩包中缺少 ecdict.csv，请上传 ECDICT GitHub Release 页面的 Source code (zip) 或 Source code (tar.gz) 源码包")
+	case errors.Is(err, dict.ErrBadArchive):
+		writeError(w, http.StatusBadRequest, "bad_dictionary", "无法读取词典压缩包，请确认上传的是有效的 .zip 或 .tar.gz 源码包")
+	case errors.Is(err, dict.ErrArchiveTooLarge):
+		writeError(w, http.StatusRequestEntityTooLarge, "dictionary_too_large", "词典压缩包解压后超过了大小上限")
 	case errors.As(err, &tooBig):
 		writeError(w, http.StatusRequestEntityTooLarge, "dictionary_too_large", "词典文件超过了大小上限")
 	default:
@@ -139,9 +180,25 @@ func writeDictionaryUploadError(w http.ResponseWriter, r *http.Request, err erro
 // background, answering with its state; false (answered) when it could
 // not begin. A failure is told by why.
 func (s *Server) fillDictionary(w http.ResponseWriter, r *http.Request, why string, fill func(context.Context) error) bool {
-	switch err := s.dict.Begin(r.Context()); {
+	return s.fillAsync(w, r, s.dict, "dictionary_busy", "词典正在下载或导入", "dictionary not filled", why, s.dictionaryState, fill)
+}
+
+type asyncFillTarget interface {
+	Begin(context.Context) error
+	Fail(context.Context, string) error
+}
+
+func (s *Server) fillAsync(
+	w http.ResponseWriter,
+	r *http.Request,
+	target asyncFillTarget,
+	busyCode, busyMsg, logLabel, why string,
+	respond http.HandlerFunc,
+	fill func(context.Context) error,
+) bool {
+	switch err := target.Begin(r.Context()); {
 	case errors.Is(err, dict.ErrBusy):
-		writeError(w, http.StatusConflict, "dictionary_busy", "词典正在下载或导入")
+		writeError(w, http.StatusConflict, busyCode, busyMsg)
 		return false
 	case err != nil:
 		writeInternal(w, r, err)
@@ -152,15 +209,15 @@ func (s *Server) fillDictionary(w http.ResponseWriter, r *http.Request, why stri
 		defer s.building.Done()
 		ctx := s.buildCtx
 		if err := fill(ctx); err != nil {
-			slog.Warn("dictionary not filled", "err", err)
+			slog.Warn(logLabel, "err", err)
 			why := why
 			if ctx.Err() != nil {
 				why = "被服务重启打断了"
 			}
-			_ = s.dict.Fail(context.WithoutCancel(ctx), why)
+			_ = target.Fail(context.WithoutCancel(ctx), why)
 		}
 	}()
-	s.dictionaryState(w, r)
+	respond(w, r)
 	return true
 }
 
@@ -192,6 +249,44 @@ func (s *Server) importDictionary(ctx context.Context, entries *os.File, lemmas 
 	return s.dict.Import(ctx, s.dict.Track("import", "ecdict.csv", fi.Size(), entries), lemmas)
 }
 
+// fetchTrackedTemp downloads url into an unlinked temp file, reporting byte
+// progress through track and capping the response body at limit bytes.
+func fetchTrackedTemp(ctx context.Context, url, name string, limit int64, track func(total int64, r io.Reader) io.Reader) (*os.File, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	// uncompressed, so the response tells its length for the progress
+	// (Go drops it when it unzips a gzipped body)
+	req.Header.Set("Accept-Encoding", "identity")
+	resp, err := (&http.Client{Timeout: 30 * time.Minute}).Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%s: %s", name, resp.Status)
+	}
+	body := io.Reader(resp.Body)
+	if track != nil {
+		body = track(resp.ContentLength, body)
+	}
+	if limit > 0 {
+		body = io.LimitReader(body, limit+1)
+	}
+	f, err := tempFile(body)
+	if err != nil {
+		return nil, err
+	}
+	if limit > 0 {
+		if fi, err := f.Stat(); err == nil && fi.Size() > limit {
+			f.Close()
+			return nil, dict.ErrArchiveTooLarge
+		}
+	}
+	return f, nil
+}
+
 func (s *Server) fetchDictionary(ctx context.Context) error {
 	base := s.opts.DictionaryURL
 	if base == "" {
@@ -200,22 +295,9 @@ func (s *Server) fetchDictionary(ctx context.Context) error {
 	// each file is downloaded whole before the import, which then holds
 	// the dictionary's tables only as long as it reads local files
 	get := func(name string) (*os.File, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+name, nil)
-		if err != nil {
-			return nil, err
-		}
-		// uncompressed, so the response tells its length for the progress
-		// (Go drops it when it unzips a gzipped body)
-		req.Header.Set("Accept-Encoding", "identity")
-		resp, err := (&http.Client{Timeout: 30 * time.Minute}).Do(req)
-		if err != nil {
-			return nil, err
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("%s: %s", name, resp.Status)
-		}
-		return tempFile(s.dict.Track("download", name, resp.ContentLength, resp.Body))
+		return fetchTrackedTemp(ctx, base+name, name, 0, func(total int64, r io.Reader) io.Reader {
+			return s.dict.Track("download", name, total, r)
+		})
 	}
 	lemmas, err := get("lemma.en.txt")
 	if err != nil {
@@ -309,8 +391,10 @@ func (s *Server) lookUp(w http.ResponseWriter, r *http.Request) {
 		}
 		fallback = fb
 	}
-	res := s.untold(ctx, kind, fallback)
-	if res.DictionaryReady {
+	ecdictReady := s.dict.Ready(ctx)
+	wordnetReady := s.wordnet.Ready(ctx)
+	res := lookup.Result{Source: lookup.SourceDict, Kind: string(kind), DictionaryReady: ecdictReady || wordnetReady, Fallback: fallback}
+	if ecdictReady {
 		e, found, err := s.dict.Look(ctx, in.Text)
 		if err != nil {
 			writeInternal(w, r, err)
@@ -318,7 +402,32 @@ func (s *Server) lookUp(w http.ResponseWriter, r *http.Request) {
 		}
 		if found {
 			res = lookup.FromEntry(e)
+			res.DictionaryReady = true
 			res.Fallback = fallback
+		}
+	}
+	if wordnetReady {
+		if res.Found {
+			target := res.Lemma
+			if target == "" {
+				target = res.Headword
+			}
+			rels, err := s.wordnet.Relations(ctx, target)
+			if err != nil {
+				writeInternal(w, r, err)
+				return
+			}
+			res = lookup.WithWordNetRelations(res, rels)
+		} else {
+			we, found, err := s.wordnet.Look(ctx, in.Text)
+			if err != nil {
+				writeInternal(w, r, err)
+				return
+			}
+			if found {
+				res = lookup.FromWordNet(we)
+				res.Fallback = fallback
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, res)
@@ -327,7 +436,8 @@ func (s *Server) lookUp(w http.ResponseWriter, r *http.Request) {
 // untold is a selection of the kind with nothing told of it, on the
 // dictionary path or fallen back to it.
 func (s *Server) untold(ctx context.Context, kind dict.Kind, fallback *lookup.Fallback) lookup.Result {
-	return lookup.Result{Source: lookup.SourceDict, Kind: string(kind), DictionaryReady: s.dict.Ready(ctx), Fallback: fallback}
+	ready := s.dict.Ready(ctx) || s.wordnet.Ready(ctx)
+	return lookup.Result{Source: lookup.SourceDict, Kind: string(kind), DictionaryReady: ready, Fallback: fallback}
 }
 
 // onTranslationModel makes call on the reader's translation model (their
@@ -437,7 +547,7 @@ func (s *Server) translateSelectionAPI(ctx context.Context, userID int64, kind d
 		Credit:          tr.Provider().DisplayName(),
 		Kind:            string(kind),
 		Found:           true,
-		DictionaryReady: s.dict.Ready(ctx),
+		DictionaryReady: s.dict.Ready(ctx) || s.wordnet.Ready(ctx),
 		Translation:     translated,
 	}
 	if kind != dict.Sentence {

@@ -1,7 +1,9 @@
 package server_test
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"fmt"
 	"mime/multipart"
 	"net/http"
@@ -326,6 +328,190 @@ func TestAnAdminUploadsTheDictionaryByHand(t *testing.T) {
 	if e := look("retrieved"); e["lemma"] != "retrieve" {
 		t.Errorf("retrieved: %v", e)
 	}
+}
+
+type namedUpload struct {
+	filename string
+	body     []byte
+}
+
+func uploadDictionaryNamed(c *client, files map[string]namedUpload) resp {
+	c.a.t.Helper()
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	for field, f := range files {
+		fw, _ := w.CreateFormFile(field, f.filename)
+		_, _ = fw.Write(f.body)
+	}
+	_ = w.Close()
+	req, _ := http.NewRequest("POST", c.a.srv.URL+"/api/admin/dictionary/upload", &buf)
+	req.Header.Set("Content-Type", w.FormDataContentType())
+	return c.send(req)
+}
+
+func dictTarGzOf(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gw)
+	for name, body := range files {
+		hdr := &tar.Header{
+			Name:     name,
+			Typeflag: tar.TypeReg,
+			Mode:     0o644,
+			Size:     int64(len(body)),
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// Seam under test: POST /api/admin/dictionary/upload -> POST /api/papers/{id}/lookup.
+// Catches: end-to-end multipart upload of .zip and .tar.gz source archives
+// (including subdirectories and optional lemma.en.txt), error HTTP status/code
+// mapping, Postgres import, and dictionary lookup; plus archive bomb rejection.
+// Misses: browser file-picker extension filtering and UI hints.
+func TestAnAdminUploadsDictionarySourceArchive(t *testing.T) {
+	t.Parallel()
+	csvBytes, err := os.ReadFile("../dict/testdata/ecdict.csv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lemmaBytes, err := os.ReadFile("../dict/testdata/lemma.en.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	a := aiAppWith(t, newScriptedModel(), false)
+	admin, bob := a.admin(), a.user("bob")
+	setLookupMode(t, bob, "dict")
+	paperID := int(addPaper(t, bob, "hep-th/9711200")["id"].(float64))
+	look := func(w string) map[string]any {
+		return bob.mustOK(bob.do("POST", fmt.Sprintf("/api/papers/%d/lookup", paperID), map[string]any{"text": w})).json()
+	}
+
+	// Reject archives without ecdict.csv and corrupt archives before touching state.
+	noCSVZip := zipOf(t, map[string]string{"ecdict-sqlite-28/ecdict.sqlite": "sqlite", "__MACOSX/ecdict.csv": "junk"})
+	r := uploadDictionaryNamed(admin, map[string]namedUpload{"entries": {"ecdict-sqlite-28.zip", noCSVZip}})
+	expectError(t, r, http.StatusBadRequest, "bad_dictionary")
+	if !strings.Contains(string(r.body), "ecdict.csv") {
+		t.Errorf("missing ecdict.csv message: %s", r.body)
+	}
+
+	noCSVTarGz := dictTarGzOf(t, map[string]string{"ECDICT-1.0.28/README.md": "hello"})
+	expectError(t, uploadDictionaryNamed(admin, map[string]namedUpload{"entries": {"ECDICT-1.0.28.tar.gz", noCSVTarGz}}), http.StatusBadRequest, "bad_dictionary")
+	badCSVZip := zipOf(t, map[string]string{"ECDICT-1.0.28/ecdict.csv": "word,phonetic\nhello,h\n"})
+	expectError(t, uploadDictionaryNamed(admin, map[string]namedUpload{"entries": {"bad-csv.zip", badCSVZip}}), http.StatusBadRequest, "bad_dictionary")
+	expectError(t, uploadDictionaryNamed(admin, map[string]namedUpload{"entries": {"broken.zip", []byte("not-a-zip")}}), http.StatusBadRequest, "bad_dictionary")
+	if st := admin.mustOK(admin.do("GET", "/api/admin/dictionary", nil)).json(); st["state"] != "none" {
+		t.Fatalf("refused archive changed dictionary state: %v", st)
+	}
+
+	// Upload .zip without lemma.en.txt first.
+	zipNoLemma := zipOf(t, map[string]string{
+		"ECDICT-1.0.28/ecdict.csv": string(csvBytes),
+	})
+	admin.mustOK(uploadDictionaryNamed(admin, map[string]namedUpload{"entries": {"ECDICT-1.0.28.zip", zipNoLemma}}))
+	awaitDictionary(t, admin)
+	if e := look("gave"); e["lemma"] != "give" {
+		t.Errorf("gave from zip without lemmas: %v", e)
+	}
+	if miss := look("retrieved"); miss["found"] != false {
+		t.Errorf("retrieved without lemma.en.txt: %v", miss)
+	}
+
+	// Upload .zip with nested ecdict.csv and lemma.en.txt (and __MACOSX decoy).
+	zipWithLemma := zipOf(t, map[string]string{
+		"__MACOSX/ECDICT-1.0.28/ecdict.csv": "bad,header\n",
+		"ECDICT-1.0.28/ecdict.csv":          string(csvBytes),
+		"ECDICT-1.0.28/lemma.en.txt":        string(lemmaBytes),
+	})
+	admin.mustOK(uploadDictionaryNamed(admin, map[string]namedUpload{"entries": {"ECDICT-1.0.28.zip", zipWithLemma}}))
+	awaitDictionary(t, admin)
+	if e := look("retrieved"); e["lemma"] != "retrieve" {
+		t.Errorf("retrieved from zip with lemmas: %v", e)
+	}
+	if nn := look("neural network"); nn["kind"] != "phrase" {
+		t.Errorf("phrase from zip: %v", nn)
+	}
+
+	// Upload .tar.gz with nested ecdict.csv and lemma.en.txt.
+	targz := dictTarGzOf(t, map[string]string{
+		"__MACOSX/ECDICT-1.0.28/ecdict.csv": "bad,header\n",
+		"ECDICT-1.0.28/ecdict.csv":          string(csvBytes),
+		"ECDICT-1.0.28/lemma.en.txt":        string(lemmaBytes),
+	})
+	admin.mustOK(uploadDictionaryNamed(admin, map[string]namedUpload{"entries": {"ECDICT-1.0.28.tar.gz", targz}}))
+	awaitDictionary(t, admin)
+	if e := look("retrieved"); e["lemma"] != "retrieve" {
+		t.Errorf("retrieved from tar.gz: %v", e)
+	}
+	admin.mustOK(uploadDictionaryNamed(admin, map[string]namedUpload{"entries": {"ECDICT-1.0.28.tgz", targz}}))
+	awaitDictionary(t, admin)
+	if e := look("retrieved"); e["lemma"] != "retrieve" {
+		t.Errorf("retrieved from tgz: %v", e)
+	}
+
+	// Upload .zip without lemma.en.txt alongside explicit lemmas field.
+	admin.mustOK(uploadDictionaryNamed(admin, map[string]namedUpload{
+		"entries": {"ECDICT-1.0.28.zip", zipNoLemma},
+		"lemmas":  {"lemma.en.txt", lemmaBytes},
+	}))
+	awaitDictionary(t, admin)
+	if e := look("retrieved"); e["lemma"] != "retrieve" {
+		t.Errorf("retrieved from zip + explicit lemmas: %v", e)
+	}
+
+	// Rejected upload afterwards must keep dictionary ready.
+	expectError(t, uploadDictionaryNamed(admin, map[string]namedUpload{"entries": {"empty.zip", noCSVZip}}), http.StatusBadRequest, "bad_dictionary")
+	if st := admin.mustOK(admin.do("GET", "/api/admin/dictionary", nil)).json(); st["state"] != "ready" {
+		t.Fatalf("ready dictionary disturbed by rejected upload: %v", st)
+	}
+}
+
+func TestDictionaryUploadRejectsArchiveBombs(t *testing.T) {
+	t.Parallel()
+	a := newApp(t, withUploadLimit(4<<10))
+	admin := a.admin()
+
+	zipBomb := zipOf(t, map[string]string{
+		"ECDICT-1.0.28/ecdict.csv": "word,phonetic,translation,exchange,tag\n" + strings.Repeat("a", 32<<10),
+	})
+	if len(zipBomb) >= 4<<10 {
+		t.Fatalf("expected compressed zip bomb < 4KiB, got %d", len(zipBomb))
+	}
+	rz := uploadDictionaryNamed(admin, map[string]namedUpload{"entries": {"bomb.zip", zipBomb}})
+	expectError(t, rz, http.StatusRequestEntityTooLarge, "dictionary_too_large")
+	if !strings.Contains(string(rz.body), "解压后") {
+		t.Errorf("expected unpacked limit message, got %s", rz.body)
+	}
+
+	tarGzBomb := dictTarGzOf(t, map[string]string{
+		"ECDICT-1.0.28/ecdict.csv": "word,phonetic,translation,exchange,tag\n",
+		"ECDICT-1.0.28/junk.bin":   strings.Repeat("a", 32<<10),
+	})
+	if len(tarGzBomb) >= 4<<10 {
+		t.Fatalf("expected compressed tar.gz bomb < 4KiB, got %d", len(tarGzBomb))
+	}
+	rt := uploadDictionaryNamed(admin, map[string]namedUpload{"entries": {"bomb.tar.gz", tarGzBomb}})
+	expectError(t, rt, http.StatusRequestEntityTooLarge, "dictionary_too_large")
+	if !strings.Contains(string(rt.body), "解压后") {
+		t.Errorf("expected unpacked limit message, got %s", rt.body)
+	}
+
+	oversizedUpload := bytes.Repeat([]byte("x"), 5<<10)
+	expectError(t, uploadDictionaryNamed(admin, map[string]namedUpload{"entries": {"big.csv", oversizedUpload}}), http.StatusRequestEntityTooLarge, "dictionary_too_large")
 }
 
 // TestTheAIPathCostsCreditsOnTheSitesModelAndNoneOnTheReadersOwn (#277):
