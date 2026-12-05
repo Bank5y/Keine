@@ -1,17 +1,29 @@
 import { describe, expect, it } from 'vitest';
-import { DICTIONARY_ACCEPT, dictProgressLine, pickDictionaryFiles, wordnetStatusLine } from '@/lib/dictionary';
+import {
+  DICTIONARY_ACCEPT,
+  WIKTIONARY_ACCEPT,
+  dictProgressLine,
+  dictProgressRatio,
+  dictStatusLine,
+  pickDictionaryFiles,
+  pickWiktionaryFile,
+  wordnetStatusLine,
+  type DictState,
+} from '@/lib/dictionary';
 
-// Seam under test: web/src/lib/dictionary.ts (pickDictionaryFiles,
-// DICTIONARY_ACCEPT, dictProgressLine, and wordnetStatusLine).
-// Catches: selecting single .zip/.tar.gz/.tgz archives or .csv (+ optional .txt)
-// into multipart upload fields, rejecting unsupported/.txt-only picks,
-// status formatting for WordNet (entries/relations/OMW vs English-only,
-// import-count vs download-byte progress).
+// Seam under test: web/src/lib/dictionary.ts (file selection, accept filters,
+// status & progress helpers across ECDICT, Wiktionary, and WordNet).
+// Catches: selecting ECDICT .zip/.tar.gz/.tgz/.csv (+ optional .txt) or
+// Wiktionary .jsonl/.jsonl.gz/.gz, rejecting unsupported picks, status formatting
+// across upload/download/import/ready/failed states and import-count vs download-byte progress.
 // Misses: DOM rendering, file dialog interaction, and XHR upload progress UI.
-describe('dictionary upload file selection', () => {
-  it('accepts csv, txt, zip, tar.gz and tgz in the file picker', () => {
+describe('dictionary upload file selection and status helpers', () => {
+  it('accepts csv, txt, zip, tar.gz and tgz in the ECDICT file picker', () => {
     for (const ext of ['.csv', '.txt', '.zip', '.tar.gz', '.tgz']) {
       expect(DICTIONARY_ACCEPT).toContain(ext);
+    }
+    for (const ext of ['.jsonl', '.jsonl.gz', '.gz']) {
+      expect(WIKTIONARY_ACCEPT).toContain(ext);
     }
   });
 
@@ -44,6 +56,44 @@ describe('dictionary upload file selection', () => {
     expect(pickDictionaryFiles([])).toBeNull();
     expect(pickDictionaryFiles([{ name: 'lemma.en.txt' }])).toBeNull();
     expect(pickDictionaryFiles([{ name: 'ecdict.mdx' }, { name: 'ecdict-sqlite-28.db' }])).toBeNull();
+  });
+
+  it('picks Wiktionary .jsonl, .jsonl.gz, or .gz files', () => {
+    const jsonl = { name: 'kaikki.org-dictionary-English.jsonl' };
+    const gz = { name: 'raw-wiktextract-data.jsonl.gz' };
+    const plainGz = { name: 'dump.GZ' };
+    const bad = { name: 'ecdict.csv' };
+    expect(pickWiktionaryFile([bad])).toBeNull();
+    expect(pickWiktionaryFile([jsonl])).toBe(jsonl);
+    expect(pickWiktionaryFile([gz])).toBe(gz);
+    expect(pickWiktionaryFile([plainGz])).toBe(plainGz);
+  });
+
+  it('formats status line and progress ratio across upload, download, import, ready and failed states', () => {
+    expect(dictStatusLine(null, null)).toBe('正在加载…');
+    expect(dictStatusLine({ state: 'none', entries: 0 }, null)).toBe('还没有下载');
+    expect(dictStatusLine({ state: 'ready', entries: 1234 }, null)).toBe('已就绪 · 1,234 个词条');
+    expect(dictStatusLine({ state: 'failed', error: '网络超时', entries: 0 }, null)).toBe('失败：网络超时');
+
+    expect(dictStatusLine({ state: 'none', entries: 0 }, 0.42)).toBe('正在上传 42%');
+    expect(dictStatusLine({ state: 'none', entries: 0 }, 1)).toBe('上传完成，正在校验…');
+    expect(dictProgressRatio({ state: 'none', entries: 0 }, 0.42)).toBe(0.42);
+
+    const downloading: DictState = {
+      state: 'downloading',
+      entries: 0,
+      progress: { phase: 'download', file: 'raw-wiktextract-data.jsonl.gz', done: 512, total: 1024 },
+    };
+    expect(dictStatusLine(downloading, null)).toBe('正在下载 raw-wiktextract-data.jsonl.gz · 512 B / 1.0 KB');
+    expect(dictProgressRatio(downloading, null)).toBe(0.5);
+
+    const importing: DictState = {
+      state: 'downloading',
+      entries: 0,
+      progress: { phase: 'import', file: 'wiktionary.jsonl.gz', done: 3, total: 4 },
+    };
+    expect(dictStatusLine(importing, null)).toBe('正在导入数据库 · 75%');
+    expect(dictProgressRatio(importing, null)).toBe(0.75);
   });
 });
 

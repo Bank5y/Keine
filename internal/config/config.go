@@ -39,6 +39,9 @@ type Config struct {
 	// DictionaryURL, when set, is where ECDICT's ecdict.csv and
 	// lemma.en.txt are downloaded from instead of GitHub (#258).
 	DictionaryURL string
+	// WiktionaryURL, when set, is where English Wiktionary JSONL (.jsonl
+	// or .jsonl.gz) is downloaded from instead of kaikki.org (#279).
+	WiktionaryURL string
 	// WordNetURL and WordNetOMWURL override the default OEWN and OMW
 	// download URLs for tests and offline demos (#280).
 	WordNetURL    string
@@ -67,6 +70,7 @@ func FromEnv() (Config, error) {
 		MasterKey:     os.Getenv("KEINE_MASTER_KEY"),
 		ArxivMirror:   strings.TrimSuffix(os.Getenv("KEINE_ARXIV_MIRROR"), "/"),
 		DictionaryURL: os.Getenv("KEINE_DICTIONARY_URL"),
+		WiktionaryURL: os.Getenv("KEINE_WIKTIONARY_URL"),
 		WordNetURL:    os.Getenv("KEINE_WORDNET_URL"),
 		WordNetOMWURL: os.Getenv("KEINE_WORDNET_OMW_URL"),
 		DataDir:       env("KEINE_DATA_DIR", "./data"),

@@ -563,6 +563,8 @@ html body[data-scroll-locked] { margin-right: 0 !important; --removed-body-scrol
 .plan-name small { font-size: 12px; color: var(--text-3); }
 .ledger-row .quota { font-family: var(--mono); font-size: 13px; color: var(--text); }
 .tab-intro { margin: -8px 0 20px; font-size: 13px; color: var(--text-3); }
+.dict-section + .dict-section { margin-top: 28px; padding-top: 24px; border-top: 1px solid var(--rule); }
+.dict-section .tab-intro { margin-top: 0; }
 .quota-row { display: flex; align-items: center; gap: 16px; }
 .quota-row input[type="number"] { max-width: 220px; }
 .check { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; letter-spacing: 0 !important; color: var(--text) !important; cursor: pointer; }

@@ -73,10 +73,12 @@ describe('a selection translation card', () => {
     expect(fallbackNote({ from: 'api', reason: 'error' }, 'sentence')).toBe('外接翻译 API 出错了，这句没有翻译。');
   });
   it('formats attribution lines for layered and standalone dictionary results', () => {
+    expect(creditText({ source: 'dict', kind: 'word', found: true, credit: 'Wiktionary（CC BY-SA 4.0）' })).toBe('释义来自 Wiktionary（CC BY-SA 4.0）');
     expect(creditText({ source: 'dict', kind: 'word', found: true, credit: 'ECDICT（MIT）· WordNet（CC BY 4.0）' })).toBe('释义来自 ECDICT（MIT）· WordNet（CC BY 4.0）');
     expect(creditText({ source: 'dict', kind: 'word', found: true, credit: 'WordNet（CC BY 4.0）· OMW' })).toBe('释义来自 WordNet（CC BY 4.0）· OMW');
     expect(creditText({ source: 'ai', kind: 'word', found: true, credit: 'AI 生成' })).toBe('AI 生成');
     expect(creditText({ source: 'dict', kind: 'word', found: false, credit: 'ECDICT（MIT）' })).toBe('');
     expect(creditText({ source: 'dict', kind: 'sentence', found: true, credit: 'AI 生成' })).toBe('');
+    expect(creditText(null)).toBe('');
   });
 });
