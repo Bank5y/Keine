@@ -98,11 +98,20 @@ func (s *Server) downloadWiktionary(w http.ResponseWriter, r *http.Request) {
 	s.fillDictSource(w, r, s.wiktionarySource(), "下载或导入 Wiktionary 时出错", s.fetchWiktionary)
 }
 
+func (s *Server) dictionaryLimit() int64 {
+	if s.opts.MaxUploadBytes > 0 && s.opts.MaxUploadBytes < maxDictionaryUpload {
+		return s.opts.MaxUploadBytes
+	}
+	return maxDictionaryUpload
+}
+
 // uploadDictionary imports ECDICT uploaded by hand, where the server
-// cannot reach GitHub: ecdict.csv as the form's "entries" file, and
-// lemma.en.txt, if at hand, as its "lemmas".
+// cannot reach GitHub: ecdict.csv (or a .zip / .tar.gz source archive
+// containing it) as the form's "entries" file, and lemma.en.txt, if at
+// hand, as its "lemmas".
 func (s *Server) uploadDictionary(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, maxDictionaryUpload)
+	limit := s.dictionaryLimit()
+	r.Body = http.MaxBytesReader(w, r.Body, limit+1<<20)
 	mr, err := r.MultipartReader()
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "请以 multipart 表单上传词典")
@@ -117,6 +126,8 @@ func (s *Server) uploadDictionary(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}()
+	var entriesFilename string
+	var uploaded int64
 	for {
 		part, err := mr.NextPart()
 		if errors.Is(err, io.EOF) {
@@ -136,15 +147,39 @@ func (s *Server) uploadDictionary(w http.ResponseWriter, r *http.Request) {
 		}
 		os.Remove(f.Name())
 		files[name] = f
-		if _, err := io.Copy(f, part); !writeDictionaryUploadError(w, r, err) {
+		n, err := io.Copy(f, io.LimitReader(part, limit+1-uploaded))
+		if !writeDictionaryUploadError(w, r, err) {
 			return
 		}
+		uploaded += n
+		if uploaded > limit {
+			writeError(w, http.StatusRequestEntityTooLarge, "dictionary_too_large", "词典文件超过了大小上限")
+			return
+		}
+		if name == "entries" {
+			entriesFilename = part.FileName()
+		}
 	}
-	entries := files["entries"]
-	if entries == nil {
+	if files["entries"] == nil {
 		writeError(w, http.StatusBadRequest, "bad_dictionary", "缺少词典文件 ecdict.csv")
 		return
 	}
+	extEntries, extLemmas, unpacked, err := dict.UnpackUpload(files["entries"], entriesFilename, limit)
+	if !writeDictionaryUploadError(w, r, err) {
+		return
+	}
+	if unpacked {
+		_ = files["entries"].Close()
+		files["entries"] = extEntries
+		if extLemmas != nil {
+			if files["lemmas"] == nil {
+				files["lemmas"] = extLemmas
+			} else {
+				_ = extLemmas.Close()
+			}
+		}
+	}
+	entries := files["entries"]
 	for _, f := range files {
 		if _, err := f.Seek(0, io.SeekStart); err != nil {
 			writeInternal(w, r, err)
@@ -252,6 +287,12 @@ func writeDictionaryUploadError(w http.ResponseWriter, r *http.Request, err erro
 		writeError(w, http.StatusBadRequest, "bad_dictionary", "这不是有效的 Wiktionary JSONL 词典文件（支持 .jsonl 或 .jsonl.gz）")
 	case errors.Is(err, dict.ErrWiktionaryTooLarge):
 		writeError(w, http.StatusRequestEntityTooLarge, "dictionary_too_large", "词典文件解压后超过了大小上限")
+	case errors.Is(err, dict.ErrMissingECDICTCSV):
+		writeError(w, http.StatusBadRequest, "bad_dictionary", "压缩包中缺少 ecdict.csv，请上传 ECDICT GitHub Release 页面的 Source code (zip) 或 Source code (tar.gz) 源码包")
+	case errors.Is(err, dict.ErrBadArchive):
+		writeError(w, http.StatusBadRequest, "bad_dictionary", "无法读取词典压缩包，请确认上传的是有效的 .zip 或 .tar.gz 源码包")
+	case errors.Is(err, dict.ErrArchiveTooLarge):
+		writeError(w, http.StatusRequestEntityTooLarge, "dictionary_too_large", "词典压缩包解压后超过了大小上限")
 	case errors.As(err, &tooBig):
 		writeError(w, http.StatusRequestEntityTooLarge, "dictionary_too_large", "词典文件超过了大小上限")
 	default:

@@ -1,30 +1,64 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DICTIONARY_ACCEPT,
+  WIKTIONARY_ACCEPT,
   dictProgressRatio,
   dictStatusLine,
-  pickEcdictFiles,
+  pickDictionaryFiles,
   pickWiktionaryFile,
   type DictState,
 } from '@/lib/dictionary';
 
-// Seam under test (Slice 4): dictionary admin UI helpers (file selection, status lines, progress).
-// Catches: .jsonl / .jsonl.gz / .gz file matching, ECDICT .csv/.txt matching, status and progress text/ratio.
-// Misses: live React DOM rendering and XHR multipart requests.
+// Seam under test: web/src/lib/dictionary.ts (file selection, accept filters, status & progress helpers).
+// Catches: selecting ECDICT .zip/.tar.gz/.tgz/.csv (+ optional .txt) or Wiktionary .jsonl/.jsonl.gz/.gz,
+// rejecting unsupported picks, and formatting upload/download/import/ready/failed status lines and ratios.
+// Misses: DOM rendering, file dialog interaction, and XHR upload progress UI.
+describe('dictionary upload file selection and status helpers', () => {
+  it('accepts csv, txt, zip, tar.gz and tgz in the ECDICT file picker', () => {
+    for (const ext of ['.csv', '.txt', '.zip', '.tar.gz', '.tgz']) {
+      expect(DICTIONARY_ACCEPT).toContain(ext);
+    }
+    for (const ext of ['.jsonl', '.jsonl.gz', '.gz']) {
+      expect(WIKTIONARY_ACCEPT).toContain(ext);
+    }
+  });
 
-describe('admin dictionary helpers', () => {
-  it('picks ECDICT entries and optional lemmas by extension', () => {
-    const csv = { name: 'ECDICT.CSV' } as File;
-    const txt = { name: 'lemma.en.txt' } as File;
-    expect(pickEcdictFiles([txt])).toBeNull();
-    expect(pickEcdictFiles([csv])).toEqual({ entries: csv });
-    expect(pickEcdictFiles([csv, txt])).toEqual({ entries: csv, lemmas: txt });
+  it('picks a single .zip, .tar.gz, or .tgz archive as entries without requiring .txt', () => {
+    const zip = { name: 'ECDICT-1.0.28.zip' };
+    expect(pickDictionaryFiles([zip])).toEqual({ entries: zip });
+
+    const tarGz = { name: 'ECDICT-1.0.28.tar.gz' };
+    expect(pickDictionaryFiles([tarGz])).toEqual({ entries: tarGz });
+
+    const tgz = { name: 'ecdict.TGZ' };
+    expect(pickDictionaryFiles([tgz])).toEqual({ entries: tgz });
+  });
+
+  it('picks .csv alone or paired with .txt lemmas', () => {
+    const csv = { name: 'ecdict.csv' };
+    const txt = { name: 'lemma.en.txt' };
+    expect(pickDictionaryFiles([csv])).toEqual({ entries: csv });
+    expect(pickDictionaryFiles([txt, csv])).toEqual({ entries: csv, lemmas: txt });
+  });
+
+  it('prefers an archive over .csv if both are selected and pairs optional .txt', () => {
+    const zip = { name: 'ECDICT-1.0.28.zip' };
+    const csv = { name: 'other.csv' };
+    const txt = { name: 'lemma.en.txt' };
+    expect(pickDictionaryFiles([csv, zip, txt])).toEqual({ entries: zip, lemmas: txt });
+  });
+
+  it('returns null when no archive or .csv is present', () => {
+    expect(pickDictionaryFiles([])).toBeNull();
+    expect(pickDictionaryFiles([{ name: 'lemma.en.txt' }])).toBeNull();
+    expect(pickDictionaryFiles([{ name: 'ecdict.mdx' }, { name: 'ecdict-sqlite-28.db' }])).toBeNull();
   });
 
   it('picks Wiktionary .jsonl, .jsonl.gz, or .gz files', () => {
-    const jsonl = { name: 'kaikki.org-dictionary-English.jsonl' } as File;
-    const gz = { name: 'raw-wiktextract-data.jsonl.gz' } as File;
-    const plainGz = { name: 'dump.GZ' } as File;
-    const bad = { name: 'ecdict.csv' } as File;
+    const jsonl = { name: 'kaikki.org-dictionary-English.jsonl' };
+    const gz = { name: 'raw-wiktextract-data.jsonl.gz' };
+    const plainGz = { name: 'dump.GZ' };
+    const bad = { name: 'ecdict.csv' };
     expect(pickWiktionaryFile([bad])).toBeNull();
     expect(pickWiktionaryFile([jsonl])).toBe(jsonl);
     expect(pickWiktionaryFile([gz])).toBe(gz);
