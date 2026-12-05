@@ -92,6 +92,20 @@ type Options struct {
 	// DictionaryURL is where ECDICT's ecdict.csv and lemma.en.txt are
 	// downloaded from (default: its GitHub repository at release 1.0.28).
 	DictionaryURL string
+	// WiktionaryURL is where English Wiktionary JSONL (.jsonl or
+	// .jsonl.gz) is downloaded from (default: kaikki.org raw wiktextract
+	// dump).
+	WiktionaryURL string
+	// MaxWiktionaryUploadBytes and MaxWiktionaryUnpackedBytes cap
+	// Wiktionary uploads and decompressed streams (defaults: 4 GiB / 32 GiB).
+	MaxWiktionaryUploadBytes   int64
+	MaxWiktionaryUnpackedBytes int64
+	// TranslationAPIEndpoints overrides external translation API URLs (for tests).
+	TranslationAPIEndpoints lookup.APIEndpoints
+	// WordNetURL and WordNetOMWURL override the OEWN and OMW Chinese
+	// archive URLs (default: GitHub releases).
+	WordNetURL    string
+	WordNetOMWURL string
 	// ModelsDir is where local embedding models are downloaded to (#227).
 	ModelsDir string
 	// Arxiv tells what arXiv says of a paper (default: arXiv itself, at
@@ -108,9 +122,13 @@ type Server struct {
 	papers        *paper.Service
 	// dict is the dictionary of selection translation (#258)
 	dict *dict.Store
+	// wordnet is WordNet semantic relations and standalone entries (#280)
+	wordnet *dict.WordNetStore
 	// lookupModes keeps each reader's selection translation path (#276)
 	lookupModes *lookup.Modes
-	models      *assistant.Models
+	// translationAPIs keeps each reader's external translation API keys (#278)
+	translationAPIs *lookup.TranslationAPIs
+	models          *assistant.Models
 	// own keeps the readers' own models
 	own *assistant.OwnModels
 	// runs keeps the assistant runs within MaxRuns
@@ -187,8 +205,14 @@ func New(ctx context.Context, opts Options) (*Server, error) {
 	}
 	s.papers = paper.NewService(pool, opts.Arxiv)
 	s.dict = dict.NewStore(pool)
+	s.wordnet = dict.NewWordNetStore(pool)
 	s.lookupModes = lookup.NewModes(pool)
+	s.translationAPIs = lookup.NewTranslationAPIs(pool, box, netguard.Policy{Networks: networks}, opts.TranslationAPIEndpoints)
 	if err := s.dict.ResumeDownloads(ctx); err != nil {
+		pool.Close()
+		return nil, err
+	}
+	if err := s.wordnet.ResumeDownloads(ctx); err != nil {
 		pool.Close()
 		return nil, err
 	}
@@ -397,6 +421,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/me", s.signedIn(s.me))
 	s.mux.HandleFunc("PUT /api/me/password", s.signedIn(s.changePassword))
 	s.mux.HandleFunc("PUT /api/me/lookup", s.signedIn(s.setLookupMode))
+	s.mux.HandleFunc("GET /api/me/translation-api", s.signedIn(s.getTranslationAPI))
+	s.mux.HandleFunc("PUT /api/me/translation-api", s.signedIn(s.saveTranslationAPI))
+	s.mux.HandleFunc("DELETE /api/me/translation-api/{provider}", s.signedIn(s.deleteTranslationAPI))
 	s.mux.HandleFunc("POST /api/me/ai-notice", s.signedIn(s.readNotice))
 	s.mux.HandleFunc("GET /api/me/own-model", s.signedIn(s.getOwnModel))
 	s.mux.HandleFunc("PUT /api/me/own-model", s.signedIn(s.saveOwnModel))
@@ -532,6 +559,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/admin/dictionary", s.adminOnly(s.dictionaryState))
 	s.mux.HandleFunc("POST /api/admin/dictionary/download", s.adminOnly(s.downloadDictionary))
 	s.mux.HandleFunc("POST /api/admin/dictionary/upload", s.adminOnly(s.uploadDictionary))
+	s.mux.HandleFunc("GET /api/admin/dictionary/wiktionary", s.adminOnly(s.wiktionaryState))
+	s.mux.HandleFunc("POST /api/admin/dictionary/wiktionary/download", s.adminOnly(s.downloadWiktionary))
+	s.mux.HandleFunc("POST /api/admin/dictionary/wiktionary/upload", s.adminOnly(s.uploadWiktionary))
+	s.mux.HandleFunc("GET /api/admin/dictionary/wordnet", s.adminOnly(s.wordnetState))
+	s.mux.HandleFunc("POST /api/admin/dictionary/wordnet/download", s.adminOnly(s.downloadWordNet))
+	s.mux.HandleFunc("POST /api/admin/dictionary/wordnet/upload", s.adminOnly(s.uploadWordNet))
 	s.mux.HandleFunc("GET /api/my/papers", s.signedIn(s.myPapers))
 	s.mux.HandleFunc("POST /api/courses/{id}/subscribe", s.signedIn(s.courseAction(s.subscribe)))
 	s.mux.HandleFunc("DELETE /api/courses/{id}/subscribe", s.signedIn(s.courseAction(s.unsubscribe)))

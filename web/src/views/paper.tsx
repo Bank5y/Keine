@@ -7,7 +7,7 @@ import { Skeleton } from '@/components/skeleton';
 import { api, ApiError } from '@/lib/api';
 import { arxivURL, day, fetchingText, SHARING_NOTE, textSource, type PaperDetail, type TextStatus } from '@/lib/papers';
 import { Link, navigate } from '@/lib/router';
-import { useUser } from '@/lib/session';
+import { translationApiState, useLookupMode, useUser } from '@/lib/session';
 import { estimateText, failureText, progress, statusText, translating, type TranslationView } from '@/lib/translation';
 import { Confirm } from '@/components/confirm';
 import { AssessmentPanel } from '@/components/difficulty';
@@ -130,11 +130,14 @@ function TextLine({ p, text, onAsk }: { p: PaperDetail; text: TextStatus; onAsk:
 // translate it again at the site's cost.
 function TranslationPanel({ id }: { id: number }) {
   const user = useUser();
+  const mode = useLookupMode();
+  const canTranslate = mode !== 'dict';
   const [v, setV] = useState<TranslationView | null>(null);
   const [busy, setBusy] = useState(false);
   const [redo, setRedo] = useState(false);
   const url = `/api/papers/${id}/translation`;
-  useEffect(() => { api<TranslationView>('GET', url).then(setV).catch(() => {}); }, [url]);
+  const translationApiDep = translationApiState(user);
+  useEffect(() => { api<TranslationView>('GET', url).then(setV).catch(() => {}); }, [url, mode, translationApiDep]);
   useEffect(() => {
     if (!v || !translating(v.translation)) return;
     const t = setTimeout(() => { api<TranslationView>('GET', url).then(setV).catch(() => {}); }, 3000);
@@ -158,10 +161,10 @@ function TranslationPanel({ id }: { id: number }) {
       <div className="pc-text pc-translation">
         {v.estimate ? (
           <>
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => act('')}><Languages />翻译全文</Button>
-            <span>{estimateText(v.estimate)}{t.personal ? ' · 译文只保存给你自己' : ' · 译文全站共享'}</span>
+            <Button size="sm" variant="ghost" disabled={busy || !canTranslate} onClick={() => act('')}><Languages />翻译全文</Button>
+            <span>{canTranslate ? `${estimateText(v.estimate)}${t.personal ? ' · 译文只保存给你自己' : ' · 译文全站共享'}` : '当前是普通路径，在「我的」里切到 AI 释义或外接翻译 API 后可用'}</span>
           </>
-        ) : <span>站点还没有配置翻译模型，暂时不能翻译全文。</span>}
+        ) : <span>{mode === 'api' ? '还没有配置外接翻译 API 的 key，在「我的」里填写后可翻译全文。' : '站点还没有配置翻译模型，暂时不能翻译全文。'}</span>}
       </div>
     );
   }

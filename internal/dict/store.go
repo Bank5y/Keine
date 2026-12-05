@@ -20,18 +20,16 @@ var ErrBusy = errors.New("the dictionary is being downloaded")
 // ErrNotECDICT: what was given as the dictionary is not ECDICT's CSV.
 var ErrNotECDICT = errors.New("not ECDICT's CSV")
 
-// Store keeps the dictionary.
+// Store keeps the dictionaries (ECDICT and Wiktionary).
 type Store struct {
-	db *pgxpool.Pool
-	// mu guards prog, how far the download or import under way has come;
-	// kept in memory, as a restart ends it anyway
-	mu   sync.Mutex
-	prog *Progress
+	db   *pgxpool.Pool
+	box  progressBox
+	wikt progressBox
 }
 
 func NewStore(db *pgxpool.Pool) *Store { return &Store{db: db} }
 
-// State is where the dictionary stands, for the admin page.
+// State is where a dictionary source stands, for the admin page.
 type State struct {
 	State    string    `json:"state"`
 	Error    string    `json:"error,omitempty"`
@@ -49,16 +47,59 @@ type Progress struct {
 	Total int64  `json:"total"`
 }
 
+type progressBox struct {
+	// mu guards prog, how far the download or import under way has come;
+	// kept in memory, as a restart ends it anyway
+	mu   sync.Mutex
+	prog *Progress
+}
+
+func (b *progressBox) get() *Progress {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.prog == nil {
+		return nil
+	}
+	p := *b.prog
+	return &p
+}
+
+func (b *progressBox) track(phase, file string, total int64, r io.Reader) io.Reader {
+	b.mu.Lock()
+	b.prog = &Progress{Phase: phase, File: file, Total: max(total, 0)}
+	b.mu.Unlock()
+	return &tracked{b: b, r: r}
+}
+
+func (b *progressBox) set(phase, file string, done, total int64) {
+	b.mu.Lock()
+	b.prog = &Progress{Phase: phase, File: file, Done: done, Total: max(total, 0)}
+	b.mu.Unlock()
+}
+
+func (b *progressBox) add(delta int64) {
+	b.mu.Lock()
+	if b.prog != nil {
+		b.prog.Done += delta
+	}
+	b.mu.Unlock()
+}
+
+func (b *progressBox) clear() {
+	b.mu.Lock()
+	b.prog = nil
+	b.mu.Unlock()
+}
+
 func (s *Store) State(ctx context.Context) (State, error) {
+	return s.stateOf(ctx, "dict_state", &s.box)
+}
+
+func (s *Store) stateOf(ctx context.Context, table string, box *progressBox) (State, error) {
 	var st State
-	err := s.db.QueryRow(ctx, "SELECT state, error, entries FROM dict_state WHERE id = 1").Scan(&st.State, &st.Error, &st.Entries)
+	err := s.db.QueryRow(ctx, "SELECT state, error, entries FROM "+table+" WHERE id = 1").Scan(&st.State, &st.Error, &st.Entries)
 	if err == nil && st.State == "downloading" {
-		s.mu.Lock()
-		if s.prog != nil {
-			p := *s.prog
-			st.Progress = &p
-		}
-		s.mu.Unlock()
+		st.Progress = box.get()
 	}
 	return st, err
 }
@@ -66,31 +107,18 @@ func (s *Store) State(ctx context.Context) (State, error) {
 // Track reads r, counting what is read as the progress of phase on file
 // (total bytes, 0 when not known).
 func (s *Store) Track(phase, file string, total int64, r io.Reader) io.Reader {
-	s.mu.Lock()
-	s.prog = &Progress{Phase: phase, File: file, Total: max(total, 0)}
-	s.mu.Unlock()
-	return &tracked{s: s, r: r}
+	return s.box.track(phase, file, total, r)
 }
 
 type tracked struct {
-	s *Store
+	b *progressBox
 	r io.Reader
 }
 
 func (t *tracked) Read(p []byte) (int, error) {
 	n, err := t.r.Read(p)
-	t.s.mu.Lock()
-	if t.s.prog != nil {
-		t.s.prog.Done += int64(n)
-	}
-	t.s.mu.Unlock()
+	t.b.add(int64(n))
 	return n, err
-}
-
-func (s *Store) clearProgress() {
-	s.mu.Lock()
-	s.prog = nil
-	s.mu.Unlock()
 }
 
 // Ready tells whether the dictionary can be looked up.
@@ -101,27 +129,39 @@ func (s *Store) Ready(ctx context.Context) bool {
 
 // Begin marks a download under way; ErrBusy when one is.
 func (s *Store) Begin(ctx context.Context) error {
-	tag, err := s.db.Exec(ctx, "UPDATE dict_state SET state = 'downloading', error = '', updated_at = now() WHERE id = 1 AND state <> 'downloading'")
+	return s.begin(ctx, "dict_state", &s.box)
+}
+
+func (s *Store) begin(ctx context.Context, table string, box *progressBox) error {
+	tag, err := s.db.Exec(ctx, "UPDATE "+table+" SET state = 'downloading', error = '', updated_at = now() WHERE id = 1 AND state <> 'downloading'")
 	if err == nil && tag.RowsAffected() == 0 {
 		return ErrBusy
 	}
 	if err == nil {
-		s.clearProgress()
+		box.clear()
 	}
 	return err
 }
 
 // Fail marks the download failed, and why.
 func (s *Store) Fail(ctx context.Context, why string) error {
-	s.clearProgress()
-	_, err := s.db.Exec(ctx, "UPDATE dict_state SET state = 'failed', error = $1, updated_at = now() WHERE id = 1", why)
+	return s.fail(ctx, "dict_state", &s.box, why)
+}
+
+func (s *Store) fail(ctx context.Context, table string, box *progressBox, why string) error {
+	box.clear()
+	_, err := s.db.Exec(ctx, "UPDATE "+table+" SET state = 'failed', error = $1, updated_at = now() WHERE id = 1", why)
 	return err
 }
 
-// ResumeDownloads marks failed the download a stopped server left behind.
+// ResumeDownloads marks failed the downloads a stopped server left behind.
 func (s *Store) ResumeDownloads(ctx context.Context) error {
-	_, err := s.db.Exec(ctx, "UPDATE dict_state SET state = 'failed', error = '下载或导入被服务重启打断了' WHERE id = 1 AND state = 'downloading'")
-	return err
+	for _, table := range []string{"dict_state", "wiktionary_state"} {
+		if _, err := s.db.Exec(ctx, "UPDATE "+table+" SET state = 'failed', error = '下载或导入被服务重启打断了' WHERE id = 1 AND state = 'downloading'"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // strip is ECDICT's stripped word: lower-case letters and digits only.
@@ -171,7 +211,7 @@ func (s *Store) Import(ctx context.Context, entries, lemmas io.Reader) error {
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	s.clearProgress()
+	s.box.clear()
 	return nil
 }
 

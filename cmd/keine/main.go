@@ -55,6 +55,9 @@ func run() error {
 		OwnModelNetworks: cfg.OwnModelNetworks,
 		ModelsDir:        filepath.Join(cfg.DataDir, "models"),
 		DictionaryURL:    cfg.DictionaryURL,
+		WiktionaryURL:    cfg.WiktionaryURL,
+		WordNetURL:       cfg.WordNetURL,
+		WordNetOMWURL:    cfg.WordNetOMWURL,
 		Arxiv:            arxiv(cfg.ArxivMirror),
 	})
 	if err != nil {
