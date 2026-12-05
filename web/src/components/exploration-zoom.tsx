@@ -100,9 +100,9 @@ export function ExplorationDocument({ d }: { d: ExplorationDetail }) {
         {d.paperTitle || d.lessonTitle ? <small>出自 {d.paperTitle || d.lessonTitle}</small> : null}
       </blockquote>
       <h2 className="exp-doc-title"><MathText text={d.title} /></h2>
-      <p className="exp-doc-concept"><MathText text={d.concept} /></p>
+      {d.concept ? <p className="exp-doc-concept"><MathText text={d.concept} /></p> : null}
       <hr />
-      <div className="analysis-label">概念解释</div>
+      {d.concept ? <div className="analysis-label">概念解释</div> : null}
       <div className="analysis-explanation exp-doc-explanation"><LazyMarkdown math text={d.explanation} components={documentParts} /></div>
     </div>
   );

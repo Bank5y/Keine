@@ -6,16 +6,19 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Bank5y/keine/internal/anchor"
 	"github.com/Bank5y/keine/internal/assistant"
+	"github.com/Bank5y/keine/internal/course"
 	"github.com/Bank5y/keine/internal/credits"
 	"github.com/Bank5y/keine/internal/lessonctx"
 )
 
-// analysisRequest is a selection to analyze, as a selection gives it.
+// analysisRequest is a selection to analyze or inquire about.
 type analysisRequest struct {
 	Quote  string `json:"quote"`
 	Prefix string `json:"prefix"`
@@ -25,6 +28,8 @@ type analysisRequest struct {
 	// Translated is what the reader selected in a paper's translation
 	// (#257), when the quote is the original it was mapped to.
 	Translated string `json:"translated"`
+	// Question turns the request into a free-form inquiry when non-empty.
+	Question string `json:"question"`
 }
 
 // writeRunError answers a run turned away before it started (#131); it
@@ -73,6 +78,11 @@ func (s *Server) analyze(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "请求格式不正确")
 		return
 	}
+	question := strings.TrimSpace(in.Question)
+	if utf8.RuneCountInString(question) > course.MaxQuestion {
+		writeError(w, http.StatusBadRequest, "bad_request", "问题太长，请精简后再试。")
+		return
+	}
 	ctx := r.Context()
 	turn, err := s.readerTurn(ctx, currentUser(r).ID, assistant.TurnAnalysis)
 	if !writeOwnModelError(w, r, err) {
@@ -90,11 +100,21 @@ func (s *Server) analyze(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("selection not marked in the lesson source", "course", id, "lesson", lessonID)
 	}
 
-	msgs, narrow, err := lessonctx.AnalysisMessages(p, in.Quote, in.Length, turn)
+	var (
+		msgs   []assistant.Message
+		narrow bool
+		prompt assistant.Prompt
+	)
+	if question != "" {
+		msgs, narrow, err = lessonctx.InquiryMessages(p, in.Quote, question, in.Length, turn)
+		prompt = assistant.InquiryPromptOf(turn)
+	} else {
+		msgs, narrow, err = lessonctx.AnalysisMessages(p, in.Quote, in.Length, turn)
+		prompt = assistant.AnalysisPromptOf(turn)
+	}
 	if !writeRunError(w, r, err) {
 		return
 	}
-	prompt := assistant.AnalysisPromptOf(turn)
 	user := currentUser(r).ID
 	if !turn.Own && !writeCreditsError(w, r, s.credits.Afford(ctx, user, credits.Estimate(assistant.EstimateMessages(msgs), turn))) {
 		return
@@ -115,29 +135,73 @@ func (s *Server) analyze(w http.ResponseWriter, r *http.Request) {
 		Deadline:    s.opts.RunDeadline,
 		IdleTimeout: s.opts.IdleTimeout,
 	}
-	a, meta, err := assistant.Analyze(ctx, run, msgs, assistant.Sink{
-		Delta:    func(d assistant.Delta) error { return sse.send("delta", d) },
-		Activity: func(a assistant.Activity) error { return sse.send("activity", a) },
-	})
-	s.recordRun(ctx, user, assistant.TurnAnalysis, turn, meta)
-	if err != nil {
-		_ = sse.send("error", failedRunEvent(ctx, turn, "analysis", err))
+	a, reply, meta, ok := s.runSelection(ctx, sse, user, turn, run, msgs, question)
+	if !ok {
 		return
 	}
 	lessonText := "full"
 	if narrow {
 		lessonText = "related"
 	}
+	analysisID := s.staged.keep(user, stagedAnalysis{
+		courseID: id, lessonID: lessonID, quote: anchor.Quote{Exact: in.Quote, Prefix: in.Prefix, Suffix: in.Suffix},
+		question: question, reply: reply, analysis: a, snapshot: buildSnapshot(prompt, lessonText, msgs),
+		until: s.opts.Now().Add(analysisTTL), meta: newTurnMeta(turn, prompt, meta),
+	})
+	doneAnalysis := a
+	if question != "" {
+		doneAnalysis = assistant.Analysis{Explanation: reply}
+	}
+	_ = sse.send("done", analysisDone{AnalysisID: analysisID, Analysis: doneAnalysis, Degraded: meta.Degraded, Sources: meta.Sources})
+}
+
+func questionTitle(q string) string {
+	s := strings.Join(strings.Fields(q), " ")
+	r := []rune(s)
+	if len(r) <= 40 {
+		return s
+	}
+	return string(r[:40]) + "…"
+}
+
+func buildSnapshot(prompt assistant.Prompt, lessonText string, msgs []assistant.Message) analysisSnapshot {
 	snapshot := analysisSnapshot{Version: 1, Prompt: prompt.Version, LessonText: lessonText}
 	for _, m := range msgs {
 		snapshot.Messages = append(snapshot.Messages, snapshotMessage{Role: m.Role, Content: m.Content})
 	}
-	analysisID := s.staged.keep(user, stagedAnalysis{
-		courseID: id, lessonID: lessonID, quote: anchor.Quote{Exact: in.Quote, Prefix: in.Prefix, Suffix: in.Suffix},
-		analysis: a, snapshot: snapshot, until: s.opts.Now().Add(analysisTTL),
-		meta: newTurnMeta(turn, prompt, meta),
-	})
-	_ = sse.send("done", analysisDone{AnalysisID: analysisID, Analysis: a, Degraded: meta.Degraded, Sources: meta.Sources})
+	return snapshot
+}
+
+func (s *Server) runSelection(ctx context.Context, sse *eventStream, user int64, turn assistant.Turn, run assistant.Run, msgs []assistant.Message, question string) (assistant.Analysis, string, assistant.Meta, bool) {
+	sink := assistant.Sink{
+		Delta: func(d assistant.Delta) error {
+			if question != "" && !d.Reset && d.Part == "" {
+				d.Part = assistant.PartExplanation
+			}
+			return sse.send("delta", d)
+		},
+		Activity: func(a assistant.Activity) error { return sse.send("activity", a) },
+	}
+	var (
+		a     assistant.Analysis
+		reply string
+		meta  assistant.Meta
+		err   error
+	)
+	if question != "" {
+		reply, meta, err = assistant.Inquire(ctx, run, msgs, sink)
+		if err == nil {
+			a = assistant.Analysis{Title: questionTitle(question), Explanation: reply}
+		}
+	} else {
+		a, meta, err = assistant.Analyze(ctx, run, msgs, sink)
+	}
+	s.recordRun(ctx, user, assistant.TurnAnalysis, turn, meta)
+	if err != nil {
+		_ = sse.send("error", failedRunEvent(ctx, turn, "analysis", err))
+		return assistant.Analysis{}, "", meta, false
+	}
+	return a, reply, meta, true
 }
 
 // analysisDone is the done event of an analysis: the ID to pin it by

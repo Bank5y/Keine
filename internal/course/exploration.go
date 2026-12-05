@@ -95,7 +95,7 @@ func langOf(translated string) lang {
 }
 
 func placedExplorations(ctx context.Context, q querier, userID int64, at spot, text anchor.Text) ([]Exploration, error) {
-	rows, err := q.Query(ctx, `SELECT id, quote, prefix, suffix, state, title, concept, translated, created_at,
+	rows, err := q.Query(ctx, `SELECT id, quote, prefix, suffix, state, title, concept, left(explanation, 600), translated, created_at,
 			(SELECT count(*) FROM exploration_nodes n WHERE n.exploration_id = e.id AND n.kind <> 'main')
 		FROM explorations e
 		WHERE user_id = $1 AND state = 'attached'
@@ -109,8 +109,12 @@ func placedExplorations(ctx context.Context, q querier, userID int64, at spot, t
 	out := []Exploration{}
 	for rows.Next() {
 		var e Exploration
-		if err := rows.Scan(&e.ID, &e.Quote, &e.Prefix, &e.Suffix, &e.State, &e.Title, &e.Concept, &e.Translated, &e.CreatedAt, &e.Nodes); err != nil {
+		var explanation string
+		if err := rows.Scan(&e.ID, &e.Quote, &e.Prefix, &e.Suffix, &e.State, &e.Title, &e.Concept, &explanation, &e.Translated, &e.CreatedAt, &e.Nodes); err != nil {
 			return nil, err
+		}
+		if e.Concept == "" {
+			e.Concept = plainExcerpt(explanation, 160)
 		}
 		if r, ok := text.Locate(anchor.Quote{Exact: e.Quote, Prefix: e.Prefix, Suffix: e.Suffix}); ok {
 			e.Range = &r
@@ -149,17 +153,67 @@ const (
 	maxNodeName = 40
 )
 
-// Pin is an analysis to keep as an exploration: the selection it was
-// made on, its three parts, the request it ran on and its reply, and the
+// Pin is an analysis or inquiry to keep as an exploration: the selection
+// it was made on, its parts (concept is empty for free-form inquiries), the
+// optional custom question, the request it ran on and its reply, and the
 // turn's metadata. Snapshot and Meta are stored as JSON.
 type Pin struct {
 	Quote anchor.Quote
 	// Translated: made on a paper's translation, its words there
 	Translated                  string
+	Question                    string
 	Title, Concept, Explanation string
 	Snapshot                    any
 	Reply                       string
 	Meta                        any
+}
+
+// validPin validates a Pin and returns the trimmed question and whether it is valid.
+func validPin(in Pin) (string, bool) {
+	q := strings.TrimSpace(in.Question)
+	if in.Title == "" || utf8.RuneCountInString(in.Title) > maxTitle || utf8.RuneCountInString(in.Concept) > maxConcept ||
+		utf8.RuneCountInString(in.Explanation) > maxNote || !validQuote(in.Quote.Exact, in.Quote.Prefix, in.Quote.Suffix) {
+		return "", false
+	}
+	if q == "" {
+		return "", in.Concept != ""
+	}
+	if utf8.RuneCountInString(q) > MaxQuestion || strings.TrimSpace(in.Explanation) == "" {
+		return "", false
+	}
+	return q, true
+}
+
+// plainExcerpt turns Markdown into a compact single-line excerpt for cards
+// when an exploration came from a free-form inquiry without a Concept sentence.
+func plainExcerpt(md string, maxRunes int) string {
+	s := strings.NewReplacer("#", " ", "*", " ", "`", " ", ">", " ", "_", " ").Replace(md)
+	s = strings.Join(strings.Fields(s), " ")
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return string(runes[:maxRunes]) + "…"
+}
+
+func cardConcept(concept, explanation string) string {
+	if concept != "" {
+		return concept
+	}
+	return plainExcerpt(explanation, 160)
+}
+
+func marshalPinPayloads(in Pin, q string) (snapshot, meta, question []byte, err error) {
+	snapshot, err = json.Marshal(in.Snapshot)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	meta, err = json.Marshal(in.Meta)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	question, _ = json.Marshal(Question{Text: q, Attachments: []Attachment{{Kind: AttachSelection, Text: in.Quote.Exact}}})
+	return snapshot, meta, question, nil
 }
 
 // Pin keeps an analysis as one of the viewer's explorations: in one
@@ -168,19 +222,14 @@ type Pin struct {
 // lesson text and overlap none of the viewer's explorations, whatever was
 // made there since the analysis.
 func (s *Service) Pin(ctx context.Context, viewer auth.User, courseID, lessonID int64, in Pin) (Exploration, error) {
-	if in.Title == "" || in.Concept == "" || utf8.RuneCountInString(in.Title) > maxTitle || utf8.RuneCountInString(in.Concept) > maxConcept ||
-		utf8.RuneCountInString(in.Explanation) > maxNote || !validQuote(in.Quote.Exact, in.Quote.Prefix, in.Quote.Suffix) {
+	q, ok := validPin(in)
+	if !ok {
 		return Exploration{}, ErrBadInput
 	}
-	snapshot, err := json.Marshal(in.Snapshot)
+	snapshot, meta, question, err := marshalPinPayloads(in, q)
 	if err != nil {
 		return Exploration{}, err
 	}
-	meta, err := json.Marshal(in.Meta)
-	if err != nil {
-		return Exploration{}, err
-	}
-	question, _ := json.Marshal(Question{Attachments: []Attachment{{Kind: AttachSelection, Text: in.Quote.Exact}}})
 	l, text, err := s.annotatable(ctx, viewer, courseID, lessonID)
 	if err != nil {
 		return Exploration{}, err
@@ -189,7 +238,7 @@ func (s *Service) Pin(ctx context.Context, viewer auth.User, courseID, lessonID 
 	if !ok {
 		return Exploration{}, ErrQuoteNotFound
 	}
-	e := Exploration{Quote: in.Quote.Exact, Prefix: in.Quote.Prefix, Suffix: in.Quote.Suffix, State: ExplorationAttached, Title: in.Title, Concept: in.Concept, Range: &r}
+	e := Exploration{Quote: in.Quote.Exact, Prefix: in.Quote.Prefix, Suffix: in.Quote.Suffix, State: ExplorationAttached, Title: in.Title, Concept: cardConcept(in.Concept, in.Explanation), Range: &r}
 	err = s.tx(ctx, func(tx pgx.Tx) error {
 		// one pin of the viewer's at a time, so two never overlap
 		if _, err := tx.Exec(ctx, "SELECT 1 FROM users WHERE id = $1 FOR UPDATE", viewer.ID); err != nil {

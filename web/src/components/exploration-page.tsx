@@ -15,7 +15,7 @@ import { ApiError } from '@/lib/api';
 import { setViewingExploration } from '@/lib/background-tasks-store';
 import { citationTable } from '@/lib/citations';
 import {
-  askTurn, carried, forksAt, FULL_TEXT, INTERRUPTED, KINDS, MAX_NODES, nextQuestion, noCarry, OPENING, openingName, openNode, pathTo, retryTurn, stepCarry, turnNoIn, withoutNode,
+  askTurn, carried, forkParentId, forksAt, FULL_TEXT, INTERRUPTED, KINDS, MAX_NODES, nextQuestion, noCarry, OPENING, openingName, openNode, pathTo, retryTurn, stepCarry, turnNoIn, withoutNode,
   type Carry, type CarryEvent, type NewKind, type Opening,
 } from '@/lib/dialogue';
 import { layerForRun } from '@/lib/dialogue-runs';
@@ -161,26 +161,36 @@ function Dialogue({ d, initialNodeId, tree, send, onDetail, onDeleted }: {
   const detailRef = useRef(d);
   detailRef.current = d;
   // a node being opened shows in the node's place while its first reply
-  // runs, and is the node once it is kept; no going elsewhere meanwhile
+  // runs, and is the node once it is kept; reader can still switch nodes
   const [opening, setOpening] = useState<Opening | null>(null);
+  const [viewingOpening, setViewingOpening] = useState(false);
+  const viewingOpeningRef = useRef(false);
+  viewingOpeningRef.current = viewingOpening;
   const justOpened = useRef<number | null>(null);
   const { pending, refused, stopping, setRefused, go, stop } = useRuns(d.id, {
     onAttach: (summary) => {
       const target = layerForRun(summary);
       if (target.opening) {
         setOpening(target.opening);
+        setViewingOpening(true);
+        const pid = forkParentId(detailRef.current.nodes, target.opening.fork);
+        if (pid != null) setCurrent(pid);
       } else if (summary.nodeId && detailRef.current.nodes.some((n) => n.id === summary.nodeId)) {
         setCurrent(summary.nodeId);
       }
     },
     onSettled: (summary, result) => {
       if (summary.kind === 'node') {
+        const stillViewing = viewingOpeningRef.current;
         setOpening(null);
+        setViewingOpening(false);
         if (result) {
           const n = result as DialogueNode;
-          justOpened.current = n.id;
           onDetail({ ...detailRef.current, nodes: [...detailRef.current.nodes, n] });
-          setCurrent(n.id);
+          if (stillViewing) {
+            justOpened.current = n.id;
+            setCurrent(n.id);
+          }
         }
         return;
       }
@@ -190,6 +200,7 @@ function Dialogue({ d, initialNodeId, tree, send, onDetail, onDeleted }: {
     },
     onReload: (fresh) => {
       setOpening(null);
+      setViewingOpening(false);
       onDetail(fresh);
     },
   });
@@ -215,7 +226,16 @@ function Dialogue({ d, initialNodeId, tree, send, onDetail, onDeleted }: {
     setCarry((c) => stepCarry(c, e));
     if (e.type === 'unselect' || e.type === 'sent') setCarriedRange(null);
   };
-  const open = (to: number) => { if (opening) return; setRefused(null); setCurrent(to); carryDo({ type: 'sent' }); setMenu(false); };
+  const open = (to: number) => { setViewingOpening(false); setRefused(null); setCurrent(to); carryDo({ type: 'sent' }); setMenu(false); };
+  const openOpening = () => {
+    if (!opening) return;
+    const pid = forkParentId(d.nodes, opening.fork);
+    if (pid != null) setCurrent(pid);
+    setRefused(null);
+    setViewingOpening(true);
+    carryDo({ type: 'sent' });
+    setMenu(false);
+  };
 
   const W = drawerWidth();
   const { handlers, shown, swiping } = useDrawerSwipe(tree, send, W);
@@ -277,7 +297,7 @@ function Dialogue({ d, initialNodeId, tree, send, onDetail, onDeleted }: {
     if (got) onDetail(withTurn(detailRef.current, node.id, got as Turn));
   };
 
-  const mine = pending?.layer === (opening ? OPENING : String(node.id)) ? pending : null;
+  const mine = pending?.layer === (viewingOpening && opening ? OPENING : String(node.id)) ? pending : null;
   const stopped = refused?.layer === String(node.id) ? refused : null;
   const full = d.nodes.length >= MAX_NODES;
   const next = nextQuestion(node, d.nodes, carry, text);
@@ -297,22 +317,27 @@ function Dialogue({ d, initialNodeId, tree, send, onDetail, onDeleted }: {
       return;
     }
     setOpening({ kind: next.kind, fork: next.fork });
+    setViewingOpening(true);
     const n = await go(OPENING, next.question, (on, s) => openNode(d.id, next.fork, next.kind, next.question, on, s));
+    const stillViewing = viewingOpeningRef.current;
     setOpening(null);
+    setViewingOpening(false);
     if (!n) {
       // nothing kept: back in the node it was asked from, saying why
       setRefused((r) => (r ? { ...r, layer: String(at) } : r));
       return;
     }
-    justOpened.current = (n as DialogueNode).id;
     onDetail({ ...detailRef.current, nodes: [...detailRef.current.nodes, n as DialogueNode] });
-    setCurrent((n as DialogueNode).id);
+    if (stillViewing) {
+      justOpened.current = (n as DialogueNode).id;
+      setCurrent((n as DialogueNode).id);
+    }
   };
 
   const scroller = useRef<HTMLDivElement>(null);
   // the path shows its end, the current node, however long it runs
   const crumbs = useRef<HTMLElement>(null);
-  const isOpening = !!opening;
+  const isOpening = viewingOpening && !!opening;
   useLayoutEffect(() => { if (crumbs.current) crumbs.current.scrollLeft = crumbs.current.scrollWidth; }, [node.id, isOpening]);
   // a node opens at its top; a reply streaming in keeps the end in view
   // while the reader stays there (useFollow)
@@ -334,18 +359,20 @@ function Dialogue({ d, initialNodeId, tree, send, onDetail, onDeleted }: {
   return (
     <div className={cn('exp-page-dlg', swiping && 'swiping')} {...handlers}>
       <header className="exp-page-head">
-        {path.length > 1 && !opening
-          ? <button type="button" className="exp-page-icon" aria-label="回到上一层" onClick={() => open(path[path.length - 2].id)}><ChevronLeft /></button>
-          : <Telescope className="exp-page-mark" aria-hidden />}
+        {isOpening
+          ? <button type="button" className="exp-page-icon" aria-label="回到上一层" onClick={() => setViewingOpening(false)}><ChevronLeft /></button>
+          : path.length > 1
+            ? <button type="button" className="exp-page-icon" aria-label="回到上一层" onClick={() => open(path[path.length - 2].id)}><ChevronLeft /></button>
+            : <Telescope className="exp-page-mark" aria-hidden />}
         <nav className="exp-page-crumbs" aria-label="节点路径" ref={crumbs}>
           {path.map((n, i) => (
-            <button type="button" key={n.id} className={cn('exp-page-crumb', `kind-${n.kind}`, i === path.length - 1 && !opening && 'current')}
-              aria-current={i === path.length - 1 && !opening ? 'location' : undefined} onClick={() => open(n.id)}>
+            <button type="button" key={n.id} className={cn('exp-page-crumb', `kind-${n.kind}`, i === path.length - 1 && !isOpening && 'current')}
+              aria-current={i === path.length - 1 && !isOpening ? 'location' : undefined} onClick={() => open(n.id)}>
               {i ? <span className="exp-page-sep" aria-hidden>›</span> : null}
               <Dot kind={n.kind} /><span>{n.kind === 'main' ? d.title : n.name}</span>
             </button>
           ))}
-          {opening ? (
+          {isOpening && opening ? (
             <span className={cn('exp-page-crumb current', `kind-${opening.kind}`)} aria-current="location">
               <span className="exp-page-sep" aria-hidden>›</span><Dot kind={opening.kind} /><span>{openingName(opening.kind)}</span>
             </span>
@@ -372,7 +399,7 @@ function Dialogue({ d, initialNodeId, tree, send, onDetail, onDeleted }: {
         </div>
       ) : null}
       <div className="exp-page-scroll" ref={scroller} onScroll={onScroll}>
-        {opening ? (
+        {isOpening && opening ? (
           <>
             <div className="dlg-forkhead"><OpeningHead d={d} opening={opening} /></div>
             {mine ? <Asking paper={!!d.paperId} question={mine.question} run={mine.run} kind={opening.kind} asked={<AskedBubble question={mine.question} turnNo={quoteTurn} />} /> : null}
@@ -385,7 +412,7 @@ function Dialogue({ d, initialNodeId, tree, send, onDetail, onDeleted }: {
               mine?.retry === t.id ? <Asking paper={!!d.paperId} key={t.id} question={mine.question} run={mine.run} kind={node.kind} asked={<AskedBubble question={mine.question} turnNo={quoteTurn} />} /> : (
                 <TurnView key={t.id} d={d} turn={t} first={node.kind === 'main' && i === 0} last={i === node.turns.length - 1}
                   busy={!!pending} full={full} forking={forkAt === t.id} selected={carry.selection?.turn === t.id} turnNo={quoteTurn}
-                  activeFileId={preview?.file.id ?? null} fileCache={fileCache}
+                  activeFileId={preview?.file.id ?? null} fileCache={fileCache} opening={opening} onOpenOpening={openOpening}
                   onRetry={retry} onOpen={open} onOpenFile={openFile} onFork={() => { carryDo({ type: 'fork', turn: t.id }); setMenu(true); }} />
               )
             ))}
@@ -397,7 +424,7 @@ function Dialogue({ d, initialNodeId, tree, send, onDetail, onDeleted }: {
       </div>
       <Composer text={text} onText={setText} busy={!!pending} stopping={stopping} blocked={blocked} ready={next.to !== 'none' && !tooLong}
         placeholder={carry.kind ? `问点什么，开一个新的${KINDS[carry.kind].label}…` : carry.selection ? '就这段接着问…' : '接着问…'}
-        menu={menu} onMenu={setMenu} full={full}
+        menu={menu} onMenu={setMenu} full={full} menuDisabled={isOpening}
         menuHead={`开一个新节点 · ${forkAt != null && forkAt !== node.turns[node.turns.length - 1].id ? `从第 ${turnNo(forkAt)} 轮岔出` : '从最后一轮岔出'}`}
         tags={(
           <>
@@ -428,17 +455,15 @@ function Dialogue({ d, initialNodeId, tree, send, onDetail, onDeleted }: {
       <Confirm open={!!deleting} title={deleting ? `删除节点「${deleting.name}」？` : ''} confirm="删除" onConfirm={removeNode} onClose={() => setDeleting(null)}>
         {deleting ? deleteText(d.nodes, deleting) : null}
       </Confirm>
-      {preview ? (
-        <FilePreviewPane
-          expId={d.id}
-          file={preview.file}
-          isHistorical={previewIsHistorical}
-          onJumpLatest={latestPreview ? () => setPreview({ file: latestPreview, followLatest: true }) : undefined}
-          mode="overlay"
-          onClose={() => setPreview(null)}
-          cache={fileCache}
-        />
-      ) : null}
+      <FilePreviewPane
+        expId={d.id}
+        file={preview?.file ?? null}
+        isHistorical={previewIsHistorical}
+        onJumpLatest={latestPreview ? () => setPreview({ file: latestPreview, followLatest: true }) : undefined}
+        mode="overlay"
+        onClose={() => setPreview(null)}
+        cache={fileCache}
+      />
     </div>
   );
 }
@@ -534,16 +559,17 @@ function AskedBubble({ question: q, turnNo }: { question: Question; turnNo: Turn
 // out); a chip for each node forked from it. The main node's first turn is
 // the question the analysis stands for and the exploration document.
 // forking: the turn is marked as where a new node forks from.
-function TurnView({ d, turn: t, first, last, busy, full, forking, selected, turnNo, activeFileId, fileCache, onRetry, onOpen, onOpenFile, onFork }: {
+function TurnView({ d, turn: t, first, last, busy, full, forking, selected, turnNo, activeFileId, fileCache, opening, onOpenOpening, onRetry, onOpen, onOpenFile, onFork }: {
   d: ExplorationDetail; turn: Turn; first: boolean; last: boolean; busy: boolean; full: boolean;
   forking: boolean; selected: boolean; turnNo: TurnNo; activeFileId: number | null;
-  fileCache: MutableRefObject<Map<number, ExplorationFile>>;
+  fileCache: MutableRefObject<Map<number, ExplorationFile>>; opening: Opening | null; onOpenOpening: () => void;
   onRetry: (t: Turn) => void; onOpen: (id: number) => void; onOpenFile: (f: TurnFile) => void; onFork: () => void;
 }) {
   // what the reply may cite: the sources of its chain (ADR 0013)
   const table = useMemo(() => citationTable(d.nodes, t.id), [d.nodes, t.id]);
   const stop = t.meta.interrupted ? INTERRUPTED[t.meta.interrupted] : null;
   const forks = forksAt(d.nodes, t.id);
+  const openingHere = opening?.fork === t.id ? opening : null;
   const retriable = !!t.meta.interrupted && t.meta.interrupted !== 'credits_exhausted' && last && !forks.length && !first;
   const replied = first || !!t.reply;
   return (
@@ -551,12 +577,18 @@ function TurnView({ d, turn: t, first, last, busy, full, forking, selected, turn
       <AskedBubble question={first ? { text: d.firstQuestion, attachments: [] } : t.question} turnNo={turnNo} />
       {forking ? <div className="exp-page-here"><GitBranch aria-hidden />从此处岔出{selected ? ' · 已带上一段' : ''}</div> : null}
       {first ? (
-        <div className="dlg-reply dlg-analysis">
-          <h3 className="analysis-title"><MathText text={d.title} /></h3>
-          <p className="analysis-concept"><MathText text={d.concept} /></p>
-          <div className="analysis-label">概念解释</div>
-          <div className="analysis-explanation"><LazyMarkdown math text={d.explanation} components={documentParts} /></div>
-        </div>
+        d.concept ? (
+          <div className="dlg-reply dlg-analysis">
+            <h3 className="analysis-title"><MathText text={d.title} /></h3>
+            <p className="analysis-concept"><MathText text={d.concept} /></p>
+            <div className="analysis-label">概念解释</div>
+            <div className="analysis-explanation"><LazyMarkdown math text={d.explanation} components={documentParts} /></div>
+          </div>
+        ) : (
+          <div className="dlg-reply prose-wrap">
+            <LazyMarkdown math text={d.explanation} components={documentParts} />
+          </div>
+        )
       ) : t.reply ? (
         <div className="dlg-reply prose-wrap">
           <CitedMarkdown text={t.reply} table={table} components={documentParts} />
@@ -576,13 +608,18 @@ function TurnView({ d, turn: t, first, last, busy, full, forking, selected, turn
           <button type="button" className={cn(forking && 'on')} aria-label="从这一轮岔出" title={full ? FULL_TEXT : '从这一轮岔出'} disabled={full || busy} onClick={onFork}><GitBranch /></button>
         </div>
       ) : null}
-      {forks.length ? (
+      {forks.length || openingHere ? (
         <div className="exp-page-forks">
           {forks.map((n) => (
             <button type="button" key={n.id} className={cn('dlg-chip', `kind-${n.kind}`)} onClick={() => onOpen(n.id)} title={`${KINDS[n.kind].label}：${n.name}`}>
               <Dot kind={n.kind} /><span>{n.name}</span><small>{n.turns.length} 轮</small>
             </button>
           ))}
+          {openingHere ? (
+            <button type="button" className={cn('dlg-chip', `kind-${openingHere.kind}`)} onClick={onOpenOpening} title={`${openingName(openingHere.kind)}（生成中）`}>
+              <Dot kind={openingHere.kind} /><span>{openingName(openingHere.kind)}</span><small>生成中…</small>
+            </button>
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -593,9 +630,9 @@ function TurnView({ d, turn: t, first, last, busy, full, forking, selected, turn
 // with the credit line: ＋ on its left offers the kinds of node (menu),
 // the tags show what the question carries, and blocked says why it cannot
 // be sent, in place of the placeholder.
-function Composer({ text, onText, busy, stopping, blocked, ready, placeholder, menu, onMenu, menuHead, full, kind, onKind, tags, onSend, onStop }: {
+function Composer({ text, onText, busy, stopping, blocked, ready, placeholder, menu, onMenu, menuHead, full, kind, menuDisabled, onKind, tags, onSend, onStop }: {
   text: string; onText: (t: string) => void; busy: boolean; stopping: boolean; blocked: string; ready: boolean; placeholder: string;
-  menu: boolean; onMenu: (on: boolean) => void; menuHead: string; full: boolean; kind: NewKind | null;
+  menu: boolean; onMenu: (on: boolean) => void; menuHead: string; full: boolean; kind: NewKind | null; menuDisabled?: boolean;
   onKind: (k: NewKind) => void; tags: ReactNode; onSend: () => void; onStop: () => void;
 }) {
   const keyboard = useKeyboardInset(true);
@@ -612,7 +649,7 @@ function Composer({ text, onText, busy, stopping, blocked, ready, placeholder, m
     <div className="exp-page-foot" ref={foot} style={keyboard ? { paddingBottom: keyboard } : undefined}>
       {menu ? <KindMenu head={menuHead} full={full} kind={kind} onKind={onKind} /> : null}
       <div className={cn('dlg-box exp-page-box', busy && 'off')}>
-        <button type="button" className={cn('exp-page-plus', menu && 'on')} aria-label="开节点" aria-expanded={menu} onClick={() => onMenu(!menu)}><Plus /></button>
+        <button type="button" className={cn('exp-page-plus', menu && 'on')} aria-label="开节点" aria-expanded={menu} disabled={menuDisabled} onClick={() => onMenu(!menu)}><Plus /></button>
         <div className="exp-page-field">
           {tags}
           <textarea value={text} rows={1} placeholder={blocked || placeholder} aria-label="接着问"

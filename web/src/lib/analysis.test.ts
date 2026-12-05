@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { FALLBACK_ERROR, hasContent, initial, readEvents, step, type AnalysisState } from '@/lib/analysis';
+import { describe, expect, it, vi } from 'vitest';
+import { analyze, FALLBACK_ERROR, hasContent, initial, readEvents, step, type AnalysisState } from '@/lib/analysis';
 
 const run = (...events: Parameters<typeof step>[1][]) => events.reduce<AnalysisState>(step, initial);
 
@@ -141,5 +141,38 @@ describe('readEvents', () => {
   it('reads error events and skips unknown ones', () => {
     const r = readEvents('event: ping\ndata: {}\n\nevent: error\ndata: {"code":"timeout","message":"超时。","kept":true}\n\n');
     expect(r.events).toEqual([{ type: 'error', code: 'timeout', message: '超时。', kept: true }]);
+  });
+});
+
+describe('inquiry mode', () => {
+  it('streams and completes free-form explanation without title or concept', () => {
+    const streaming = run({ type: 'delta', section: 'explanation', text: '直接回答' });
+    expect(streaming).toEqual({
+      status: 'streaming',
+      activities: [],
+      parts: { title: '', concept: '', explanation: '直接回答' },
+    });
+    expect(hasContent(streaming)).toBe(true);
+
+    const done = step(streaming, { type: 'done', analysisId: 'inq1', title: '', concept: '', explanation: '直接回答完整版' });
+    expect(done).toEqual({
+      status: 'done',
+      analysisId: 'inq1',
+      activities: [],
+      parts: { title: '', concept: '', explanation: '直接回答完整版' },
+    });
+  });
+
+  it('sends question in POST body when provided', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 500 }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const ctl = new AbortController();
+      await analyze({ courseId: 1, lessonId: 2 }, { quote: 'q', prefix: 'p', suffix: 's' }, undefined, () => {}, ctl.signal, '为什么？');
+      const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
+      expect(body).toEqual({ quote: 'q', prefix: 'p', suffix: 's', question: '为什么？' });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

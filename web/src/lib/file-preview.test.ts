@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { DialogueNode, Turn, TurnFile } from '@/lib/explorations';
 import {
   buildPreviewDocument,
+  computeFlipTransform,
   iframeSandboxAttr,
   injectCSP,
   isPreviewable,
@@ -192,5 +193,18 @@ describe('latestFileForPath & syncPreviewSelection', () => {
     const synced = syncPreviewSelection({ file: f1, followLatest: false }, [main], main.id);
     expect(synced?.file.id).toBe(10);
     expect(synced?.followLatest).toBe(false);
+  });
+});
+
+describe('computeFlipTransform', () => {
+  it('computes translate and scale from a side pane rect to fullscreen', () => {
+    const from = { left: 600, top: 80, width: 500, height: 600 };
+    const to = { left: 0, top: 0, width: 1000, height: 1200 };
+    expect(computeFlipTransform(from, to)).toBe('translate(600px, 80px) scale(0.5, 0.5)');
+  });
+
+  it('returns null when dimensions are empty or rects match closely', () => {
+    expect(computeFlipTransform({ left: 0, top: 0, width: 0, height: 100 }, { left: 0, top: 0, width: 100, height: 100 })).toBeNull();
+    expect(computeFlipTransform({ left: 10, top: 20, width: 300, height: 400 }, { left: 10.2, top: 20.1, width: 300.3, height: 400 })).toBeNull();
   });
 });

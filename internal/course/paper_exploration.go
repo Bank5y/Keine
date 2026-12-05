@@ -2,8 +2,6 @@ package course
 
 import (
 	"context"
-	"encoding/json"
-	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -34,24 +32,19 @@ func (s *Service) CheckPaperOverlap(ctx context.Context, viewer auth.User, paper
 // PinPaper keeps an analysis of a paper as one of the viewer's
 // explorations, as Pin does on a lesson.
 func (s *Service) PinPaper(ctx context.Context, viewer auth.User, paperID int64, text anchor.Text, in Pin) (Exploration, error) {
-	if in.Title == "" || in.Concept == "" || utf8.RuneCountInString(in.Title) > maxTitle || utf8.RuneCountInString(in.Concept) > maxConcept ||
-		utf8.RuneCountInString(in.Explanation) > maxNote || !validQuote(in.Quote.Exact, in.Quote.Prefix, in.Quote.Suffix) || !ValidTranslated(in.Translated) {
+	q, ok := validPin(in)
+	if !ok || !ValidTranslated(in.Translated) {
 		return Exploration{}, ErrBadInput
 	}
-	snapshot, err := json.Marshal(in.Snapshot)
+	snapshot, meta, question, err := marshalPinPayloads(in, q)
 	if err != nil {
 		return Exploration{}, err
 	}
-	meta, err := json.Marshal(in.Meta)
-	if err != nil {
-		return Exploration{}, err
-	}
-	question, _ := json.Marshal(Question{Attachments: []Attachment{{Kind: AttachSelection, Text: in.Quote.Exact}}})
 	r, ok := text.Locate(in.Quote)
 	if !ok {
 		return Exploration{}, ErrQuoteNotFound
 	}
-	e := Exploration{Quote: in.Quote.Exact, Prefix: in.Quote.Prefix, Suffix: in.Quote.Suffix, State: ExplorationAttached, Title: in.Title, Concept: in.Concept, Translated: in.Translated, Range: &r}
+	e := Exploration{Quote: in.Quote.Exact, Prefix: in.Quote.Prefix, Suffix: in.Quote.Suffix, State: ExplorationAttached, Title: in.Title, Concept: cardConcept(in.Concept, in.Explanation), Translated: in.Translated, Range: &r}
 	err = s.tx(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT 1 FROM users WHERE id = $1 FOR UPDATE", viewer.ID); err != nil {
 			return err

@@ -98,9 +98,9 @@ func background(snapshot []Message) string {
 	return backgroundNote + "\n\n" + strings.Join(kept, "\n\n")
 }
 
-// sectionHeads are the sources' headings in the order AnalysisPrompt
-// puts them; the lesson comes whole or as its sections.
-var sectionHeads = []string{headCourseInfo, headOutline, headPaperInfo, headPaperOutline, headSelection, headLesson, headLessonSections, headPaperSection}
+// sectionHeads are the sources' headings in the order AnalysisPrompt /
+// InquiryPrompt puts them; the lesson comes whole or as its sections.
+var sectionHeads = []string{headCourseInfo, headOutline, headPaperInfo, headPaperOutline, headSelection, headLesson, headLessonSections, headPaperSection, headQuestion}
 
 // sections splits an analysis's request into its sources, in the order
 // AnalysisPrompt puts them: each source begins at the first of the heads

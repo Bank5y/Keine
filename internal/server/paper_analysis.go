@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Bank5y/keine/internal/anchor"
 	"github.com/Bank5y/keine/internal/assistant"
@@ -56,6 +57,11 @@ func (s *Server) analyzePaper(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
+	question := strings.TrimSpace(in.Question)
+	if utf8.RuneCountInString(question) > course.MaxQuestion {
+		writeError(w, http.StatusBadRequest, "bad_request", "问题太长，请精简后再试。")
+		return
+	}
 	ctx := r.Context()
 	viewer := currentUser(r)
 	turn, err := s.readerTurn(ctx, viewer.ID, assistant.TurnAnalysis)
@@ -77,10 +83,16 @@ func (s *Server) analyzePaper(w http.ResponseWriter, r *http.Request) {
 	}
 	passage, marked := reading.Passage(d, q)
 	passage.Translated = translated
+	passage.Question = question
 	if !marked {
 		slog.Info("selection not marked in a section of the paper", "paper", id, "section", passage.SectionID)
 	}
-	prompt := assistant.PaperAnalysisPromptOf(turn)
+	var prompt assistant.Prompt
+	if question != "" {
+		prompt = assistant.PaperInquiryPromptOf(turn)
+	} else {
+		prompt = assistant.PaperAnalysisPromptOf(turn)
+	}
 	msgs := prompt.PaperMessages(passage)
 	if assistant.EstimateMessages(msgs) > assistant.LimitsOf(turn).Input {
 		writeRunError(w, r, assistant.ErrContextTooLong)
@@ -103,24 +115,20 @@ func (s *Server) analyzePaper(w http.ResponseWriter, r *http.Request) {
 		Now:      s.opts.Now,
 		Deadline: s.opts.RunDeadline,
 	}
-	a, meta, err := assistant.Analyze(ctx, run, msgs, assistant.Sink{
-		Delta:    func(d assistant.Delta) error { return sse.send("delta", d) },
-		Activity: func(a assistant.Activity) error { return sse.send("activity", a) },
-	})
-	s.recordRun(ctx, viewer.ID, assistant.TurnAnalysis, turn, meta)
-	if err != nil {
-		_ = sse.send("error", failedRunEvent(ctx, turn, "analysis", err))
+	a, reply, meta, ok := s.runSelection(ctx, sse, viewer.ID, turn, run, msgs, question)
+	if !ok {
 		return
 	}
-	snapshot := analysisSnapshot{Version: 1, Prompt: prompt.Version, LessonText: "section"}
-	for _, m := range msgs {
-		snapshot.Messages = append(snapshot.Messages, snapshotMessage{Role: m.Role, Content: m.Content})
-	}
 	analysisID := s.staged.keep(viewer.ID, stagedAnalysis{
-		paperID: id, quote: q, translated: translated, analysis: a, snapshot: snapshot, until: s.opts.Now().Add(analysisTTL),
-		meta: newTurnMeta(turn, prompt, meta),
+		paperID: id, quote: q, translated: translated, question: question, reply: reply,
+		analysis: a, snapshot: buildSnapshot(prompt, "section", msgs),
+		until: s.opts.Now().Add(analysisTTL), meta: newTurnMeta(turn, prompt, meta),
 	})
-	_ = sse.send("done", analysisDone{AnalysisID: analysisID, Analysis: a, Degraded: meta.Degraded, Sources: meta.Sources})
+	doneAnalysis := a
+	if question != "" {
+		doneAnalysis = assistant.Analysis{Explanation: reply}
+	}
+	_ = sse.send("done", analysisDone{AnalysisID: analysisID, Analysis: doneAnalysis, Degraded: meta.Degraded, Sources: meta.Sources})
 }
 
 func (s *Server) listPaperExplorations(w http.ResponseWriter, r *http.Request) {
@@ -155,8 +163,8 @@ func (s *Server) pinPaperExploration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	e, err := s.courses.PinPaper(r.Context(), user, id, text, course.Pin{
-		Quote: a.quote, Translated: a.translated, Title: a.analysis.Title, Concept: a.analysis.Concept, Explanation: a.analysis.Explanation,
-		Snapshot: a.snapshot, Reply: a.analysis.Reply(), Meta: a.meta,
+		Quote: a.quote, Translated: a.translated, Question: a.question, Title: a.analysis.Title, Concept: a.analysis.Concept, Explanation: a.analysis.Explanation,
+		Snapshot: a.snapshot, Reply: a.turnReply(), Meta: a.meta,
 	})
 	if !writeExplorationError(w, r, err) {
 		return

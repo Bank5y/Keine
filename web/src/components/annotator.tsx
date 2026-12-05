@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Languages, NotebookPen, Pencil, Sparkles, Telescope, Trash2, Underline } from 'lucide-react';
+import { Languages, MessageCircleQuestionMark, NotebookPen, Pencil, Sparkles, Telescope, Trash2, Underline } from 'lucide-react';
 import { toast } from 'sonner';
 import { AnalysisPopover, type Anchor } from '@/components/analysis-popover';
 import { api, ApiError } from '@/lib/api';
@@ -106,7 +106,7 @@ type Editing =
 // original's). lookup, on a
 // paper (#258), offers 翻译 beside 分析 for a selection of the original
 // text and is the card it opens; the card's 分析 analyses the selection.
-export interface LookupArgs { quote: Quote; range: Range; analyze: () => void; close: () => void }
+export interface LookupArgs { quote: Quote; range: Range; analyze: () => void; ask: () => void; close: () => void }
 export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, barSlot, dockSlot, onPending, translation = false, original = true, mapSelection, placeQuote, lookup }: {
   courseId?: number; lessonId?: number; paperId?: number; root: HTMLElement | null; rail: HTMLElement | null; barSlot?: HTMLElement | null; dockSlot?: HTMLElement | null; onPending?: (n: number) => void;
   translation?: boolean; original?: boolean; mapSelection?: (range: Range) => Mapped | null; placeQuote?: (q: Placeable) => Range[] | null; lookup?: (sel: LookupArgs) => ReactNode;
@@ -173,7 +173,7 @@ export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, bar
   // 分析 is greyed out with the reason until the assistant is set up ('' once it is)
   const user = useUser();
   const unavailable = !user || user.aiAvailable ? '' : unavailableText(user.aiProblem, user.role === 'admin');
-  const [analysis, setAnalysis] = useState<{ quote: Quote; ranges: Range[]; at: Anchor | null } | null>(null);
+  const [analysis, setAnalysis] = useState<{ mode: 'analyze' | 'ask'; quote: Quote; ranges: Range[]; at: Anchor | null } | null>(null);
   analysisUp.current = !wide && sheet.body?.kind === 'analysis' && !!analysis;
   if (sheet.detent === 'closed') leavingAnalysis.current = false;
   const analyzing = useRef(false);
@@ -402,9 +402,9 @@ export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, bar
     } catch (ex) { failed(ex); }
   };
 
-  // analyze opens the analysis on a quote: in a popover under its text on
-  // a wide screen, in half the screen on a narrow one
-  const analyze = (quote: Quote, ranges: Range[]) => {
+  // analyze opens the analysis (or inquiry) on a quote: in a popover under
+  // its text on a wide screen, in half the screen on a narrow one
+  const analyze = (quote: Quote, ranges: Range[], mode: 'analyze' | 'ask' = 'analyze') => {
     const rects = ranges.flatMap((r) => Array.from(r.getClientRects())).filter((c) => c.width > 0);
     if (!rects.length) return;
     const left = Math.min(...rects.map((c) => c.left));
@@ -413,7 +413,7 @@ export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, bar
     setPick(null);
     setOpen(null);
     setEditing(null);
-    setAnalysis({ quote, ranges, at: wide ? { left, bottom } : null });
+    setAnalysis({ mode, quote, ranges, at: wide ? { left, bottom } : null });
     if (!wide) sheetDispatch({ type: 'analyze' });
   };
   const pinned = (e: Exploration) => {
@@ -481,7 +481,8 @@ export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, bar
         <span className="ann-sep" />
         <span className="ann-acts">
           <button type="button" className="ann-btn" onClick={() => { setEditing({ spot: pick.spot, quote: pick.quote, ranges: [pick.range], look: { style: 'highlight', color: 'yellow' }, draft: '' }); setPick(null); }}><NotebookPen />写笔记</button>
-          <AnalyzeButton unavailable={unavailable || (pick.overlaps ? OVERLAP_TEXT : '')} onAnalyze={() => analyze(pick.quote, [pick.range])} />
+          <AnalyzeButton unavailable={unavailable || (pick.overlaps ? OVERLAP_TEXT : '')} onAnalyze={() => analyze(pick.quote, [pick.range], 'analyze')} />
+          <AskButton unavailable={unavailable || (pick.overlaps ? OVERLAP_TEXT : '')} onAsk={() => analyze(pick.quote, [pick.range], 'ask')} />
           {lookup && pick.quote.translated === undefined ? (
             <button type="button" className="ann-btn" onClick={() => { setLooking({ spot: pick.spot, quote: pick.quote, range: pick.range }); setPick(null); }}><Languages />翻译</button>
           ) : null}
@@ -491,7 +492,7 @@ export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, bar
   } else if (looking && lookup) {
     floating = (
       <Floating spot={looking.spot} ref={bar} label="翻译" stacked grows>
-        {lookup({ quote: looking.quote, range: looking.range, close: () => setLooking(null), analyze: () => { const l = looking; setLooking(null); analyze(l.quote, [l.range]); } })}
+        {lookup({ quote: looking.quote, range: looking.range, close: () => setLooking(null), analyze: () => { const l = looking; setLooking(null); analyze(l.quote, [l.range], 'analyze'); }, ask: () => { const l = looking; setLooking(null); analyze(l.quote, [l.range], 'ask'); } })}
       </Floating>
     );
   } else if (open) {
@@ -508,7 +509,8 @@ export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, bar
               <span className="ann-sep" />
               <span className="ann-acts">
                 {a.note ? null : <button type="button" className="ann-btn" onClick={() => startNote(a)}><NotebookPen />写笔记</button>}
-                <AnalyzeButton unavailable={unavailable || (overlapping(a.range, exps.filter(sameText(a.translated))) ? OVERLAP_TEXT : '')} onAnalyze={() => analyze({ quote: a.quote, prefix: a.prefix, suffix: a.suffix, ...(a.translated ? { translated: a.translated } : {}) }, placed.get(a.id) ?? [])} />
+                <AnalyzeButton unavailable={unavailable || (overlapping(a.range, exps.filter(sameText(a.translated))) ? OVERLAP_TEXT : '')} onAnalyze={() => analyze({ quote: a.quote, prefix: a.prefix, suffix: a.suffix, ...(a.translated ? { translated: a.translated } : {}) }, placed.get(a.id) ?? [], 'analyze')} />
+                <AskButton unavailable={unavailable || (overlapping(a.range, exps.filter(sameText(a.translated))) ? OVERLAP_TEXT : '')} onAsk={() => analyze({ quote: a.quote, prefix: a.prefix, suffix: a.suffix, ...(a.translated ? { translated: a.translated } : {}) }, placed.get(a.id) ?? [], 'ask')} />
                 <button type="button" className="ann-btn danger" onClick={() => remove(a.id)}><Trash2 />删除</button>
               </span>
             </div>
@@ -557,7 +559,7 @@ export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, bar
         <ExplorationSheet sheet={sheet} exploration={allExps.find((e) => e.id === sheetExp) ?? null} initialNodeId={deepNodeId} send={sheetDispatch}
           half={sheet.body?.kind === 'list' ? <ExplorationList heading={listHeading} rows={listed} onPick={pickExp} />
             : sheet.body?.kind === 'analysis' && analysis ? (
-              <AnalysisPopover place={place} quote={analysis.quote} at={null} docked={{ close: closeAnalysis }}
+              <AnalysisPopover place={place} quote={analysis.quote} at={null} mode={analysis.mode} docked={{ close: closeAnalysis }}
                 onClose={() => { leavingAnalysis.current = true; setAnalysis(null); sheetDispatch({ type: 'close' }); }} onPinned={pinned} />
             ) : null}
           onDismiss={() => { if (sheet.body?.kind === 'analysis' && analysis) closeAnalysis.current(); else sheetDispatch({ type: 'tapBeside' }); }}
@@ -566,7 +568,7 @@ export function Annotator({ courseId = 0, lessonId = 0, paperId, root, rail, bar
       )}
       {floating}
       {wide && analysis ? (
-        <AnalysisPopover place={place} quote={analysis.quote} at={analysis.at} onClose={() => setAnalysis(null)} onPinned={pinned} />
+        <AnalysisPopover place={place} quote={analysis.quote} at={analysis.at} mode={analysis.mode} onClose={() => setAnalysis(null)} onPinned={pinned} />
       ) : null}
       {wide && deepZoom ? (
         <ExplorationZoom
@@ -709,18 +711,33 @@ function NoteEditor({ draft, onDraft, canClear, onSave, onCancel }: { draft: str
   );
 }
 
-// AnalyzeButton is 分析. While the assistant is not set up, or the text
-// already has an exploration, it stays, greyed out, and says why when pointed at or focused; it is
-// aria-disabled rather than disabled, which would take the pointer away.
-function AnalyzeButton({ unavailable, onAnalyze }: { unavailable: string; onAnalyze: () => void }) {
+// AiButton renders an assistant action button (分析 / 问询). While the
+// assistant is not set up, or the text already has an exploration, it stays,
+// greyed out, and says why when pointed at or focused; it is aria-disabled
+// rather than disabled, which would take the pointer away.
+function AiButton({ unavailable, onClick, label, icon, iconOnly }: {
+  unavailable: string; onClick: () => void; label: string; icon: ReactNode; iconOnly?: boolean;
+}) {
   const tip = useId();
-  if (!unavailable) return <button type="button" className="ann-btn analyze" onClick={onAnalyze}><Sparkles />分析</button>;
+  const cls = cn('ann-btn analyze', iconOnly && 'ann-icon-btn');
+  const body = iconOnly ? icon : <>{icon}{label}</>;
+  if (!unavailable) {
+    return <button type="button" className={cls} aria-label={label} title={iconOnly ? label : undefined} onClick={onClick}>{body}</button>;
+  }
   return (
     <span className="ann-tip-host">
-      <button type="button" className="ann-btn analyze" aria-disabled="true" aria-describedby={tip}><Sparkles />分析</button>
+      <button type="button" className={cls} aria-label={label} aria-disabled="true" aria-describedby={tip}>{body}</button>
       <span className="ann-tip" id={tip} role="tooltip">{unavailable}</span>
     </span>
   );
+}
+
+function AnalyzeButton({ unavailable, onAnalyze }: { unavailable: string; onAnalyze: () => void }) {
+  return <AiButton unavailable={unavailable} onClick={onAnalyze} label="分析" icon={<Sparkles />} />;
+}
+
+function AskButton({ unavailable, onAsk }: { unavailable: string; onAsk: () => void }) {
+  return <AiButton unavailable={unavailable} onClick={onAsk} label="问询" icon={<MessageCircleQuestionMark />} iconOnly />;
 }
 
 function Looks({ current, onPick }: { current?: string; onPick: (look: Look) => void }) {

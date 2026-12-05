@@ -28,10 +28,20 @@ type stagedAnalysis struct {
 	quote   anchor.Quote
 	// translated: the paper's translated words it was asked on
 	translated string
-	analysis   assistant.Analysis
-	snapshot   analysisSnapshot
-	meta       turnMeta
-	until      time.Time
+	// question and reply are set when the staged run was a free-form inquiry.
+	question string
+	reply    string
+	analysis assistant.Analysis
+	snapshot analysisSnapshot
+	meta     turnMeta
+	until    time.Time
+}
+
+func (a stagedAnalysis) turnReply() string {
+	if a.question != "" {
+		return a.reply
+	}
+	return a.analysis.Reply()
 }
 
 // analysisSnapshot is the request an analysis ran on, as an exploration
@@ -196,8 +206,8 @@ func (s *Server) pinExploration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	e, err := s.courses.Pin(r.Context(), user, id, lessonID, course.Pin{
-		Quote: a.quote, Title: a.analysis.Title, Concept: a.analysis.Concept, Explanation: a.analysis.Explanation,
-		Snapshot: a.snapshot, Reply: a.analysis.Reply(), Meta: a.meta,
+		Quote: a.quote, Question: a.question, Title: a.analysis.Title, Concept: a.analysis.Concept, Explanation: a.analysis.Explanation,
+		Snapshot: a.snapshot, Reply: a.turnReply(), Meta: a.meta,
 	})
 	if !writeExplorationError(w, r, err) {
 		return

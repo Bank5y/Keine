@@ -581,8 +581,13 @@ func withLinks(t course.Turn) string {
 	return b.String()
 }
 
-// firstQuestion is the question an exploration's analysis stands for.
+// firstQuestion is the question an exploration's analysis or inquiry stands for.
 func firstQuestion(d course.ExplorationDetail) string {
+	if len(d.Nodes) > 0 && len(d.Nodes[0].Turns) > 0 {
+		if q := strings.TrimSpace(d.Nodes[0].Turns[0].Question.Text); q != "" {
+			return q
+		}
+	}
 	return assistant.FirstQuestion(d.Quote, d.Title)
 }
 

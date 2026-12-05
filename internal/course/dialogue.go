@@ -33,7 +33,8 @@ const MaxNodes = 50
 
 // limits on a question, in characters
 const (
-	maxQuestion = 4000
+	MaxQuestion = 4000
+	maxQuestion = MaxQuestion
 	maxFragment = 2000
 )
 

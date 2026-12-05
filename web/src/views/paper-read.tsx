@@ -146,7 +146,7 @@ export function PaperReadView({ id }: { id: number }) {
   }, [laid, orig, align]);
   // 翻译 on a selection of the original (#258): the sentences it covers,
   // and the one it starts in, formulas as TeX
-  const lookup = ({ quote, range, analyze, close }: LookupArgs) => {
+  const lookup = ({ quote, range, analyze, ask, close }: LookupArgs) => {
     const root = body.current;
     const spans = root ? [...root.querySelectorAll<HTMLElement>('.ltx_s[data-s]:not(.tr)')].filter((el) => range.intersectsNode(el)) : [];
     let sentence = '';
@@ -156,7 +156,7 @@ export function PaperReadView({ id }: { id: number }) {
       sentence = new TextMap(root).quote(r)?.quote ?? '';
     }
     return <LookupCard paperId={id} text={quote.quote} sentence={sentence} sentenceIds={spans.map((el) => el.dataset.s!)}
-      wordSentenceIds={spans.slice(0, 1).map((el) => el.dataset.s!)} units={tr.units} onAnalyze={analyze} onClose={close} />;
+      wordSentenceIds={spans.slice(0, 1).map((el) => el.dataset.s!)} units={tr.units} onAnalyze={analyze} onAsk={ask} onClose={close} />;
   };
 
   const markRead = async (v: boolean) => {

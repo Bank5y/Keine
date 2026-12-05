@@ -67,6 +67,10 @@ export function turnAt(nodes: DialogueNode[], turnId: number): { node: DialogueN
   return null;
 }
 
+// forkParentId returns the id of the node holding forkTurnId, or null.
+export const forkParentId = (nodes: DialogueNode[], forkTurnId: number): number | null =>
+  turnAt(nodes, forkTurnId)?.node.id ?? null;
+
 // seenBy is what a node forked at turn `at` reads of the dialogue: the
 // chain up to that turn, each parent cut where its child forked.
 export function seenBy(nodes: DialogueNode[], at: number): Turn[] {

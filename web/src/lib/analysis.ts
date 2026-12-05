@@ -138,12 +138,24 @@ export function readEvents(buf: string): { events: AnalysisEvent[]; rest: string
   return { events, rest };
 }
 
-// analyze asks for an analysis of a selection and hands on each event,
-// ending with 'end' when the stream closes. A refusal before the run
-// (a JSON error) comes as an error event; aborting the signal stops it
-// without one.
-export async function analyze(place: Place, quote: { quote: string; prefix: string; suffix: string }, length: Length | undefined, on: (e: AnalysisEvent) => void, signal: AbortSignal) {
-  return postStream(placePath(place) + '/analysis', { ...quote, length }, on as (e: StreamEvent) => void, signal);
+// analyze asks for an analysis (or free-form inquiry when question is given)
+// of a selection and hands on each event, ending with 'end' when the stream
+// closes. A refusal before the run (a JSON error) comes as an error event;
+// aborting the signal stops it without one.
+export async function analyze(
+  place: Place,
+  quote: { quote: string; prefix: string; suffix: string },
+  length: Length | undefined,
+  on: (e: AnalysisEvent) => void,
+  signal: AbortSignal,
+  question?: string,
+) {
+  return postStream(
+    placePath(place) + '/analysis',
+    { ...quote, length, ...(question ? { question } : {}) },
+    on as (e: StreamEvent) => void,
+    signal,
+  );
 }
 
 // StreamEvent is an event of any run's stream (analysis or dialogue), as

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useReducer, useRef, useState, type ComponentProps, type MutableRefObject, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown, ChevronUp, Pin, RotateCcw, Sparkles, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, MessageCircleQuestionMark, Pin, RotateCcw, Sparkles, X } from 'lucide-react';
 import { toast } from 'sonner';
 import type { Components, ExtraProps } from 'react-markdown';
 import { CodeBlock } from '@/components/code-block';
@@ -54,25 +54,29 @@ export const documentParts = finishedParts;
 // content stays and the popover says why.
 type Pinning = { status: 'idle' } | { status: 'pinning' } | ({ status: 'refused'; message: string } & Refusal);
 
-// AnalysisPopover asks the assistant to analyze a selection and shows the
-// answer as it streams: loading, streaming, done, or an error to retry.
+// AnalysisPopover asks the assistant to analyze a selection (or answer a
+// reader's custom question when mode === 'ask') and shows the answer as it
+// streams: loading, streaming, done, or an error to retry.
 // A finished answer can be pinned (固定探索), which hands the exploration
 // to onPinned. Closing it (Esc, a press outside, ×) asks first once it
-// shows some of an answer, since an analysis not pinned is thrown away.
+// shows some of an answer, since an analysis/inquiry not pinned is thrown away.
 // docked, it stands in the box it is given (a narrow screen's sheet)
 // rather than under its text, and leaves presses outside it to that box,
 // which closes it through close (asking first in the same way).
-export function AnalysisPopover({ place, quote, at, onClose, onPinned, docked }: {
-  place: Place; quote: Quote; at: Anchor | null; onClose: () => void; onPinned: (e: Exploration) => void;
+export function AnalysisPopover({ place, quote, at, mode = 'analyze', onClose, onPinned, docked }: {
+  place: Place; quote: Quote; at: Anchor | null; mode?: 'analyze' | 'ask'; onClose: () => void; onPinned: (e: Exploration) => void;
   docked?: { close: MutableRefObject<() => void> };
 }) {
+  const isAsk = mode === 'ask';
   const user = useUser();
   const [state, dispatch] = useReducer(step, initial);
   const [attempt, setAttempt] = useState(0);
   const [asking, setAsking] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [submittedQuestion, setSubmittedQuestion] = useState<string | null>(null);
   // a reader who has not read the notice reads it first, and starts the
-  // run with 分析 (#132)
-  const [started, setStarted] = useState(!!user?.aiNoticeRead);
+  // run with 分析 (#132); in ask mode, the run starts once the question is sent
+  const [started, setStarted] = useState(() => !isAsk && !!user?.aiNoticeRead);
   const [noticeOpen, setNoticeOpen] = useState(false);
   // how much of a long lesson to send, once the reader chose (#131)
   const [length, setLength] = useState<Length>();
@@ -83,17 +87,25 @@ export function AnalysisPopover({ place, quote, at, onClose, onPinned, docked }:
   useContainScroll(box);
 
   useEffect(() => {
-    if (!started) return undefined;
+    if (!started || (isAsk && submittedQuestion === null)) return undefined;
     const ctl = new AbortController();
-    void analyze(place, quote, length, dispatch, ctl.signal);
+    void analyze(place, quote, length, dispatch, ctl.signal, submittedQuestion ?? undefined);
     return () => ctl.abort();
-  }, [placePath(place), quote, attempt, started, length]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [placePath(place), quote, attempt, started, length, isAsk, submittedQuestion]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const start = () => {
     setStarted(true);
     // the run goes ahead whether or not the mark is saved; unsaved, the
     // notice shows again next time
     readNotice().catch(() => {});
+  };
+
+  const submitAsk = () => {
+    const q = draft.trim();
+    if (!q) return;
+    setSubmittedQuestion(q);
+    setStarted(true);
+    if (!user?.aiNoticeRead) readNotice().catch(() => {});
   };
 
   const stateRef = useRef<AnalysisState>(state);
@@ -133,7 +145,39 @@ export function AnalysisPopover({ place, quote, at, onClose, onPinned, docked }:
 
   const credit = <Credit provider={user?.aiProvider} own={user?.ownModels} open={noticeOpen} onToggle={() => setNoticeOpen((v) => !v)} />;
   let main: ReactNode, foot: ReactNode;
-  if (!started) {
+  if (isAsk && submittedQuestion === null) {
+    main = (
+      <div className="analysis-body">
+        <textarea
+          className="analysis-ask-input"
+          autoFocus
+          rows={3}
+          placeholder="针对这段内容，你想问什么？"
+          aria-label="问询问题"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && (!e.shiftKey || e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              submitAsk();
+            }
+          }}
+        />
+        {!user?.aiNoticeRead ? (
+          <>
+            <p className="analysis-lead" style={{ marginTop: 10 }}>问询会把下面这些内容发给 {user?.aiProvider || '模型服务'}，由它生成回答。</p>
+            <Notice search={user?.aiSearch} className="analysis-notice" paper={'paperId' in place} />
+          </>
+        ) : null}
+      </div>
+    );
+    foot = (
+      <div className="analysis-foot">
+        {user?.aiNoticeRead ? credit : <span>{creditLine(user?.aiProvider, user?.ownModels)}</span>}
+        <Button size="sm" variant="default" disabled={!draft.trim()} onClick={submitAsk}><MessageCircleQuestionMark />提问</Button>
+      </div>
+    );
+  } else if (!started) {
     main = (
       <div className="analysis-body">
         <p className="analysis-lead">分析会把下面这些内容发给 {user?.aiProvider || '模型服务'}，由它生成解读。</p>
@@ -151,24 +195,26 @@ export function AnalysisPopover({ place, quote, at, onClose, onPinned, docked }:
     foot = (
       <div className="analysis-foot">
         {credit}
-        <Button size="sm" variant="default" onClick={() => { dispatch({ type: 'start' }); setLength(choice); setAttempt((n) => n + 1); }}><Sparkles />分析</Button>
+        <Button size="sm" variant="default" onClick={() => { dispatch({ type: 'start' }); setLength(choice); setAttempt((n) => n + 1); }}>
+          {isAsk ? <><MessageCircleQuestionMark />提问</> : <><Sparkles />分析</>}
+        </Button>
       </div>
     );
   } else {
-    main = <Body state={state} />;
-    foot = <Foot state={state} pinning={pinning} onRetry={retry} onPin={pin}>{credit}</Foot>;
+    main = <Body state={state} isAsk={isAsk} paper={'paperId' in place} question={submittedQuestion} />;
+    foot = <Foot state={state} isAsk={isAsk} pinning={pinning} onRetry={retry} onPin={pin}>{credit}</Foot>;
   }
 
   const panel = (
-        <div ref={box} className={cn('analysis', docked && 'docked')} role={docked ? 'region' : 'dialog'} aria-label="分析" style={docked || !at ? undefined : { left, top: at.bottom + 12 }}>
+        <div ref={box} className={cn('analysis', docked && 'docked')} role={docked ? 'region' : 'dialog'} aria-label={isAsk ? '问询' : '分析'} style={docked || !at ? undefined : { left, top: at.bottom + 12 }}>
           <div className="analysis-head">
-            <Sparkles className="analysis-mark" />
-            <span className="analysis-kind">分析</span>
+            {isAsk ? <MessageCircleQuestionMark className="analysis-mark" /> : <Sparkles className="analysis-mark" />}
+            <span className="analysis-kind">{isAsk ? '问询' : '分析'}</span>
             <span className="analysis-quote" title={quote.translated ?? quote.quote}>「<MathText text={quote.translated ?? quote.quote} />」</span>
             <button type="button" className="analysis-close" aria-label="关闭" onClick={requestClose}><X /></button>
           </div>
           {main}
-          {started && noticeOpen ? (
+          {noticeOpen ? (
             <div className="analysis-notice-panel" id="analysis-notice">
               <div className="analysis-notice-title">发给第三方服务的内容</div>
               <Notice search={user?.aiSearch} paper={'paperId' in place} />
@@ -180,8 +226,8 @@ export function AnalysisPopover({ place, quote, at, onClose, onPinned, docked }:
   return (
     <>
       {docked ? panel : createPortal(panel, document.body)}
-      <Dialog open={asking} onOpenChange={(v) => { if (!v) setAsking(false); }} title="丢弃这次分析？">
-        <p>分析结果尚未固定，关闭后将丢弃。</p>
+      <Dialog open={asking} onOpenChange={(v) => { if (!v) setAsking(false); }} title={isAsk ? '丢弃这次问询？' : '丢弃这次分析？'}>
+        <p>{isAsk ? '问询结果尚未固定，关闭后将丢弃。' : '分析结果尚未固定，关闭后将丢弃。'}</p>
         <div className="head-actions">
           <Button onClick={() => setAsking(false)}>继续查看</Button>
           <Button variant="default" onClick={() => { setAsking(false); onClose(); }}>丢弃</Button>
@@ -282,15 +328,16 @@ export function Lookups({ activities }: { activities: ToolActivity[] }) {
   );
 }
 
-function Body({ state }: { state: Exclude<AnalysisState, { status: 'choose' }> }) {
+function Body({ state, isAsk, paper, question }: { state: Exclude<AnalysisState, { status: 'choose' }>; isAsk: boolean; paper: boolean; question: string | null }) {
   if (state.status === 'loading') {
     const looking = state.activities.length > 0;
     return (
       <div className="analysis-body" aria-busy="true">
+        {isAsk && question ? <p className="analysis-question">{question}</p> : null}
         {looking ? <Ticker activities={state.activities} /> : null}
         {state.thinking
           ? <p className="analysis-wait thinking"><span className="analysis-dot" aria-hidden />正在思考…</p>
-          : looking ? null : <p className="analysis-wait">正在结合本讲上下文分析…</p>}
+          : looking ? null : <p className="analysis-wait">{isAsk ? (paper ? '正在结合本篇上下文回答…' : '正在结合本讲上下文回答…') : '正在结合本讲上下文分析…'}</p>}
         <div className="analysis-skeleton">
           <span style={{ width: 170, height: 16 }} />
           <span style={{ width: '100%' }} /><span style={{ width: '94%' }} /><span style={{ width: '78%' }} />
@@ -304,12 +351,13 @@ function Body({ state }: { state: Exclude<AnalysisState, { status: 'choose' }> }
   const at = writing(state);
   return (
     <div className="analysis-body" aria-live="polite" aria-busy={state.status === 'streaming'}>
+      {isAsk && question ? <p className="analysis-question">{question}</p> : null}
       <Lookups activities={state.activities} />
       {p.title ? <h3 className={cn('analysis-title', at === 'title' && 'caret')}><MathText text={p.title} /></h3> : null}
       {p.concept ? <p className={cn('analysis-concept', at === 'concept' && 'caret')}><MathText text={p.concept} /></p> : null}
       {p.explanation ? (
         <>
-          <div className="analysis-label">概念解释</div>
+          {!isAsk ? <div className="analysis-label">概念解释</div> : null}
           <div className={cn('analysis-explanation', at === 'explanation' && 'caret')}>
             <LazyMarkdown math text={p.explanation} components={state.status === 'done' ? finishedParts : streamingParts} />
           </div>
@@ -372,11 +420,11 @@ export function Credit({ provider, own, open, onToggle }: { provider?: string; o
 // Foot ends the popover: credit (the service that wrote the answer) on the
 // left, what can be done on the right: 固定探索 once the answer is done,
 // 重试 after an error.
-function Foot({ state, pinning, onRetry, onPin, children: credit }: {
-  state: Exclude<AnalysisState, { status: 'choose' }>; pinning: Pinning; onRetry: () => void; onPin: (analysisId: string) => void; children: ReactNode;
+function Foot({ state, isAsk, pinning, onRetry, onPin, children: credit }: {
+  state: Exclude<AnalysisState, { status: 'choose' }>; isAsk: boolean; pinning: Pinning; onRetry: () => void; onPin: (analysisId: string) => void; children: ReactNode;
 }) {
   const failure = state.status === 'error'
-    ? { message: state.message, ...(state.refusal ?? { title: '分析没能完成', retry: true }) }
+    ? { message: state.message, ...(state.refusal ?? { title: isAsk ? '回答没能完成' : '分析没能完成', retry: true }) }
     : pinning.status === 'refused' ? pinning : null;
   if (failure) {
     const { title, message, retry } = failure;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { atEnd, rekey, openingName, carried, courseLinkItems, paperLinkItems, withoutNode, forksAt, mapLayout, MAX_NODES, nextQuestion, noCarry, pathTo, prune, restack, seenBy, settle, spine, stepCarry, stepRun, type Carry, type Layer } from './dialogue';
+import { atEnd, rekey, openingName, carried, courseLinkItems, paperLinkItems, withoutNode, forksAt, forkParentId, mapLayout, MAX_NODES, nextQuestion, noCarry, pathTo, prune, restack, seenBy, settle, spine, stepCarry, stepRun, type Carry, type Layer } from './dialogue';
 import { MAX_QUOTES, toQuestion } from './quotes';
 import type { DialogueNode, NodeKind } from './explorations';
 
@@ -283,5 +283,20 @@ describe('atEnd', () => {
 describe('openingName', () => {
   it('names a node being opened after its kind until it is kept', () => {
     expect(openingName('branch')).toBe('新分支节点');
+  });
+});
+
+describe('forkParentId', () => {
+  it('finds the parent node id of a fork turn, or null when absent', () => {
+    expect(forkParentId(tree, 11)).toBe(1);
+    expect(forkParentId(tree, 20)).toBe(2);
+    expect(forkParentId(tree, 999)).toBeNull();
+  });
+
+  it('supports popping and re-entering opening layer in restack', () => {
+    const popped = restack([{ key: '1', phase: 'in' }, { key: 'opening', phase: 'in' }], ['1', '4']);
+    expect(popped.map((l) => `${l.key}:${l.phase}`)).toEqual(['1:in', '4:enter', 'opening:leave']);
+    const returned = restack(popped, ['1', 'opening']);
+    expect(returned.map((l) => `${l.key}:${l.phase}`)).toEqual(['1:in', 'opening:in', '4:leave']);
   });
 });

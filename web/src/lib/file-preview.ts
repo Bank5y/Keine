@@ -157,3 +157,23 @@ export function syncPreviewSelection(
   if (!latest || latest.id === cur.file.id) return cur;
   return { file: latest, followLatest: true };
 }
+
+export interface RectLike {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+// computeFlipTransform computes an initial CSS transform that places `to`
+// over `from` for a FLIP transition, or null when either box is empty or the
+// two rects already match within 0.5px.
+export function computeFlipTransform(from: RectLike, to: RectLike): string | null {
+  if (from.width <= 0 || from.height <= 0 || to.width <= 0 || to.height <= 0) return null;
+  const dx = from.left - to.left;
+  const dy = from.top - to.top;
+  const dw = Math.abs(from.width - to.width);
+  const dh = Math.abs(from.height - to.height);
+  if (Math.abs(dx) <= 0.5 && Math.abs(dy) <= 0.5 && dw <= 0.5 && dh <= 0.5) return null;
+  return `translate(${dx}px, ${dy}px) scale(${from.width / to.width}, ${from.height / to.height})`;
+}

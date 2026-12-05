@@ -1,13 +1,18 @@
-import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { Code2, Copy, Download, Eye, History, Loader2, Maximize2, Minimize2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { ApiError } from '@/lib/api';
 import { fileBaseName, formatFileSize, getExplorationFile, type ExplorationFile, type TurnFile } from '@/lib/explorations';
-import { buildPreviewDocument, iframeSandboxAttr, isPreviewable, previewKind } from '@/lib/file-preview';
-import { cn } from '@/lib/utils';
+import { buildPreviewDocument, computeFlipTransform, iframeSandboxAttr, isPreviewable, previewKind, type RectLike } from '@/lib/file-preview';
+import { cn, reducedMotion } from '@/lib/utils';
 
 type ViewMode = 'preview' | 'source';
+type Phase = 'closed' | 'enter' | 'open' | 'leave';
+
+const LEAVE_MS = 240;
+const FLIP_MS = 280;
+const FLIP_EASE = 'cubic-bezier(.2,.8,.2,1)';
 
 function downloadMime(path: string): string {
   const kind = previewKind(path);
@@ -29,7 +34,8 @@ export function triggerFileDownload(path: string, content: string): void {
 }
 
 // FilePreviewPane renders an exploration workspace file in a desktop side pane
-// or a full-screen overlay (#296). HTML/SVG artifacts run inside a strictly
+// or a full-screen overlay (#296), with enter/leave transitions and FLIP
+// expand/shrink animations. HTML/SVG artifacts run inside a strictly
 // sandboxed iframe (`sandbox="allow-scripts"`) with an injected no-network CSP;
 // non-HTML/SVG files default to source view.
 export function FilePreviewPane({
@@ -44,7 +50,7 @@ export function FilePreviewPane({
   cache: externalCache,
 }: {
   expId: number;
-  file: TurnFile;
+  file: TurnFile | null;
   isHistorical?: boolean;
   onJumpLatest?: () => void;
   mode: 'side' | 'overlay';
@@ -56,24 +62,65 @@ export function FilePreviewPane({
   const ownCache = useRef<Map<number, ExplorationFile>>(new Map());
   const cache = externalCache ?? ownCache;
 
-  const canPreview = isPreviewable(file.path);
-  const [view, setView] = useState<ViewMode>(() => (canPreview ? 'preview' : 'source'));
-  const prevPath = useRef(file.path);
+  const [shownFile, setShownFile] = useState<TurnFile | null>(file);
+  const [shownFull, setShownFull] = useState<boolean>(fullscreen);
+  const [phase, setPhase] = useState<Phase>(() => (file ? (reducedMotion() ? 'open' : 'enter') : 'closed'));
+
+  if (file) {
+    if (file !== shownFile) setShownFile(file);
+    if (fullscreen !== shownFull) setShownFull(fullscreen);
+    if (phase === 'closed' || phase === 'leave') setPhase(reducedMotion() ? 'open' : 'enter');
+  } else if (phase === 'enter' || phase === 'open') {
+    if (reducedMotion()) {
+      setPhase('closed');
+      setShownFile(null);
+    } else {
+      setPhase('leave');
+    }
+  }
+
   useEffect(() => {
-    if (prevPath.current !== file.path) {
-      prevPath.current = file.path;
-      setView(isPreviewable(file.path) ? 'preview' : 'source');
+    if (phase === 'enter') {
+      let raf2 = 0;
+      const raf1 = requestAnimationFrame(() => {
+        raf2 = requestAnimationFrame(() => setPhase('open'));
+      });
+      return () => { cancelAnimationFrame(raf1); cancelAnimationFrame(raf2); };
+    }
+    if (phase === 'leave') {
+      const t = window.setTimeout(() => {
+        setPhase('closed');
+        setShownFile(null);
+      }, LEAVE_MS);
+      return () => window.clearTimeout(t);
+    }
+    return undefined;
+  }, [phase]);
+
+  const activeFile = file ?? shownFile;
+  const activePath = activeFile?.path ?? '';
+  const activeId = activeFile?.id ?? 0;
+
+  const canPreview = isPreviewable(activePath);
+  const [view, setView] = useState<ViewMode>(() => (canPreview ? 'preview' : 'source'));
+  const prevPath = useRef(activePath);
+  useEffect(() => {
+    if (!activePath) return;
+    if (prevPath.current !== activePath) {
+      prevPath.current = activePath;
+      setView(isPreviewable(activePath) ? 'preview' : 'source');
     } else if (!canPreview && view === 'preview') {
       setView('source');
     }
-  }, [file.path, canPreview, view]);
+  }, [activePath, canPreview, view]);
 
-  const [loaded, setLoaded] = useState<ExplorationFile | null>(() => cache.current.get(file.id) ?? null);
-  const [loading, setLoading] = useState(!cache.current.has(file.id));
+  const [loaded, setLoaded] = useState<ExplorationFile | null>(() => (activeId ? cache.current.get(activeId) ?? null : null));
+  const [loading, setLoading] = useState(() => !!(activeId && !cache.current.has(activeId)));
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const cached = cache.current.get(file.id);
+    if (!file || !activeId) return undefined;
+    const cached = cache.current.get(activeId);
     if (cached) {
       setLoaded(cached);
       setLoading(false);
@@ -83,9 +130,9 @@ export function FilePreviewPane({
     let alive = true;
     setLoading(true);
     setError(null);
-    getExplorationFile(expId, file.id)
+    getExplorationFile(expId, activeId)
       .then((full) => {
-        cache.current.set(file.id, full);
+        cache.current.set(activeId, full);
         if (!alive) return;
         setLoaded(full);
         setLoading(false);
@@ -98,11 +145,11 @@ export function FilePreviewPane({
         toast.error(msg);
       });
     return () => { alive = false; };
-  }, [expId, file.id, cache]);
+  }, [expId, file, activeId, cache]);
 
   // Esc closes standalone overlay (desktop side/fullscreen Esc is coordinated by ExplorationDialogue).
   useEffect(() => {
-    if (mode !== 'overlay') return undefined;
+    if (mode !== 'overlay' || !file) return undefined;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !e.defaultPrevented) {
         e.preventDefault();
@@ -111,12 +158,52 @@ export function FilePreviewPane({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [mode, onClose]);
+  }, [mode, file, onClose]);
+
+  const asideRef = useRef<HTMLElement>(null);
+  const flipFromRef = useRef<RectLike | null>(null);
+  const prevFullRef = useRef(fullscreen);
+
+  useLayoutEffect(() => {
+    const wasFull = prevFullRef.current;
+    prevFullRef.current = fullscreen;
+    if (wasFull === fullscreen || phase !== 'open' || mode !== 'side' || reducedMotion()) {
+      flipFromRef.current = null;
+      return undefined;
+    }
+    const el = asideRef.current;
+    if (!el) {
+      flipFromRef.current = null;
+      return undefined;
+    }
+    const from = flipFromRef.current ?? (!fullscreen ? { left: 0, top: 0, width: innerWidth, height: innerHeight } : null);
+    flipFromRef.current = null;
+    if (!from) return undefined;
+    const tf = computeFlipTransform(from, el.getBoundingClientRect());
+    if (!tf) return undefined;
+    el.style.transition = 'none';
+    el.style.transformOrigin = 'top left';
+    el.style.transform = tf;
+    if (!fullscreen) el.style.zIndex = '70';
+    void el.offsetWidth;
+    el.style.transition = `transform ${FLIP_MS}ms ${FLIP_EASE}`;
+    el.style.transform = 'none';
+    const clear = () => {
+      el.style.transition = '';
+      el.style.transformOrigin = '';
+      el.style.transform = '';
+      el.style.zIndex = '';
+    };
+    const t = window.setTimeout(clear, FLIP_MS + 20);
+    return () => { window.clearTimeout(t); clear(); };
+  }, [fullscreen, mode, phase]);
 
   const srcDoc = useMemo(() => {
     if (!loaded || !canPreview) return '';
     return buildPreviewDocument(loaded.path, loaded.content);
   }, [loaded, canPreview]);
+
+  if (phase === 'closed' || !activeFile) return null;
 
   const copyContent = async () => {
     if (!loaded) return;
@@ -133,25 +220,34 @@ export function FilePreviewPane({
     triggerFileDownload(loaded.path, loaded.content);
   };
 
-  const asOverlay = mode === 'overlay' || fullscreen;
+  const toggleFullscreen = () => {
+    if (!onFullscreenChange) return;
+    flipFromRef.current = asideRef.current?.getBoundingClientRect() ?? null;
+    onFullscreenChange(!fullscreen);
+  };
+
+  const effectiveFull = file ? fullscreen : shownFull;
+  const asOverlay = mode === 'overlay' || effectiveFull;
   const activeView: ViewMode = canPreview ? view : 'source';
 
   const panel = (
     <aside
-      className={cn('dlg-preview', asOverlay && 'overlay')}
+      ref={asideRef}
+      className={cn('dlg-preview', asOverlay && 'overlay', asOverlay && `phase-${phase}`)}
       role={asOverlay ? 'dialog' : 'region'}
       aria-modal={asOverlay || undefined}
-      aria-label={`文件预览：${file.path}`}
+      aria-label={`文件预览：${activeFile.path}`}
+      inert={phase === 'leave' || undefined}
     >
       <header className="dlg-preview-head">
         <div className="dlg-preview-title-wrap">
           <div className="dlg-preview-title-row">
-            <span className="dlg-preview-path" title={file.path}>{file.path}</span>
+            <span className="dlg-preview-path" title={activeFile.path}>{activeFile.path}</span>
             {loading ? <Loader2 className="dlg-preview-spin spin" aria-label="加载中" /> : null}
             {isHistorical ? <span className="dlg-preview-badge"><History aria-hidden />历史快照</span> : null}
           </div>
           <span className="dlg-preview-meta">
-            {formatFileSize(file.byteSize)} · {file.lines} 行
+            {formatFileSize(activeFile.byteSize)} · {activeFile.lines} 行
             {isHistorical && onJumpLatest ? (
               <button type="button" className="dlg-preview-latest" onClick={onJumpLatest}>查看最新版</button>
             ) : null}
@@ -192,7 +288,7 @@ export function FilePreviewPane({
             {mode === 'side' && onFullscreenChange ? (
               <button
                 type="button"
-                onClick={() => onFullscreenChange(!fullscreen)}
+                onClick={toggleFullscreen}
                 aria-label={fullscreen ? '退出全屏' : '全屏预览'}
                 title={fullscreen ? '退出全屏' : '全屏预览'}
               >
@@ -226,5 +322,18 @@ export function FilePreviewPane({
     </aside>
   );
 
-  return asOverlay ? createPortal(panel, document.body) : panel;
+  if (asOverlay) {
+    return createPortal(
+      <>
+        <div className={cn('dlg-preview-backdrop', `phase-${phase}`)} onClick={onClose} aria-hidden />
+        {panel}
+      </>,
+      document.body,
+    );
+  }
+  return (
+    <div className={cn('dlg-preview-slot', `phase-${phase}`)} inert={phase === 'leave' || undefined}>
+      {panel}
+    </div>
+  );
 }

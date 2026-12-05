@@ -15,7 +15,7 @@ import { ApiError } from '@/lib/api';
 import { notifyBackgroundRunActivity, setViewingExploration } from '@/lib/background-tasks-store';
 import { citationTable, type Cited } from '@/lib/citations';
 import {
-  askTurn, atEnd, carried, courseLinkItems, paperLinkItems, forksAt, FULL_TEXT, INTERRUPTED, KINDS, mapLayout, MAX_NODES, nextQuestion, noCarry, openNode, pathTo, prune, restack, retryTurn,
+  askTurn, atEnd, carried, courseLinkItems, paperLinkItems, forkParentId, forksAt, FULL_TEXT, INTERRUPTED, KINDS, mapLayout, MAX_NODES, nextQuestion, noCarry, openNode, pathTo, prune, restack, retryTurn,
   OPENING, openingName, REPORT, rekey, seenBy, settle, spine, stepCarry, turnAt, turnNoIn, withoutNode, NEW_KINDS, type Carry, type CarryEvent, type Ended, type Layer, type NewKind, type Next, type Opening, type Run,
 } from '@/lib/dialogue';
 import {
@@ -165,6 +165,9 @@ export function ExplorationDialogue({ detail: d, initialNodeId, onDetail, onClos
   // the last one stays drawn as its drawer leaves (refused), and whether
   // the reader stayed at the reply's end, for where the node opens
   const [opening, setOpening] = useState<Opening | null>(null);
+  const [viewingOpening, setViewingOpening] = useState(false);
+  const viewingOpeningRef = useRef(false);
+  viewingOpeningRef.current = viewingOpening;
   const lastOpening = useRef<Opening | null>(null);
   if (opening) lastOpening.current = opening;
   const openingFollow = useRef(true);
@@ -176,19 +179,26 @@ export function ExplorationDialogue({ detail: d, initialNodeId, onDetail, onClos
       if (target.opening) {
         setReporting(false);
         setOpening(target.opening);
+        setViewingOpening(true);
+        const pid = forkParentId(detailRef.current.nodes, target.opening.fork);
+        if (pid != null) setCurrent(pid);
       } else if (summary.nodeId && detailRef.current.nodes.some((n) => n.id === summary.nodeId)) {
         setCurrent(summary.nodeId);
       }
     },
     onSettled: (summary, result) => {
       if (summary.kind === 'node') {
+        const stillViewing = viewingOpeningRef.current;
         setOpening(null);
+        setViewingOpening(false);
         if (result) {
           const n = result as DialogueNode;
-          setKept({ id: n.id, atEnd: openingFollow.current });
-          setLayers((l) => rekey(l, OPENING, String(n.id)));
           onDetail({ ...detailRef.current, nodes: [...detailRef.current.nodes, n] });
-          setCurrent(n.id);
+          if (stillViewing) {
+            setKept({ id: n.id, atEnd: openingFollow.current });
+            setLayers((l) => rekey(l, OPENING, String(n.id)));
+            setCurrent(n.id);
+          }
         }
         return;
       }
@@ -198,6 +208,7 @@ export function ExplorationDialogue({ detail: d, initialNodeId, onDetail, onClos
     },
     onReload: (fresh) => {
       setOpening(null);
+      setViewingOpening(false);
       onDetail(fresh);
     },
   });
@@ -211,7 +222,7 @@ export function ExplorationDialogue({ detail: d, initialNodeId, onDetail, onClos
   const closePreview = () => { setPreview(null); setPreviewFull(false); };
   const latestPreview = preview ? latestFileForPath(d.nodes, node.id, preview.file.path) : null;
   const previewIsHistorical = !!(preview && latestPreview && latestPreview.id !== preview.file.id);
-  const want = [...pathTo(d.nodes, node.id).map((n) => String(n.id)), ...(opening ? [OPENING] : []), ...(reporting ? [REPORT] : [])];
+  const want = [...pathTo(d.nodes, node.id).map((n) => String(n.id)), ...(opening && viewingOpening ? [OPENING] : []), ...(reporting ? [REPORT] : [])];
   const [layers, setLayers] = useState<Layer[]>(() => want.map((key) => ({ key, phase: 'in' })));
   const key = want.join('/');
   useEffect(() => {
@@ -222,15 +233,22 @@ export function ExplorationDialogue({ detail: d, initialNodeId, onDetail, onClos
     return () => { cancelAnimationFrame(raf); window.clearTimeout(t); };
   }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // no going elsewhere while a node is being opened: its drawer stays on
-  // top until its first reply is kept (or refused, back where it was asked)
-  const open = (id: number) => { if (opening) return; setReporting(false); setRefused(null); setCurrent(id); };
+  // reader can navigate to any existing node even while a new branch generates
+  // in the background; opening drawer stays reachable from its fork turn chip
+  const open = (id: number) => { setViewingOpening(false); setReporting(false); setRefused(null); setCurrent(id); };
+  const openOpening = () => {
+    if (!opening) return;
+    const pid = forkParentId(d.nodes, opening.fork);
+    if (pid != null) setCurrent(pid);
+    setReporting(false);
+    setRefused(null);
+    setViewingOpening(true);
+  };
   const pop = () => {
     if (previewFull) { setPreviewFull(false); return true; }
     if (preview) { setPreview(null); return true; }
     if (reporting) { setReporting(false); return true; }
-    // a node being opened stays until its first reply is kept
-    if (opening) return true;
+    if (viewingOpening) { setViewingOpening(false); return true; }
     if (node.parentId != null) { open(node.parentId); return true; }
     return false;
   };
@@ -247,18 +265,23 @@ export function ExplorationDialogue({ detail: d, initialNodeId, onDetail, onClos
     if (next.to !== 'node') return;
     setReporting(false);
     setOpening({ kind: next.kind, fork: next.fork });
+    setViewingOpening(true);
     const n = await go(OPENING, next.question, (on, s) => openNode(d.id, next.fork, next.kind, next.question, on, s));
+    const stillViewing = viewingOpeningRef.current;
     setOpening(null);
+    setViewingOpening(false);
     if (!n) {
       // nothing kept: back in the node it was asked from, saying why
       setRefused((r) => (r ? { ...r, layer: String(at.id) } : r));
       return;
     }
     const id = (n as DialogueNode).id;
-    setKept({ id, atEnd: openingFollow.current });
-    setLayers((l) => rekey(l, OPENING, String(id)));
     onDetail({ ...detailRef.current, nodes: [...detailRef.current.nodes, n as DialogueNode] });
-    setCurrent(id);
+    if (stillViewing) {
+      setKept({ id, atEnd: openingFollow.current });
+      setLayers((l) => rekey(l, OPENING, String(id)));
+      setCurrent(id);
+    }
   };
 
   const retry = async (t: Turn) => {
@@ -287,7 +310,7 @@ export function ExplorationDialogue({ detail: d, initialNodeId, onDetail, onClos
         <Telescope aria-hidden />
         <span className="dlg-head-title">展开探索</span>
         <span className="dlg-head-sub">· <MathText text={d.title} /></span>
-        <Crumbs nodes={d.nodes} current={node.id} opening={opening?.kind ?? null} onOpen={open} />
+        <Crumbs nodes={d.nodes} current={node.id} opening={viewingOpening ? opening?.kind ?? null : null} onOpen={open} />
         <span className="dlg-head-count">节点 {count}</span>
         <button type="button" className={cn('dlg-head-report', reporting && 'on')} disabled={!!pending} aria-pressed={reporting}
           title={pending ? '这一轮回答完以后才能生成' : '把整棵对话树整理成一份文档'}
@@ -311,10 +334,11 @@ export function ExplorationDialogue({ detail: d, initialNodeId, onDetail, onClos
                     {l.key === REPORT ? (
                       <ReportView exp={d.id} onBack={() => setReporting(false)} />
                     ) : l.key === OPENING ? (
-                      lastOpening.current ? <OpeningView d={d} opening={lastOpening.current} pending={pending?.layer === OPENING ? pending : null} stopping={stopping} onStop={() => void stop()} follow={openingFollow} /> : null
+                      lastOpening.current ? <OpeningView d={d} opening={lastOpening.current} pending={pending?.layer === OPENING ? pending : null} stopping={stopping} onStop={() => void stop()} onBack={() => setViewingOpening(false)} follow={openingFollow} /> : null
                     ) : n ? (
                       <NodeView d={d} node={n} pending={pending?.layer === l.key ? pending : null} refused={refused?.layer === l.key ? refused : null}
                         busy={!!pending} stopping={stopping} atEndFirst={kept?.id === n.id && kept.atEnd} activeFileId={preview?.file.id ?? null} fileCache={fileCache}
+                        opening={opening} onOpenOpening={openOpening}
                         onOpen={open} onSend={(next) => void send(n, next)} onStop={() => void stop()} onRetry={retry}
                         onBack={pop} onDelete={() => setDeleting(n)} onOpenFile={openFile} />
                     ) : null}
@@ -325,19 +349,17 @@ export function ExplorationDialogue({ detail: d, initialNodeId, onDetail, onClos
             );
           })}
         </div>
-        {preview ? (
-          <FilePreviewPane
-            expId={d.id}
-            file={preview.file}
-            isHistorical={previewIsHistorical}
-            onJumpLatest={latestPreview ? () => setPreview({ file: latestPreview, followLatest: true }) : undefined}
-            mode="side"
-            fullscreen={previewFull}
-            onFullscreenChange={setPreviewFull}
-            onClose={closePreview}
-            cache={fileCache}
-          />
-        ) : null}
+        <FilePreviewPane
+          expId={d.id}
+          file={preview?.file ?? null}
+          isHistorical={previewIsHistorical}
+          onJumpLatest={latestPreview ? () => setPreview({ file: latestPreview, followLatest: true }) : undefined}
+          mode="side"
+          fullscreen={previewFull}
+          onFullscreenChange={setPreviewFull}
+          onClose={closePreview}
+          cache={fileCache}
+        />
         <NodeMap nodes={d.nodes} current={node.id} />
       </div>
       <Confirm open={!!deleting} title={deleting ? `删除节点「${deleting.name}」？` : ''} confirm="删除" onConfirm={removeNode} onClose={() => setDeleting(null)}>
@@ -427,26 +449,48 @@ export function OpeningHead({ d, opening }: { d: ExplorationDetail; opening: Ope
   return <div className="dlg-forkhead-title"><Dot kind={opening.kind} /><b>{openingName(opening.kind)}</b><span>从{from}第 {(at?.index ?? 0) + 1} 轮岔出</span></div>;
 }
 
-// OpeningView is the drawer of a node being opened: what it is, and its
-// first question being answered.
-function OpeningView({ d, opening, pending, stopping, onStop, follow }: { d: ExplorationDetail; opening: Opening; pending: Pending | null; stopping: boolean; onStop: () => void; follow: MutableRefObject<boolean> }) {
+// OpeningView is the drawer of a node being opened: what it is, its
+// first question being answered, and the same composer with Stop icon.
+function OpeningView({ d, opening, pending, stopping, onStop, onBack, follow }: {
+  d: ExplorationDetail; opening: Opening; pending: Pending | null; stopping: boolean; onStop: () => void; onBack: () => void; follow: MutableRefObject<boolean>;
+}) {
   const scroller = useRef<HTMLDivElement>(null);
+  const field = useRef<FieldHandle>(null);
   const { onScroll } = useFollow(scroller, pending, null, follow);
+  const turnNo = turnNoIn(d.nodes);
+  const at = turnAt(d.nodes, opening.fork);
+  const fromName = at ? nameOf(at.node) : '主节点';
   return (
     <div className="dlg-node">
+      <div className="dlg-node-bar">
+        <button type="button" className="dlg-back" onClick={onBack}><ChevronLeft />{fromName}</button>
+      </div>
       <div className="dlg-scroll" ref={scroller} onScroll={onScroll}>
         <div className="dlg-col">
           <div className="dlg-forkhead"><OpeningHead d={d} opening={opening} /></div>
-          {pending ? <Asking paper={!!d.paperId} question={pending.question} run={pending.run} kind={opening.kind} turnNo={turnNoIn(d.nodes)} /> : null}
-          {pending ? (
-            <div className="dlg-stop" role="status">
-              <div><b>后台生成中</b><span>关闭窗口或切换页面不会中断任务。</span></div>
-              <button type="button" disabled={stopping} onClick={onStop}><Square />{stopping ? '正在停止…' : '停止'}</button>
-            </div>
-          ) : null}
+          {pending ? <Asking paper={!!d.paperId} question={pending.question} run={pending.run} kind={opening.kind} turnNo={turnNo} /> : null}
         </div>
       </div>
-      <CreditLine />
+      <Composer
+        field={field}
+        busy={!!pending}
+        stopping={stopping}
+        blocked=""
+        ready={false}
+        placeholder="接着问…（选中回复里的文字可以引用）"
+        turnNo={turnNo}
+        menu={false}
+        onMenu={() => {}}
+        menuHead=""
+        full={d.nodes.length >= MAX_NODES}
+        kind={null}
+        menuDisabled
+        tags={null}
+        onKind={() => {}}
+        onChange={() => {}}
+        onSend={() => {}}
+        onStop={onStop}
+      />
     </div>
   );
 }
@@ -474,12 +518,14 @@ export function useFollow(scroller: RefObject<HTMLDivElement | null>, pending: P
 // ask the next question. The box is the node's own, kept while the reader
 // is in a node above it: what is typed (the passages quoted from replies
 // among the words), the kind of node to open with it and the turn marked.
-function NodeView({ d, node, pending, refused, busy, stopping, atEndFirst, activeFileId, fileCache, onOpen, onSend, onStop, onRetry, onBack, onDelete, onOpenFile }: {
+function NodeView({ d, node, pending, refused, busy, stopping, atEndFirst, activeFileId, fileCache, opening, onOpenOpening, onOpen, onSend, onStop, onRetry, onBack, onDelete, onOpenFile }: {
   d: ExplorationDetail; node: DialogueNode; pending: Pending | null; refused: Refused | null; busy: boolean; stopping: boolean;
   // a node just opened from a reply the reader followed to its end opens at its end
   atEndFirst: boolean;
   activeFileId: number | null;
   fileCache: MutableRefObject<Map<number, ExplorationFile>>;
+  opening: Opening | null;
+  onOpenOpening: () => void;
   onOpen: (id: number) => void; onSend: (next: Next) => void; onStop: () => void; onRetry: (t: Turn) => void;
   onBack: () => boolean; onDelete: () => void; onOpenFile: (f: TurnFile) => void;
 }) {
@@ -530,6 +576,7 @@ function NodeView({ d, node, pending, refused, busy, stopping, atEndFirst, activ
             pending?.retry === t.id ? <Asking paper={!!d.paperId} key={t.id} question={pending.question} run={pending.run} kind={node.kind} turnNo={turnNo} /> : (
               <TurnView key={t.id} d={d} node={node} turn={t} first={node.kind === 'main' && i === 0} last={i === node.turns.length - 1}
                 busy={busy} full={full} forking={forkAt === t.id} turnNo={turnNo} activeFileId={activeFileId} fileCache={fileCache}
+                opening={opening} onOpenOpening={onOpenOpening}
                 onOpen={onOpen} onRetry={onRetry} onOpenFile={onOpenFile}
                 onFork={() => { carryDo({ type: 'fork', turn: t.id }); setMenu(true); }} />
             )
@@ -571,7 +618,7 @@ export function ForkHead({ d, node }: { d: ExplorationDetail; node: DialogueNode
       <div className="dlg-forkhead-title"><Dot kind={node.kind} /><b>{node.name}</b><span>{KINDS[node.kind].label} · 从{from}第 {at.index + 1} 轮岔出</span></div>
       <div className="dlg-forkhead-turn">
         <small>岔出的那一轮</small>
-        <p>{plain(at.node.kind === 'main' && at.index === 0 ? `${d.title}：${d.concept}` : turn.reply)}</p>
+        <p>{plain(at.node.kind === 'main' && at.index === 0 ? (d.concept ? `${d.title}：${d.concept}` : d.explanation) : turn.reply)}</p>
       </div>
       <div className="dlg-rule"><span>继承到这一轮为止 · 共 {seen} 轮 · 之后的内容和其他节点不带进来</span></div>
     </div>
@@ -587,12 +634,14 @@ const plain = (md: string) => md.replace(/<[^>]+>/g, ' ').replace(/[#*`>|_-]+/g,
 // copy, the icon to fork a node from the turn (greyed out once the
 // dialogue is full), try again when it failed, and a chip for each node
 // opened on it. forking: the turn is marked as where a new node forks from.
-function TurnView({ d, node, turn: t, first, last, busy, full, forking, turnNo, activeFileId, fileCache, onOpen, onFork, onRetry, onOpenFile }: {
+function TurnView({ d, node, turn: t, first, last, busy, full, forking, turnNo, activeFileId, fileCache, opening, onOpenOpening, onOpen, onFork, onRetry, onOpenFile }: {
   d: ExplorationDetail; node: DialogueNode; turn: Turn; first: boolean; last: boolean; busy: boolean; full: boolean; forking: boolean;
   turnNo: TurnNo; activeFileId: number | null; fileCache: MutableRefObject<Map<number, ExplorationFile>>;
+  opening: Opening | null; onOpenOpening: () => void;
   onOpen: (id: number) => void; onFork: () => void; onRetry: (t: Turn) => void; onOpenFile: (f: TurnFile) => void;
 }) {
   const forks = forksAt(d.nodes, t.id);
+  const openingHere = opening?.fork === t.id ? opening : null;
   // what the reply may cite: the sources of its chain (ADR 0013)
   const table = useMemo(() => citationTable(d.nodes, t.id), [d.nodes, t.id]);
   const stop = t.meta.interrupted ? INTERRUPTED[t.meta.interrupted] : null;
@@ -602,12 +651,18 @@ function TurnView({ d, node, turn: t, first, last, busy, full, forking, turnNo, 
       <Asked question={first ? { text: d.firstQuestion, attachments: [] } : t.question} kind={node.kind} turnNo={turnNo} />
       {forking ? <div className="exp-page-here"><GitBranch aria-hidden />从此处岔出</div> : null}
       {first ? (
-        <div className="dlg-reply dlg-analysis">
-          <h3 className="analysis-title"><MathText text={d.title} /></h3>
-          <p className="analysis-concept"><MathText text={d.concept} /></p>
-          <div className="analysis-label">概念解释</div>
-          <div className="analysis-explanation"><LazyMarkdown math text={d.explanation} components={documentParts} /></div>
-        </div>
+        d.concept ? (
+          <div className="dlg-reply dlg-analysis">
+            <h3 className="analysis-title"><MathText text={d.title} /></h3>
+            <p className="analysis-concept"><MathText text={d.concept} /></p>
+            <div className="analysis-label">概念解释</div>
+            <div className="analysis-explanation"><LazyMarkdown math text={d.explanation} components={documentParts} /></div>
+          </div>
+        ) : (
+          <div className="dlg-reply prose-wrap">
+            <LazyMarkdown math text={d.explanation} components={documentParts} />
+          </div>
+        )
       ) : (
         <>
           {t.reply ? (
@@ -631,13 +686,18 @@ function TurnView({ d, node, turn: t, first, last, busy, full, forking, turnNo, 
           <button type="button" className={cn(forking && 'on')} aria-label="从这一轮岔出" title={full ? FULL_TEXT : '从这一轮岔出'} disabled={full || busy} onClick={onFork}><GitBranch /></button>
         </div>
       ) : null}
-      {forks.length ? (
+      {forks.length || openingHere ? (
         <div className="exp-page-forks">
           {forks.map((n) => (
             <button type="button" key={n.id} className={cn('dlg-chip', `kind-${n.kind}`)} onClick={() => onOpen(n.id)} title={`${KINDS[n.kind].label}：${n.name}`}>
               <Dot kind={n.kind} /><span>{n.name}</span><small>{n.turns.length} 轮</small>
             </button>
           ))}
+          {openingHere ? (
+            <button type="button" className={cn('dlg-chip', `kind-${openingHere.kind}`)} onClick={onOpenOpening} title={`${openingName(openingHere.kind)}（生成中）`}>
+              <Dot kind={openingHere.kind} /><span>{openingName(openingHere.kind)}</span><small>生成中…</small>
+            </button>
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -777,9 +837,9 @@ export function KindMenu({ head, full, kind, onKind }: { head: string; full: boo
 // (the kind of node, the turn marked) on a line of their own at its top,
 // the field with the quotes among the words, and under them ＋ for the
 // kinds of node (menu), why it cannot be sent (blocked), and send.
-function Composer({ field, busy, stopping, blocked, ready, placeholder, turnNo, menu, onMenu, menuHead, full, kind, onKind, tags, onChange, onSend, onStop }: {
+function Composer({ field, busy, stopping, blocked, ready, placeholder, turnNo, menu, onMenu, menuHead, full, kind, menuDisabled, onKind, tags, onChange, onSend, onStop }: {
   field: RefObject<FieldHandle | null>; busy: boolean; stopping: boolean; blocked: string; ready: boolean; placeholder: string; turnNo: TurnNo;
-  menu: boolean; onMenu: (on: boolean) => void; menuHead: string; full: boolean; kind: NewKind | null;
+  menu: boolean; onMenu: (on: boolean) => void; menuHead: string; full: boolean; kind: NewKind | null; menuDisabled?: boolean;
   onKind: (k: NewKind) => void; tags: ReactNode; onChange: (q: Question) => void; onSend: () => void; onStop: () => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
@@ -797,7 +857,7 @@ function Composer({ field, busy, stopping, blocked, ready, placeholder, turnNo, 
         {tags ? <div className="dlg-card-tags">{tags}</div> : null}
         <QuoteField handle={field} placeholder={placeholder} label="接着问" turnNo={turnNo} onChange={onChange} onEnter={() => { if (ready && !busy) onSend(); }} />
         <div className="dlg-card-foot">
-          <button type="button" className={cn('exp-page-plus', menu && 'on')} aria-label="开节点" title="开一个新节点" aria-expanded={menu} onClick={() => onMenu(!menu)}><Plus /></button>
+          <button type="button" className={cn('exp-page-plus', menu && 'on')} aria-label="开节点" title="开一个新节点" aria-expanded={menu} disabled={menuDisabled} onClick={() => onMenu(!menu)}><Plus /></button>
           <span className="dlg-card-note">{blocked}</span>
           <button type="button" className={cn('dlg-send', busy && 'stop')} aria-label={busy ? '停止生成' : '发送'} title={busy ? '停止生成' : '发送'} disabled={busy ? stopping : !ready} onClick={busy ? onStop : onSend}>
             {busy ? <Square /> : <ArrowUp />}

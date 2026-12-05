@@ -23,8 +23,19 @@ import (
 // with assistant.ErrContextTooLong when what would go is past the model's
 // window.
 func AnalysisMessages(p course.Passage, quote string, choice assistant.Length, t assistant.Turn) (msgs []assistant.Message, related bool, err error) {
+	return selectionMessages(p, quote, choice, t, assistant.AnalysisPromptOf(t), "")
+}
+
+// InquiryMessages assembles the request of a free-form inquiry about the
+// passage's selection and the reader's custom question.
+func InquiryMessages(p course.Passage, quote, question string, choice assistant.Length, t assistant.Turn) (msgs []assistant.Message, related bool, err error) {
+	return selectionMessages(p, quote, choice, t, assistant.InquiryPromptOf(t), question)
+}
+
+func selectionMessages(p course.Passage, quote string, choice assistant.Length, t assistant.Turn, prompt assistant.Prompt, question string) (msgs []assistant.Message, related bool, err error) {
 	limits := assistant.LimitsOf(t)
 	sent := passage(p, quote)
+	sent.Question = question
 	narrow, err := assistant.ChooseLength(p.Lesson.Markdown, choice, limits)
 	if err != nil {
 		return nil, false, err
@@ -32,7 +43,7 @@ func AnalysisMessages(p course.Passage, quote string, choice assistant.Length, t
 	if narrow {
 		sent = relatedSections(p, sent)
 	}
-	msgs = assistant.AnalysisPromptOf(t).Messages(sent)
+	msgs = prompt.Messages(sent)
 	if assistant.EstimateMessages(msgs) > limits.Input {
 		return nil, false, assistant.ErrContextTooLong
 	}

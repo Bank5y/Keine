@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Languages, Sparkles, X } from 'lucide-react';
+import { Languages, MessageCircleQuestionMark, Sparkles, X } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
 import {
   canTranslateSelection, cardOf, creditText, fallbackNote, fromTranslation, isAPICard,
@@ -18,7 +18,7 @@ import { cn } from '@/lib/utils';
 // why. A sentence comes from the full translation when it has it (free),
 // else on the AI or API path from the backend. Every card hands the
 // selection to 分析. Nothing is kept.
-export function LookupCard({ paperId, text, sentence, sentenceIds, wordSentenceIds, units, onAnalyze, onClose }: {
+export function LookupCard({ paperId, text, sentence, sentenceIds, wordSentenceIds, units, onAnalyze, onAsk, onClose }: {
   paperId: number;
   // the selection, formulas as TeX, and the sentence it is in
   text: string;
@@ -28,6 +28,7 @@ export function LookupCard({ paperId, text, sentence, sentenceIds, wordSentenceI
   wordSentenceIds: string[];
   units: UnitView[] | null;
   onAnalyze: () => void;
+  onAsk?: () => void;
   onClose: () => void;
 }) {
   const mode = useLookupMode();
@@ -67,7 +68,10 @@ export function LookupCard({ paperId, text, sentence, sentenceIds, wordSentenceI
       {head}{body}
       <div className="lk-foot">
         <span>{creditText(look)}</span>
-        <button type="button" className="ann-btn analyze" onClick={onAnalyze}><Sparkles />分析</button>
+        <span className="lk-foot-acts">
+          <button type="button" className="ann-btn analyze" onClick={onAnalyze}><Sparkles />分析</button>
+          {onAsk ? <button type="button" className="ann-btn analyze ann-icon-btn" aria-label="问询" title="问询" onClick={onAsk}><MessageCircleQuestionMark /></button> : null}
+        </span>
       </div>
     </div>
   );

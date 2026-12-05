@@ -31,6 +31,8 @@ const (
 var (
 	//go:embed prompts/paper_analysis.md
 	paperAnalysisSystem string
+	//go:embed prompts/paper_inquiry.md
+	paperInquirySystem string
 	//go:embed prompts/paper_followup.md
 	paperFollowupSystem string
 )
@@ -40,6 +42,8 @@ var (
 var (
 	PaperAnalysisPrompt    = paperAnalysisPrompt("")
 	PaperAnalysisWebPrompt = paperAnalysisPrompt(analysisWeb)
+	PaperInquiryPrompt     = paperInquiryPrompt("")
+	PaperInquiryWebPrompt  = paperInquiryPrompt(inquiryWeb)
 	// PaperFollowupPrompt is the prompt of a turn after a paper's analysis.
 	PaperFollowupPrompt = newPrompt("paper-followup-1", paperFollowupSystem, DefaultStyle)
 )
@@ -52,12 +56,28 @@ func paperAnalysisPrompt(web string) Prompt {
 	return newPrompt("paper-analysis-1", system, DefaultStyle, SourcePaperInfo, SourcePaperOutline, SourceSelection, SourcePaperSection)
 }
 
+func paperInquiryPrompt(web string) Prompt {
+	if web != "" {
+		web = "\n" + strings.TrimSpace(strings.ReplaceAll(web, "课程之外", "论文之外")) + "\n"
+	}
+	system := strings.Replace(paperInquirySystem, "{{WEB}}", web, 1)
+	return newPrompt("paper-inquiry-1", system, DefaultStyle, SourcePaperInfo, SourcePaperOutline, SourceSelection, SourcePaperSection, SourceQuestion)
+}
+
 // PaperAnalysisPromptOf is the paper analysis prompt of a run on t.
 func PaperAnalysisPromptOf(t Turn) Prompt {
 	if t.Searches() {
 		return PaperAnalysisWebPrompt
 	}
 	return PaperAnalysisPrompt
+}
+
+// PaperInquiryPromptOf is the paper inquiry prompt of a run on t.
+func PaperInquiryPromptOf(t Turn) Prompt {
+	if t.Searches() {
+		return PaperInquiryWebPrompt
+	}
+	return PaperInquiryPrompt
 }
 
 // PaperPassage is a selection in a paper and what surrounds it.
@@ -84,6 +104,8 @@ type PaperPassage struct {
 	Section string
 	// Cited are the references the selection cites.
 	Cited []string
+	// Question is the reader's custom question for an inquiry turn.
+	Question string
 }
 
 // PaperMessages puts the prompt and a paper passage's sources together as
@@ -139,6 +161,8 @@ func (in PaperPassage) section(s Source) string {
 				b.WriteString("\n- " + c)
 			}
 		}
+	case SourceQuestion:
+		b.WriteString(headQuestion + "\n" + strings.TrimSpace(in.Question))
 	}
 	return b.String()
 }

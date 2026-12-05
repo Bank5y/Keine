@@ -217,7 +217,7 @@ var errSearchFirst = errors.New("standalone entity answered before a search")
 // provider route, the calls declare the provider's own, and each of its
 // steps is an activity too. The meta returned, on failure too, lists what
 // either found.
-func Analyze(ctx context.Context, run Run, msgs []Message, out Sink) (Analysis, Meta, error) {
+func prepareRun(run Run, out Sink, plain bool) *analysisRun {
 	if run.Now == nil {
 		run.Now = time.Now
 	}
@@ -231,6 +231,12 @@ func Analyze(ctx context.Context, run Run, msgs []Message, out Sink) (Analysis, 
 	}
 	r := newAnalysisRun(run, out)
 	r.web = web
+	r.plain = plain
+	return r
+}
+
+func Analyze(ctx context.Context, run Run, msgs []Message, out Sink) (Analysis, Meta, error) {
+	r := prepareRun(run, out, false)
 	c, err := r.loop(ctx, msgs)
 	if err != nil {
 		return Analysis{}, r.meta(), err
@@ -238,6 +244,17 @@ func Analyze(ctx context.Context, run Run, msgs []Message, out Sink) (Analysis, 
 	m := r.meta()
 	m.Kind = KindOf(c.parser.get(PartKind))
 	return c.parser.parts(), m, nil
+}
+
+// Inquire runs a free-form inquiry about a selection, streaming Markdown directly
+// without fixed analysis tags or structured format checks.
+func Inquire(ctx context.Context, run Run, msgs []Message, out Sink) (string, Meta, error) {
+	r := prepareRun(run, out, true)
+	c, err := r.loop(ctx, msgs)
+	if err != nil {
+		return "", r.meta(), err
+	}
+	return strings.TrimSpace(c.raw), r.meta(), nil
 }
 
 // meta is what the run found, the searches billed (on the Keine tool

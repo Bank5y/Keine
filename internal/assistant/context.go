@@ -19,6 +19,8 @@ const (
 	SourceSelection Source = "selection"
 	// SourceLesson is the whole lesson text, the selected place marked.
 	SourceLesson Source = "lesson"
+	// SourceQuestion is the reader's own question in an inquiry turn.
+	SourceQuestion Source = "question"
 )
 
 // Prompt is a versioned skill prompt with the context sources it goes
@@ -45,13 +47,18 @@ const (
 	headSelection      = "## 选中的原文"
 	headLesson         = "## 本讲全文"
 	headLessonSections = "## 本讲小节目录"
+	headQuestion       = "## 读者的问题"
 )
+
+const inquiryWeb = "这次可以联网：web_search 查课程之外的事实，摘要不够用时用 web_fetch 读全文。只在问题需要核实课程之外的事实（真实系统的现状、具体数字、相关背景）时才搜，否则不搜。搜到的资料只用来核实和补充，正文里不写链接、不写来源，也不写「据搜索」之类的说法。"
 
 var (
 	//go:embed prompts/analysis.md
 	analysisSystem string
 	//go:embed prompts/analysis_web.md
 	analysisWeb string
+	//go:embed prompts/inquiry.md
+	inquirySystem string
 )
 
 // AnalysisPrompt is the prompt of an analysis on a model that searches no
@@ -61,6 +68,8 @@ var (
 var (
 	AnalysisPrompt    = analysisPrompt("")
 	AnalysisWebPrompt = analysisPrompt(analysisWeb)
+	InquiryPrompt     = inquiryPrompt("")
+	InquiryWebPrompt  = inquiryPrompt(inquiryWeb)
 )
 
 // analysisPrompt is the analysis prompt with the paragraph on searching
@@ -73,12 +82,28 @@ func analysisPrompt(web string) Prompt {
 	return newPrompt("analysis-5", system, DefaultStyle, SourceCourseInfo, SourceOutline, SourceSelection, SourceLesson)
 }
 
+func inquiryPrompt(web string) Prompt {
+	if web != "" {
+		web = "\n" + strings.TrimSpace(web) + "\n"
+	}
+	system := strings.Replace(inquirySystem, "{{WEB}}", web, 1)
+	return newPrompt("inquiry-1", system, DefaultStyle, SourceCourseInfo, SourceOutline, SourceSelection, SourceLesson, SourceQuestion)
+}
+
 // AnalysisPromptOf is the analysis prompt of a run on t.
 func AnalysisPromptOf(t Turn) Prompt {
 	if t.Searches() {
 		return AnalysisWebPrompt
 	}
 	return AnalysisPrompt
+}
+
+// InquiryPromptOf is the inquiry prompt of a run on t.
+func InquiryPromptOf(t Turn) Prompt {
+	if t.Searches() {
+		return InquiryWebPrompt
+	}
+	return InquiryPrompt
 }
 
 // Selected marks the selected place in the lesson text.
@@ -108,6 +133,8 @@ type Passage struct {
 	// only the sections around the selection (LengthRelated); each is
 	// indented two spaces a level below the top.
 	Sections []string
+	// Question is the reader's custom question for an inquiry turn.
+	Question string
 }
 
 type OutlineChapter struct {
@@ -169,6 +196,8 @@ func (in Passage) section(s Source) string {
 			b.WriteString("\n" + s)
 		}
 		fmt.Fprintf(&b, "\n\n## 本讲相关小节（读者选了只看相关小节：选中处所在的小节和相邻小节，选中处用 %s 标出；其余小节可以用工具按需读取）\n%s", SelectedOpen, strings.TrimSpace(in.Lesson))
+	case SourceQuestion:
+		b.WriteString(headQuestion + "\n" + strings.TrimSpace(in.Question))
 	}
 	return b.String()
 }
