@@ -11,6 +11,9 @@ import { cn } from '@/lib/utils';
 
 // a press that moves this far is a drag, not a tap
 const DRAG_START = 6;
+// how long a closed sheet stays on the page, sliding away: its transition
+// (`.exp-sheet` in styles.css) plus a frame
+const LEAVE_MS = 320;
 
 // the history entry the whole-screen exploration stands on
 export const ENTRY = { keineSheet: true };
@@ -64,12 +67,23 @@ export function useSheet(heldBack?: () => boolean): [SheetState, (e: SheetEvent)
 // Half the screen holds half (an analysis, the lesson's list), over a
 // scrim, dragged by its grip; a tap on the scrim or a pull down asks
 // onDismiss to close it. Closed, it keeps showing the exploration it held
-// as it slides away.
+// as it slides away, then leaves the page.
 export function ExplorationSheet({ sheet, exploration, initialNodeId, half, send, onDismiss, onDetail, onDeleted }: {
   sheet: SheetState; exploration: Exploration | null; initialNodeId?: number; half: ReactNode; send: (e: SheetEvent) => void; onDismiss: () => void;
   onDetail: (d: ExplorationDetail) => void; onDeleted: (id: number) => void;
 }) {
   const { detent } = sheet;
+  // closed, the sheet slides down out of the page and then goes: a sheet
+  // kept there, just below the screen, is what a reader who pinches the
+  // reading view smaller finds sitting at the bottom
+  const open = detent !== 'closed';
+  const [mounted, setMounted] = useState(open);
+  if (open && !mounted) setMounted(true);
+  useEffect(() => {
+    if (open) return undefined;
+    const t = setTimeout(() => setMounted(false), LEAVE_MS);
+    return () => clearTimeout(t);
+  }, [open]);
   const [shown, setShown] = useState(exploration);
   if (exploration && exploration !== shown) setShown(exploration);
   // what the sheet held last, kept as it slides away
@@ -117,8 +131,8 @@ export function ExplorationSheet({ sheet, exploration, initialNodeId, half, send
     else send({ type: 'release', dy });
   };
 
-  const open = detent !== 'closed';
   const style = { transform: `translateY(calc(${DETENT_TOP[detent] * 100}% + ${dy ?? 0}px))` } as CSSProperties;
+  if (!mounted) return null;
   return createPortal(
     <>
     <div className={cn('exp-sheet-scrim', detent === 'half' && 'on')} onClick={onDismiss} aria-hidden />
