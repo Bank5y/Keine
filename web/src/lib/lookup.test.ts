@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cardOf, fallbackNote, fromTranslation, splitSenses, type Result } from '@/lib/lookup';
+import { cardOf, creditLine, fallbackNote, fromTranslation, splitSenses, type Result } from '@/lib/lookup';
 import type { UnitView } from '@/lib/translation-align';
 
 const units: UnitView[] = [
@@ -38,5 +38,13 @@ describe('a selection translation card', () => {
     expect(fromTranslation(['p1.s2', 'p3.s1'], units)).toBeNull();
     expect(fromTranslation(['p1.s1'], null)).toBeNull();
     expect(fromTranslation([], units)).toBeNull();
+  });
+  it('formats dictionary and AI credits at the bottom of the card', () => {
+    expect(creditLine({ source: 'dict', kind: 'word', found: true, credit: 'Wiktionary（CC BY-SA 4.0）' })).toBe('释义来自 Wiktionary（CC BY-SA 4.0）');
+    expect(creditLine({ source: 'dict', kind: 'word', found: true, credit: 'ECDICT（MIT）' })).toBe('释义来自 ECDICT（MIT）');
+    expect(creditLine({ source: 'ai', kind: 'word', found: true, credit: 'AI 生成' })).toBe('AI 生成');
+    expect(creditLine({ source: 'dict', kind: 'word', found: false, credit: 'Wiktionary（CC BY-SA 4.0）' })).toBe('');
+    expect(creditLine({ source: 'dict', kind: 'sentence', found: true, credit: 'Wiktionary（CC BY-SA 4.0）' })).toBe('');
+    expect(creditLine(null)).toBe('');
   });
 });

@@ -4,6 +4,7 @@
 package lookup
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/Bank5y/keine/internal/dict"
@@ -96,8 +97,9 @@ const (
 
 // What a result's content is credited to.
 const (
-	CreditECDICT = "ECDICT（MIT）"
-	CreditAI     = "AI 生成"
+	CreditECDICT     = "ECDICT（MIT）"
+	CreditWiktionary = "Wiktionary（CC BY-SA 4.0）"
+	CreditAI         = "AI 生成"
 )
 
 // FromEntry is a dictionary entry as a result.
@@ -111,6 +113,34 @@ func FromEntry(e dict.Entry) Result {
 	}
 	for _, f := range e.Forms {
 		r.Forms = append(r.Forms, Form{Name: f.Label, Words: []string{f.Word}})
+	}
+	return r
+}
+
+// FromWiktionary converts a pruned Wiktionary entry into a lookup result.
+func FromWiktionary(e dict.WiktionaryEntry) Result {
+	r := Result{
+		Source:          SourceDict,
+		Credit:          CreditWiktionary,
+		Kind:            string(e.Kind),
+		Found:           true,
+		DictionaryReady: true,
+		Headword:        e.Headword,
+		Lemma:           e.Lemma,
+	}
+	for _, p := range e.Phonetics {
+		r.Phonetics = append(r.Phonetics, Phonetic{Region: p.Region, Symbol: p.Symbol})
+	}
+	for _, s := range e.Senses {
+		if len(s.Translations) > 0 {
+			r.Senses = append(r.Senses, Sense{POS: s.POS, Means: slices.Clone(s.Translations)})
+		}
+		if len(s.Glosses) > 0 {
+			r.Senses = append(r.Senses, Sense{POS: s.POS, Means: slices.Clone(s.Glosses)})
+		}
+	}
+	for _, f := range e.Forms {
+		r.Forms = append(r.Forms, Form{Name: f.Label, Words: slices.Clone(f.Words)})
 	}
 	return r
 }

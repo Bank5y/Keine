@@ -47,6 +47,12 @@ export function cardOf(r: Result): Card {
   return r.found ? r.kind : 'none';
 }
 
+// creditLine formats the source attribution at the bottom of a card.
+export function creditLine(r: Pick<Result, 'kind' | 'found' | 'source' | 'credit'> | null): string {
+  if (!r || r.kind === 'sentence' || !r.found || !r.credit) return '';
+  return r.source === 'dict' ? `释义来自 ${r.credit}` : r.credit;
+}
+
 const FELL_BACK: Record<Fallback['reason'], string> = {
   unavailable: '站点还没有配置翻译模型',
   credits: '今天的积分不够',

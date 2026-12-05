@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Languages, Sparkles, X } from 'lucide-react';
 import { api, ApiError } from '@/lib/api';
-import { cardOf, fallbackNote, fromTranslation, RELATION_LABEL, splitSenses, type Card, type LookupMode, type Result, type Sense } from '@/lib/lookup';
+import { cardOf, creditLine, fallbackNote, fromTranslation, RELATION_LABEL, splitSenses, type Card, type LookupMode, type Result, type Sense } from '@/lib/lookup';
 import { useLookupMode } from '@/lib/session';
 import type { UnitView } from '@/lib/translation-align';
 import { cn } from '@/lib/utils';
@@ -60,7 +60,7 @@ export function LookupCard({ paperId, text, sentence, sentenceIds, wordSentenceI
     <div className="lookup-card">
       {head}{body}
       <div className="lk-foot">
-        <span>{look && look.kind !== 'sentence' && look.found && look.credit ? (look.source === 'dict' ? `释义来自 ${look.credit}` : look.credit) : ''}</span>
+        <span>{creditLine(look)}</span>
         <button type="button" className="ann-btn analyze" onClick={onAnalyze}><Sparkles />分析</button>
       </div>
     </div>

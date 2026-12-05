@@ -45,3 +45,62 @@ func TestAnEntryWithoutAPhoneticHasNone(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 }
+
+// Seam under test (Slice 3a): lookup.FromWiktionary converts dict.WiktionaryEntry into lookup.Result.
+// Catches: CreditWiktionary attribution, UK/US phonetics, Chinese + English senses ordering,
+// English-only entries without translations, multi-word forms, lemma propagation.
+// Misses: DB persistence and HTTP layering (tested in server/lookup_test.go).
+func TestFromWiktionaryEntry(t *testing.T) {
+	e := dict.WiktionaryEntry{
+		Kind:     dict.Word,
+		Headword: "Gave",
+		Lemma:    "give",
+		Phonetics: []dict.Phonetic{
+			{Region: "uk", Symbol: "ɡɪv"},
+			{Region: "us", Symbol: "ɡɪv"},
+		},
+		Senses: []dict.WiktionarySense{
+			{POS: "v.", Translations: []string{"给", "给予"}, Glosses: []string{"To transfer possession."}},
+			{POS: "n.", Translations: []string{"弹性"}, Glosses: []string{"Amount of bending."}},
+		},
+		Forms: []dict.WiktionaryForm{
+			{Label: "过去式", Words: []string{"gave"}},
+			{Label: "过去分词", Words: []string{"given"}},
+		},
+	}
+	want := Result{
+		Source:          SourceDict,
+		Credit:          CreditWiktionary,
+		Kind:            "word",
+		Found:           true,
+		DictionaryReady: true,
+		Headword:        "Gave",
+		Lemma:           "give",
+		Phonetics:       []Phonetic{{Region: "uk", Symbol: "ɡɪv"}, {Region: "us", Symbol: "ɡɪv"}},
+		Senses: []Sense{
+			{POS: "v.", Means: []string{"给", "给予"}},
+			{POS: "v.", Means: []string{"To transfer possession."}},
+			{POS: "n.", Means: []string{"弹性"}},
+			{POS: "n.", Means: []string{"Amount of bending."}},
+		},
+		Forms: []Form{
+			{Name: "过去式", Words: []string{"gave"}},
+			{Name: "过去分词", Words: []string{"given"}},
+		},
+	}
+	if got := FromWiktionary(e); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got  %+v\nwant %+v", got, want)
+	}
+
+	engOnly := FromWiktionary(dict.WiktionaryEntry{
+		Kind:     dict.Word,
+		Headword: "agentic",
+		Senses:   []dict.WiktionarySense{{POS: "adj.", Glosses: []string{"Relating to agency."}}},
+		Forms:    []dict.WiktionaryForm{},
+	})
+	if engOnly.Credit != CreditWiktionary || !engOnly.Found || !engOnly.DictionaryReady ||
+		engOnly.Phonetics != nil || engOnly.Forms != nil ||
+		!reflect.DeepEqual(engOnly.Senses, []Sense{{POS: "adj.", Means: []string{"Relating to agency."}}}) {
+		t.Fatalf("english only = %+v", engOnly)
+	}
+}

@@ -92,6 +92,14 @@ type Options struct {
 	// DictionaryURL is where ECDICT's ecdict.csv and lemma.en.txt are
 	// downloaded from (default: its GitHub repository at release 1.0.28).
 	DictionaryURL string
+	// WiktionaryURL is where English Wiktionary JSONL (.jsonl or
+	// .jsonl.gz) is downloaded from (default: kaikki.org raw wiktextract
+	// dump).
+	WiktionaryURL string
+	// MaxWiktionaryUploadBytes and MaxWiktionaryUnpackedBytes cap
+	// Wiktionary uploads and decompressed streams (defaults: 4 GiB / 32 GiB).
+	MaxWiktionaryUploadBytes   int64
+	MaxWiktionaryUnpackedBytes int64
 	// ModelsDir is where local embedding models are downloaded to (#227).
 	ModelsDir string
 	// Arxiv tells what arXiv says of a paper (default: arXiv itself, at
@@ -532,6 +540,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/admin/dictionary", s.adminOnly(s.dictionaryState))
 	s.mux.HandleFunc("POST /api/admin/dictionary/download", s.adminOnly(s.downloadDictionary))
 	s.mux.HandleFunc("POST /api/admin/dictionary/upload", s.adminOnly(s.uploadDictionary))
+	s.mux.HandleFunc("GET /api/admin/dictionary/wiktionary", s.adminOnly(s.wiktionaryState))
+	s.mux.HandleFunc("POST /api/admin/dictionary/wiktionary/download", s.adminOnly(s.downloadWiktionary))
+	s.mux.HandleFunc("POST /api/admin/dictionary/wiktionary/upload", s.adminOnly(s.uploadWiktionary))
 	s.mux.HandleFunc("GET /api/my/papers", s.signedIn(s.myPapers))
 	s.mux.HandleFunc("POST /api/courses/{id}/subscribe", s.signedIn(s.courseAction(s.subscribe)))
 	s.mux.HandleFunc("DELETE /api/courses/{id}/subscribe", s.signedIn(s.courseAction(s.unsubscribe)))
