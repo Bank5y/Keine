@@ -205,8 +205,195 @@ export const getExploration = (id: number) => api<ExplorationDetail>('GET', `/ap
 export const renameExploration = (id: number, title: string) =>
   api<ExplorationDetail>('PATCH', `/api/explorations/${id}`, { title });
 
+export const moveExploration = (id: number, projectId: number) =>
+  api<ExplorationDetail>('PATCH', `/api/explorations/${id}`, { projectId });
+
 export const getRecentExplorations = () =>
   api<{ explorations: RecentExploration[] }>('GET', '/api/explorations/recent').then((r) => r.explorations ?? []);
+
+// ---- Exploration projects, sidebar 3-category trees & project search (#310) ----
+
+export interface ExplorationProject {
+  id: number;
+  name: string;
+  isDefault: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SidebarExploration {
+  id: number;
+  title: string;
+  nodes: number;
+  activeAt: string;
+  createdAt: string;
+}
+
+export interface SidebarFreeProject extends ExplorationProject {
+  count: number;
+  explorations: SidebarExploration[];
+}
+
+export interface SidebarCourseLesson {
+  lessonId: number;
+  lessonKey: string;
+  title: string;
+  explorations: SidebarExploration[];
+}
+
+export interface SidebarCourseProject {
+  courseId: number;
+  title: string;
+  count: number;
+  activeAt: string;
+  lessons: SidebarCourseLesson[];
+}
+
+export interface SidebarPaperProject {
+  paperId: number;
+  title: string;
+  count: number;
+  activeAt: string;
+  explorations: SidebarExploration[];
+}
+
+export interface SidebarProjects {
+  free: SidebarFreeProject[];
+  courses: SidebarCourseProject[];
+  papers: SidebarPaperProject[];
+}
+
+export interface ProjectLessonFilter {
+  lessonId: number;
+  lessonKey: string;
+  title: string;
+  count: number;
+}
+
+export interface ProjectExplorationItem {
+  id: number;
+  source: ExplorationSource;
+  title: string;
+  summary: string;
+  quote?: string;
+  lessonId?: number;
+  lessonKey?: string;
+  lessonTitle?: string;
+  projectId?: number;
+  projectName?: string;
+  nodes: number;
+  turns: number;
+  activeAt: string;
+  createdAt: string;
+  matchExcerpt?: string;
+}
+
+export interface ProjectOverview {
+  kind: ExplorationSource;
+  id: number;
+  title: string;
+  isDefault?: boolean;
+  originHref?: string;
+  totalCount: number;
+  lessons?: ProjectLessonFilter[];
+  explorations: ProjectExplorationItem[];
+}
+
+export interface DeleteProjectResult {
+  moved: number;
+  defaultProjectId: number;
+}
+
+export const getExplorationSidebar = () =>
+  api<SidebarProjects>('GET', '/api/explorations/sidebar');
+
+export const createExplorationProject = (name: string) =>
+  api<ExplorationProject>('POST', '/api/exploration-projects', { name });
+
+export const renameExplorationProject = (id: number, name: string) =>
+  api<ExplorationProject>('PATCH', `/api/exploration-projects/${id}`, { name });
+
+export const deleteExplorationProject = (id: number) =>
+  api<DeleteProjectResult>('DELETE', `/api/exploration-projects/${id}`);
+
+export const getProjectOverview = (
+  kind: ExplorationSource,
+  id: number,
+  opts: { q?: string; lessonKey?: string } = {},
+) => {
+  const params = new URLSearchParams();
+  if (opts.q?.trim()) params.set('q', opts.q.trim());
+  if (opts.lessonKey) params.set('lessonKey', opts.lessonKey);
+  const qs = params.toString();
+  return api<ProjectOverview>('GET', `/api/exploration-projects/${kind}/${id}${qs ? `?${qs}` : ''}`);
+};
+
+// ---- Resource Library: aggregated exploration files & quota release (#311) ----
+
+export type LibraryFileType = 'html' | 'svg' | 'code';
+
+export interface ExplorationStorage {
+  usedBytes: number;
+  quotaBytes: number;
+  customQuotaBytes: number | null;
+  defaultQuotaBytes: number;
+  fileCount: number;
+}
+
+export interface LibrarySnapshot {
+  id: number;
+  turnId: number;
+  nodeId: number;
+  nodeName: string;
+  path: string;
+  byteSize: number;
+  lines: number;
+  op: 'create' | 'update';
+  createdAt: string;
+}
+
+export interface LibraryFileGroup {
+  explorationId: number;
+  explorationTitle: string;
+  source: ExplorationSource;
+  courseTitle?: string;
+  paperTitle?: string;
+  projectName?: string;
+  path: string;
+  fileType: LibraryFileType;
+  latest: LibrarySnapshot;
+  snapshotCount: number;
+  totalBytes: number;
+  snapshots: LibrarySnapshot[];
+}
+
+export interface LibraryFilesResult {
+  storage: ExplorationStorage;
+  groups: LibraryFileGroup[];
+}
+
+export interface DeleteFilesResult {
+  deletedFiles: number;
+  freedBytes: number;
+  storage: ExplorationStorage;
+}
+
+export const getLibraryFiles = (
+  filter: { q?: string; type?: '' | LibraryFileType; source?: '' | ExplorationSource } = {},
+) => {
+  const params = new URLSearchParams();
+  if (filter.q?.trim()) params.set('q', filter.q.trim());
+  if (filter.type) params.set('type', filter.type);
+  if (filter.source) params.set('source', filter.source);
+  const qs = params.toString();
+  return api<LibraryFilesResult>('GET', `/api/exploration-files${qs ? `?${qs}` : ''}`);
+};
+
+export const deleteFileSnapshot = (expId: number, fileId: number) =>
+  api<DeleteFilesResult>('DELETE', `/api/explorations/${expId}/files/${fileId}`);
+
+export const deleteFilePath = (expId: number, path: string) =>
+  api<DeleteFilesResult>('DELETE', `/api/explorations/${expId}/files?path=${encodeURIComponent(path)}`);
 
 export const deleteExploration = (id: number) => api<void>('DELETE', `/api/explorations/${id}`);
 

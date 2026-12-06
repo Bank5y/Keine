@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type MutableRefObject, type ReactNode, type RefObject } from 'react';
-import { BookOpen, ChevronLeft, Copy, ExternalLink, FileText, GitBranch, Menu, Pencil, Plus, RotateCcw, Square, Telescope, TextQuote, Trash2, X, ArrowUp } from 'lucide-react';
+import { BookOpen, ChevronLeft, Copy, ExternalLink, FileText, FolderInput, GitBranch, Menu, Pencil, Plus, RotateCcw, Square, Telescope, TextQuote, Trash2, X, ArrowUp } from 'lucide-react';
 import { toast } from 'sonner';
 import { Credit, documentParts, Lookups, Notice, Ticker } from '@/components/analysis-popover';
 import { Confirm } from '@/components/confirm';
@@ -262,12 +262,12 @@ const reduced = () => window.matchMedia('(prefers-reduced-motion: reduce)').matc
 // three at most, older ones sliding off; the header's path reaches every
 // one. A read-only map of the whole tree sits on the right.
 export function ExplorationDialogue({
-  detail: d, initialNodeId, initialRun, embedded = false, originLink, onDetail, onClose, onRename, onDelete, onPreviewOpenChange, escTaken,
+  detail: d, initialNodeId, initialRun, embedded = false, originLink, onDetail, onClose, onRename, onMove, onDelete, onPreviewOpenChange, escTaken,
 }: {
   detail: ExplorationDetail; initialNodeId?: number; initialRun?: DialogueRunSummary | null;
   embedded?: boolean; originLink?: OriginLink | null;
   onDetail: (d: ExplorationDetail) => void; onClose?: () => void;
-  onRename?: () => void; onDelete?: () => void; onPreviewOpenChange?: (open: boolean) => void;
+  onRename?: () => void; onMove?: () => void; onDelete?: () => void; onPreviewOpenChange?: (open: boolean) => void;
   escTaken?: MutableRefObject<() => boolean>;
 }) {
   const main = d.nodes.find((n) => n.kind === 'main')!;
@@ -519,6 +519,9 @@ export function ExplorationDialogue({
           aria-label="生成探索报告" onClick={() => { clearRefused(); setReporting(true); }}><FileText /><span>生成探索报告</span></button>
         {embedded && free && onRename ? (
           <button type="button" className="dlg-head-icon" aria-label="重命名探索" title="重命名" onClick={onRename}><Pencil /></button>
+        ) : null}
+        {embedded && free && onMove ? (
+          <button type="button" className="dlg-head-icon" aria-label="移动到项目" title="移动到项目" onClick={onMove}><FolderInput /></button>
         ) : null}
         {embedded && onDelete ? (
           <button type="button" className="dlg-head-icon del" aria-label="删除探索" title="删除探索" onClick={onDelete}><Trash2 /></button>

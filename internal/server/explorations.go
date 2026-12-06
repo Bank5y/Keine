@@ -172,10 +172,18 @@ func writeExplorationError(w http.ResponseWriter, r *http.Request, err error) bo
 		writeError(w, http.StatusBadRequest, "question_too_long", "问题太长，请精简后再试。")
 	case errors.Is(err, course.ErrProjectNotFound):
 		writeError(w, http.StatusNotFound, "project_not_found", "探索项目不存在。")
+	case errors.Is(err, course.ErrInvalidProjectName):
+		writeError(w, http.StatusBadRequest, "invalid_project_name", "项目名称不能为空，且不超过 40 个字符。")
+	case errors.Is(err, course.ErrProjectNameTaken):
+		writeError(w, http.StatusConflict, "project_name_taken", "已存在同名探索项目。")
+	case errors.Is(err, course.ErrDefaultProjectProtected):
+		writeError(w, http.StatusBadRequest, "default_project_protected", "默认项目不可重命名或删除。")
 	case errors.Is(err, course.ErrInvalidTitle):
 		writeError(w, http.StatusBadRequest, "invalid_title", "标题不能为空，且不超过 80 个字符。")
 	case errors.Is(err, course.ErrCannotRenameExploration):
 		writeError(w, http.StatusBadRequest, "cannot_rename_exploration", "只有自由探索支持手动重命名。")
+	case errors.Is(err, course.ErrCannotMoveExploration):
+		writeError(w, http.StatusBadRequest, "cannot_move_exploration", "课程与论文探索不可移入自由项目。")
 	case errors.Is(err, course.ErrEmptyExploration):
 		writeError(w, http.StatusBadRequest, "exploration_empty", "探索还没有已完成的对话轮次，暂时无法生成报告。")
 	default:
@@ -262,24 +270,40 @@ func (s *Server) deleteExploration(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// renameExploration manually renames one of the reader's free explorations (#309).
-func (s *Server) renameExploration(w http.ResponseWriter, r *http.Request) {
+// updateExploration manually renames and/or moves one of the reader's free
+// explorations (#309, #310).
+func (s *Server) updateExploration(w http.ResponseWriter, r *http.Request) {
 	id, ok := explorationIDParam(w, r)
 	if !ok {
 		return
 	}
 	var in struct {
-		Title string `json:"title"`
+		Title     *string `json:"title,omitempty"`
+		ProjectID *int64  `json:"projectId,omitempty"`
 	}
 	if !readJSON(w, r, &in) {
 		return
 	}
-	user := currentUser(r)
-	d, err := s.courses.RenameExploration(r.Context(), user, id, in.Title)
-	if !writeExplorationError(w, r, err) {
+	if in.Title == nil && in.ProjectID == nil {
+		writeExplorationError(w, r, course.ErrBadInput)
 		return
 	}
-	s.dialogueRuns.updateTitle(user.ID, d.ID, d.Title)
+	user := currentUser(r)
+	var d course.ExplorationDetail
+	var err error
+	if in.Title != nil {
+		d, err = s.courses.RenameExploration(r.Context(), user, id, *in.Title)
+		if !writeExplorationError(w, r, err) {
+			return
+		}
+		s.dialogueRuns.updateTitle(user.ID, d.ID, d.Title)
+	}
+	if in.ProjectID != nil {
+		d, err = s.courses.MoveExploration(r.Context(), user, id, *in.ProjectID)
+		if !writeExplorationError(w, r, err) {
+			return
+		}
+	}
 	writeJSON(w, http.StatusOK, explorationView{d, firstQuestion(d)})
 }
 

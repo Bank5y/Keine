@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type MutableRefObject, type PointerEvent, type ReactNode } from 'react';
-import { ArrowUp, ChevronLeft, Copy, ExternalLink, FileText, GitBranch, Pencil, Plus, RotateCcw, Square, Telescope, TextQuote, Trash2, X } from 'lucide-react';
+import { ArrowUp, ChevronLeft, Copy, ExternalLink, FileText, FolderInput, GitBranch, Pencil, Plus, RotateCcw, Square, Telescope, TextQuote, Trash2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { documentParts } from '@/components/analysis-popover';
 import { CitedMarkdown } from '@/components/cited-markdown';
@@ -96,11 +96,11 @@ export function ExplorationPage({ id, initialNodeId, tree, report, send, onDetai
 // /explore workspace on narrow screens (#309), reusing the swipeable node tree,
 // report overlay, and file preview overlay while keeping the workspace shell.
 export function EmbeddedExplorationPage({
-  detail: d, initialNodeId, initialRun, originLink, onDetail, onRename, onDeleted,
+  detail: d, initialNodeId, initialRun, originLink, onDetail, onRename, onMove, onDeleted,
 }: {
   detail: ExplorationDetail; initialNodeId?: number; initialRun?: DialogueRunSummary | null;
   originLink?: OriginLink | null; onDetail: (d: ExplorationDetail) => void;
-  onRename?: () => void; onDeleted: (id: number) => void;
+  onRename?: () => void; onMove?: () => void; onDeleted: (id: number) => void;
 }) {
   const [tree, setTree] = useState(false);
   const [report, setReport] = useState(false);
@@ -144,6 +144,7 @@ export function EmbeddedExplorationPage({
         send={send}
         onDetail={onDetail}
         onRename={onRename}
+        onMove={onMove}
         onDeleted={() => onDeleted(d.id)}
       />
       {report ? (
@@ -216,11 +217,11 @@ const CARRIED = 'exp-carried';
 // version kept), or stopped (why)
 type ReportRun = { status: 'idle' } | { status: 'running' } | { status: 'done'; version: number } | { status: 'refused'; code: string; message: string };
 
-function Dialogue({ d, initialNodeId, initialRun, embedded = false, originLink, tree, send, onDetail, onRename, onDeleted }: {
+function Dialogue({ d, initialNodeId, initialRun, embedded = false, originLink, tree, send, onDetail, onRename, onMove, onDeleted }: {
   d: ExplorationDetail; initialNodeId?: number; initialRun?: DialogueRunSummary | null;
   embedded?: boolean; originLink?: OriginLink | null;
   tree: boolean; send: (e: SheetEvent) => void; onDetail: (d: ExplorationDetail) => void;
-  onRename?: () => void; onDeleted: () => void;
+  onRename?: () => void; onMove?: () => void; onDeleted: () => void;
 }) {
   const onClose = () => send({ type: 'close' });
   const main = d.nodes.find((n) => n.kind === 'main')!;
@@ -489,6 +490,9 @@ function Dialogue({ d, initialNodeId, initialRun, embedded = false, originLink, 
         ) : null}
         {embedded && free && onRename ? (
           <button type="button" className="exp-page-icon" aria-label="重命名探索" title="重命名" onClick={onRename}><Pencil /></button>
+        ) : null}
+        {embedded && free && onMove ? (
+          <button type="button" className="exp-page-icon" aria-label="移动到项目" title="移动到项目" onClick={onMove}><FolderInput /></button>
         ) : null}
         <button type="button" className={cn('exp-page-icon', reportRun.status === 'running' && 'busy')} aria-label="生成探索报告"
           title={anyPending ? '所有节点回答完以后才能生成' : !hasTurns ? '第一轮回答完成后才能生成' : '生成探索报告'} disabled={anyPending || !hasTurns || reportRun.status === 'running'} onClick={() => void writeReport()}><FileText /></button>
