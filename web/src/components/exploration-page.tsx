@@ -556,6 +556,7 @@ function Dialogue({ d, initialNodeId, initialRun, embedded = false, originLink, 
           </>
         )}
         onKind={(k) => { carryDo({ type: 'kind', kind: k }); setMenu(false); }} kind={carry.kind} onSend={() => void submit()} onStop={() => void stop(activeLayer)}
+        embedded={embedded}
         searchEnabled={effectiveToggles.webSearch}
         toggles={<DialogueToggles prefs={togglePrefs} capability={followupCap} disabled={!!mine} onChange={updateTogglePrefs} />} />
       {/* the left edge hints at the drawer */}
@@ -726,10 +727,10 @@ function TurnView({ d, turn: t, first, last, busy, full, forking, selected, turn
 // with the credit line: ＋ on its left offers the kinds of node (menu),
 // the tags show what the question carries, and blocked says why it cannot
 // be sent, in place of the placeholder.
-function Composer({ text, onText, busy, stopping, blocked, ready, placeholder, menu, onMenu, menuHead, full, kind, menuDisabled, onKind, tags, onSend, onStop, searchEnabled, toggles }: {
+function Composer({ text, onText, busy, stopping, blocked, ready, placeholder, menu, onMenu, menuHead, full, kind, menuDisabled, onKind, tags, onSend, onStop, embedded = false, searchEnabled, toggles }: {
   text: string; onText: (t: string) => void; busy: boolean; stopping: boolean; blocked: string; ready: boolean; placeholder: string;
   menu: boolean; onMenu: (on: boolean) => void; menuHead: string; full: boolean; kind: NewKind | null; menuDisabled?: boolean;
-  onKind: (k: NewKind) => void; tags: ReactNode; onSend: () => void; onStop: () => void; searchEnabled?: boolean; toggles?: ReactNode;
+  onKind: (k: NewKind) => void; tags: ReactNode; onSend: () => void; onStop: () => void; embedded?: boolean; searchEnabled?: boolean; toggles?: ReactNode;
 }) {
   const keyboard = useKeyboardInset(true);
   const foot = useRef<HTMLDivElement>(null);
@@ -742,7 +743,11 @@ function Composer({ text, onText, busy, stopping, blocked, ready, placeholder, m
   }, [menu, onMenu]);
   const send = () => { if (ready && !busy) onSend(); };
   return (
-    <div className="exp-page-foot" ref={foot} style={keyboard ? { paddingBottom: keyboard } : undefined}>
+    <div
+      className="exp-page-foot"
+      ref={foot}
+      style={keyboard ? { paddingBottom: embedded ? `max(10px, calc(${keyboard}px - var(--bar-h, 0px)))` : keyboard } : undefined}
+    >
       {menu ? <KindMenu head={menuHead} full={full} kind={kind} onKind={onKind} /> : null}
       <div className={cn('dlg-box exp-page-box', busy && 'off')}>
         <button type="button" className={cn('exp-page-plus', menu && 'on')} aria-label="开节点" aria-expanded={menu} disabled={menuDisabled} onClick={() => onMenu(!menu)}><Plus /></button>
