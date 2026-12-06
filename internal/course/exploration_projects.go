@@ -68,6 +68,26 @@ func (s *Service) CreateExplorationProject(ctx context.Context, viewer auth.User
 	return p, err
 }
 
+// lockEditableProject locks viewer's custom project for update, returning
+// ErrProjectNotFound if missing or ErrDefaultProjectProtected if it is 「默认」.
+func lockEditableProject(ctx context.Context, tx pgx.Tx, userID, projectID int64) error {
+	var isDefault bool
+	err := tx.QueryRow(ctx, `
+		SELECT is_default FROM exploration_projects
+		WHERE id = $1 AND user_id = $2
+		FOR UPDATE`, projectID, userID).Scan(&isDefault)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrProjectNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if isDefault {
+		return ErrDefaultProjectProtected
+	}
+	return nil
+}
+
 // RenameExplorationProject renames one of viewer's custom projects (#310).
 // The built-in 「默认」 project returns ErrDefaultProjectProtected.
 func (s *Service) RenameExplorationProject(ctx context.Context, viewer auth.User, projectID int64, rawName string) (ExplorationProject, error) {
@@ -77,19 +97,8 @@ func (s *Service) RenameExplorationProject(ctx context.Context, viewer auth.User
 	}
 	var p ExplorationProject
 	err = s.tx(ctx, func(tx pgx.Tx) error {
-		var isDefault bool
-		err := tx.QueryRow(ctx, `
-			SELECT is_default FROM exploration_projects
-			WHERE id = $1 AND user_id = $2
-			FOR UPDATE`, projectID, viewer.ID).Scan(&isDefault)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrProjectNotFound
-		}
-		if err != nil {
+		if err := lockEditableProject(ctx, tx, viewer.ID, projectID); err != nil {
 			return err
-		}
-		if isDefault {
-			return ErrDefaultProjectProtected
 		}
 		err = tx.QueryRow(ctx, `
 			UPDATE exploration_projects
@@ -117,19 +126,8 @@ type DeleteProjectResult struct {
 func (s *Service) DeleteExplorationProject(ctx context.Context, viewer auth.User, projectID int64) (DeleteProjectResult, error) {
 	var res DeleteProjectResult
 	err := s.tx(ctx, func(tx pgx.Tx) error {
-		var isDefault bool
-		err := tx.QueryRow(ctx, `
-			SELECT is_default FROM exploration_projects
-			WHERE id = $1 AND user_id = $2
-			FOR UPDATE`, projectID, viewer.ID).Scan(&isDefault)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrProjectNotFound
-		}
-		if err != nil {
+		if err := lockEditableProject(ctx, tx, viewer.ID, projectID); err != nil {
 			return err
-		}
-		if isDefault {
-			return ErrDefaultProjectProtected
 		}
 		def, err := ensureDefaultProject(ctx, tx, viewer.ID)
 		if err != nil {
@@ -154,11 +152,22 @@ func (s *Service) DeleteExplorationProject(ctx context.Context, viewer auth.User
 	return res, err
 }
 
-// MoveExploration moves a free exploration into another of viewer's free
-// projects without altering its recent dialogue activity timestamp (#310).
-// Course and paper explorations return ErrCannotMoveExploration.
-func (s *Service) MoveExploration(ctx context.Context, viewer auth.User, explorationID, targetProjectID int64) (ExplorationDetail, error) {
-	if targetProjectID <= 0 {
+// UpdateExploration atomically renames and/or moves one of viewer's free
+// explorations inside a single transaction without altering its recent
+// dialogue activity timestamp (#309, #310).
+func (s *Service) UpdateExploration(ctx context.Context, viewer auth.User, explorationID int64, rawTitle *string, targetProjectID *int64) (ExplorationDetail, error) {
+	if rawTitle == nil && targetProjectID == nil {
+		return ExplorationDetail{}, ErrBadInput
+	}
+	var title string
+	if rawTitle != nil {
+		var err error
+		title, err = ValidateExplorationTitle(*rawTitle)
+		if err != nil {
+			return ExplorationDetail{}, err
+		}
+	}
+	if targetProjectID != nil && *targetProjectID <= 0 {
 		return ExplorationDetail{}, ErrProjectNotFound
 	}
 	err := s.tx(ctx, func(tx pgx.Tx) error {
@@ -174,21 +183,49 @@ func (s *Service) MoveExploration(ctx context.Context, viewer auth.User, explora
 			return err
 		}
 		if curProjectID == nil {
-			return ErrCannotMoveExploration
+			if targetProjectID != nil {
+				return ErrCannotMoveExploration
+			}
+			return ErrCannotRenameExploration
 		}
-		if _, err := resolveProject(ctx, tx, viewer.ID, targetProjectID); err != nil {
-			return err
+		if targetProjectID != nil {
+			if _, err := resolveProject(ctx, tx, viewer.ID, *targetProjectID); err != nil {
+				return err
+			}
 		}
-		_, err = tx.Exec(ctx, `
-			UPDATE explorations
-			SET project_id = $3, updated_at = now()
-			WHERE id = $1 AND user_id = $2`, explorationID, viewer.ID, targetProjectID)
-		return err
+		if rawTitle != nil {
+			if _, err := tx.Exec(ctx, `
+				UPDATE explorations SET title = $3, updated_at = now()
+				WHERE id = $1 AND user_id = $2`, explorationID, viewer.ID, title); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `
+				UPDATE exploration_nodes SET name = $2
+				WHERE exploration_id = $1 AND kind = 'main'`, explorationID, title); err != nil {
+				return err
+			}
+		}
+		if targetProjectID != nil {
+			if _, err := tx.Exec(ctx, `
+				UPDATE explorations
+				SET project_id = $3, updated_at = now()
+				WHERE id = $1 AND user_id = $2`, explorationID, viewer.ID, *targetProjectID); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return ExplorationDetail{}, err
 	}
 	return s.ExplorationDetail(ctx, viewer, explorationID)
+}
+
+// MoveExploration moves a free exploration into another of viewer's free
+// projects without altering its recent dialogue activity timestamp (#310).
+// Course and paper explorations return ErrCannotMoveExploration.
+func (s *Service) MoveExploration(ctx context.Context, viewer auth.User, explorationID, targetProjectID int64) (ExplorationDetail, error) {
+	return s.UpdateExploration(ctx, viewer, explorationID, nil, &targetProjectID)
 }
 
 func isUniqueViolation(err error) bool {
@@ -641,6 +678,7 @@ func (s *Service) ProjectOverview(ctx context.Context, viewer auth.User, kind Ex
 		where += ` AND (
 			e.title ILIKE ` + pIdx + ` ESCAPE '\'
 			OR e.quote ILIKE ` + pIdx + ` ESCAPE '\'
+			OR e.translated ILIKE ` + pIdx + ` ESCAPE '\'
 			OR e.concept ILIKE ` + pIdx + ` ESCAPE '\'
 			OR EXISTS (
 				SELECT 1 FROM exploration_nodes n
@@ -648,7 +686,10 @@ func (s *Service) ProjectOverview(ctx context.Context, viewer auth.User, kind Ex
 				WHERE n.exploration_id = e.id
 				  AND (
 					coalesce(t.question->>'text', '') ILIKE ` + pIdx + ` ESCAPE '\'
-					OR t.question::text ILIKE ` + pIdx + ` ESCAPE '\'
+					OR EXISTS (
+						SELECT 1 FROM jsonb_array_elements(coalesce(t.question->'attachments', '[]'::jsonb)) att
+						WHERE coalesce(att->>'text', '') ILIKE ` + pIdx + ` ESCAPE '\'
+					)
 					OR t.reply ILIKE ` + pIdx + ` ESCAPE '\'
 				  )
 			)
@@ -666,6 +707,7 @@ func (s *Service) ProjectOverview(ctx context.Context, viewer auth.User, kind Ex
 		       coalesce(ep.name, ''),
 		       e.title,
 		       e.quote,
+		       e.translated,
 		       e.concept,
 		       coalesce((
 		           SELECT coalesce(t.question->>'text', '')
@@ -694,14 +736,14 @@ func (s *Service) ProjectOverview(ctx context.Context, viewer auth.User, kind Ex
 	var matchedIDs []int64
 	for rows.Next() {
 		var (
-			item              ProjectExplorationItem
-			courseID, paperID int64
-			concept, firstQ   string
+			item                        ProjectExplorationItem
+			courseID, paperID           int64
+			translated, concept, firstQ string
 		)
 		if err := rows.Scan(
 			&item.ID, &courseID, &item.LessonID, &item.LessonKey, &item.LessonTitle,
 			&paperID, &item.ProjectID, &item.ProjectName,
-			&item.Title, &item.Quote, &concept, &firstQ,
+			&item.Title, &item.Quote, &translated, &concept, &firstQ,
 			&item.Nodes, &item.Turns, &item.ActiveAt, &item.CreatedAt,
 		); err != nil {
 			return ProjectOverview{}, err
@@ -718,7 +760,7 @@ func (s *Service) ProjectOverview(ctx context.Context, viewer auth.User, kind Ex
 			}
 		}
 		if q != "" {
-			if ex := buildMatchExcerpt(q, item.Quote, concept, firstQ); ex != "" {
+			if ex := buildMatchExcerpt(q, item.Quote, translated, concept, firstQ); ex != "" {
 				item.MatchExcerpt = ex
 			} else if !strings.Contains(strings.ToLower(item.Title), strings.ToLower(q)) {
 				matchedIDs = append(matchedIDs, item.ID)
@@ -730,18 +772,29 @@ func (s *Service) ProjectOverview(ctx context.Context, viewer auth.User, kind Ex
 		return ProjectOverview{}, err
 	}
 
-	// For items matched inside deeper dialogue turns, pull one matching turn excerpt.
+	// For items matched inside deeper dialogue turns or question attachments,
+	// pull one matching turn excerpt.
 	if q != "" && len(matchedIDs) > 0 {
 		mRows, err := s.db.Query(ctx, `
 			SELECT DISTINCT ON (n.exploration_id)
 			       n.exploration_id,
 			       coalesce(t.question->>'text', ''),
+			       coalesce((
+			           SELECT att->>'text'
+			           FROM jsonb_array_elements(coalesce(t.question->'attachments', '[]'::jsonb)) att
+			           WHERE coalesce(att->>'text', '') ILIKE $2 ESCAPE '\'
+			           LIMIT 1
+			       ), ''),
 			       t.reply
 			FROM exploration_nodes n
 			JOIN exploration_turns t ON t.node_id = n.id
 			WHERE n.exploration_id = ANY($1)
 			  AND (
 				coalesce(t.question->>'text', '') ILIKE $2 ESCAPE '\'
+				OR EXISTS (
+					SELECT 1 FROM jsonb_array_elements(coalesce(t.question->'attachments', '[]'::jsonb)) att
+					WHERE coalesce(att->>'text', '') ILIKE $2 ESCAPE '\'
+				)
 				OR t.reply ILIKE $2 ESCAPE '\'
 			  )
 			ORDER BY n.exploration_id, t.id DESC`, matchedIDs, pat)
@@ -752,11 +805,11 @@ func (s *Service) ProjectOverview(ctx context.Context, viewer auth.User, kind Ex
 		excerpts := map[int64]string{}
 		for mRows.Next() {
 			var eid int64
-			var qText, reply string
-			if err := mRows.Scan(&eid, &qText, &reply); err != nil {
+			var qText, attText, reply string
+			if err := mRows.Scan(&eid, &qText, &attText, &reply); err != nil {
 				return ProjectOverview{}, err
 			}
-			excerpts[eid] = buildMatchExcerpt(q, qText, reply)
+			excerpts[eid] = buildMatchExcerpt(q, qText, attText, reply)
 		}
 		if err := mRows.Err(); err != nil {
 			return ProjectOverview{}, err

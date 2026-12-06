@@ -89,6 +89,16 @@ func TestExplorationProjectCRUDFallbackAndMove(t *testing.T) {
 	aliceProj := alice.mustOK(alice.do("POST", "/api/exploration-projects", map[string]any{"name": "Alice项目"})).json()
 	expectError(t, bob.do("PATCH", fmt.Sprintf("/api/explorations/%d", expDefID), map[string]any{"projectId": int(aliceProj["id"].(float64))}), http.StatusNotFound, "project_not_found")
 
+	// Atomic PATCH: valid title + invalid projectId must NOT partially rename.
+	origTitle := detail(t, bob, expDefID)["title"].(string)
+	expectError(t, bob.do("PATCH", fmt.Sprintf("/api/explorations/%d", expDefID), map[string]any{
+		"title":     "不应生效的半提交标题",
+		"projectId": int(aliceProj["id"].(float64)),
+	}), http.StatusNotFound, "project_not_found")
+	if got := detail(t, bob, expDefID)["title"].(string); got != origTitle {
+		t.Fatalf("non-atomic PATCH committed title %q, want %q", got, origTitle)
+	}
+
 	_, _, courseExpID := pinnedExploration(t, bob)
 	expectError(t, bob.do("PATCH", fmt.Sprintf("/api/explorations/%d", courseExpID), map[string]any{"projectId": p2ID}), http.StatusBadRequest, "cannot_move_exploration")
 
@@ -139,9 +149,16 @@ func TestExplorationSidebarReadOnlyTreesAndProjectSearch(t *testing.T) {
 	// 3. Free explorations in a custom project.
 	proj := bob.mustOK(bob.do("POST", "/api/exploration-projects", map[string]any{"name": "GPU 算子"})).json()
 	projID := int(proj["id"].(float64))
+	// Paper explorations cannot be moved into free projects either.
+	expectError(t, bob.do("PATCH", fmt.Sprintf("/api/explorations/%d", paperExpID), map[string]any{"projectId": projID}), http.StatusBadRequest, "cannot_move_exploration")
 	e1, _ := postEvents(t, bob, "/api/explorations/free", map[string]any{
 		"projectId": projID,
-		"question":  question("GPU 算子优化思路"),
+		"question": map[string]any{
+			"text": "GPU 算子优化思路",
+			"attachments": []map[string]any{
+				{"kind": "selection", "text": "WarpSpecializationSnippet"},
+			},
+		},
 	})
 	var freeMatchID int
 	for _, ev := range e1 {
@@ -193,8 +210,26 @@ func TestExplorationSidebarReadOnlyTreesAndProjectSearch(t *testing.T) {
 	if !strings.Contains(hits[0].(map[string]any)["matchExcerpt"].(string), "FlashAttention-3") {
 		t.Fatalf("expected matchExcerpt for dialogue body hit: %+v", hits[0])
 	}
+	// Title search, attachment-text search (with excerpt), and JSON key non-match regression.
+	byTitle := bob.mustOK(bob.do("GET", fmt.Sprintf("/api/exploration-projects/free/%d?q=%s", projID, url.QueryEscape("完全无关")), nil)).json()["explorations"].([]any)
+	if len(byTitle) != 1 {
+		t.Fatalf("free project title search = %+v, want 1", byTitle)
+	}
+	byAttachment := bob.mustOK(bob.do("GET", fmt.Sprintf("/api/exploration-projects/free/%d?q=%s", projID, url.QueryEscape("WarpSpecializationSnippet")), nil)).json()["explorations"].([]any)
+	if len(byAttachment) != 1 || int(byAttachment[0].(map[string]any)["id"].(float64)) != freeMatchID {
+		t.Fatalf("free project attachment search = %+v, want [%d]", byAttachment, freeMatchID)
+	}
+	if !strings.Contains(byAttachment[0].(map[string]any)["matchExcerpt"].(string), "WarpSpecializationSnippet") {
+		t.Fatalf("expected matchExcerpt for attachment hit: %+v", byAttachment[0])
+	}
+	for _, jsonKey := range []string{"attachments", "selection"} {
+		falseHits := bob.mustOK(bob.do("GET", fmt.Sprintf("/api/exploration-projects/free/%d?q=%s", projID, jsonKey), nil)).json()["explorations"].([]any)
+		if len(falseHits) != 0 {
+			t.Fatalf("search for JSON key %q falsely matched %d explorations", jsonKey, len(falseHits))
+		}
+	}
 
-	// Verify course project homepage: dialogue-body search + lesson filter + originHref.
+	// Verify course project homepage: dialogue-body search, question-text search, lesson filter + originHref.
 	courseSearch := bob.mustOK(bob.do("GET", fmt.Sprintf("/api/exploration-projects/course/%d?q=%s&lessonKey=%s", courseID, url.QueryEscape("随机超时"), url.QueryEscape(lessonKey)), nil)).json()
 	if courseSearch["originHref"] != fmt.Sprintf("/courses/%d", courseID) {
 		t.Fatalf("course originHref = %v", courseSearch["originHref"])
@@ -202,6 +237,10 @@ func TestExplorationSidebarReadOnlyTreesAndProjectSearch(t *testing.T) {
 	cHits := courseSearch["explorations"].([]any)
 	if len(cHits) != 1 || int(cHits[0].(map[string]any)["id"].(float64)) != courseExpID {
 		t.Fatalf("course project dialogue search = %+v", cHits)
+	}
+	courseByQuestion := bob.mustOK(bob.do("GET", fmt.Sprintf("/api/exploration-projects/course/%d?q=%s", courseID, url.QueryEscape("怎么避免活锁")), nil)).json()["explorations"].([]any)
+	if len(courseByQuestion) != 1 || int(courseByQuestion[0].(map[string]any)["id"].(float64)) != courseExpID {
+		t.Fatalf("course project question search = %+v, want [%d]", courseByQuestion, courseExpID)
 	}
 	// Non-matching lesson filter returns 0 items while still keeping full lessons filter metadata.
 	courseWrongLesson := bob.mustOK(bob.do("GET", fmt.Sprintf("/api/exploration-projects/course/%d?lessonKey=nonexistent", courseID), nil)).json()

@@ -289,20 +289,12 @@ func (s *Server) updateExploration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user := currentUser(r)
-	var d course.ExplorationDetail
-	var err error
-	if in.Title != nil {
-		d, err = s.courses.RenameExploration(r.Context(), user, id, *in.Title)
-		if !writeExplorationError(w, r, err) {
-			return
-		}
-		s.dialogueRuns.updateTitle(user.ID, d.ID, d.Title)
+	d, err := s.courses.UpdateExploration(r.Context(), user, id, in.Title, in.ProjectID)
+	if !writeExplorationError(w, r, err) {
+		return
 	}
-	if in.ProjectID != nil {
-		d, err = s.courses.MoveExploration(r.Context(), user, id, *in.ProjectID)
-		if !writeExplorationError(w, r, err) {
-			return
-		}
+	if in.Title != nil {
+		s.dialogueRuns.updateTitle(user.ID, d.ID, d.Title)
 	}
 	writeJSON(w, http.StatusOK, explorationView{d, firstQuestion(d)})
 }

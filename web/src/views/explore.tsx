@@ -6,7 +6,6 @@ import {
   ChevronRight,
   FileText,
   Folder,
-  FolderInput,
   FolderOpen,
   FolderPlus,
   Loader2,
@@ -26,7 +25,12 @@ import { Confirm } from '@/components/confirm';
 import { ExplorationDialogue } from '@/components/exploration-dialogue';
 import { EmbeddedExplorationPage } from '@/components/exploration-page';
 import { ExploreLibraryView } from '@/components/explore-library-view';
-import { ExploreProjectView, FreeExploreComposer } from '@/components/explore-project-view';
+import {
+  ExplorationSourceIcon,
+  ExploreProjectView,
+  FreeExplorationActions,
+  FreeExploreComposer,
+} from '@/components/explore-project-view';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/dialog';
 import { ApiError } from '@/lib/api';
@@ -79,12 +83,6 @@ const PROJECT_TABS: Array<{ key: ExplorationSource; label: string }> = [
   { key: 'free', label: '自由' },
 ];
 
-function SourceIcon({ source, className }: { source: ExplorationSource; className?: string }) {
-  if (source === 'course') return <BookOpen className={className} aria-hidden />;
-  if (source === 'paper') return <FileText className={className} aria-hidden />;
-  return <Telescope className={className} aria-hidden />;
-}
-
 // ExploreView is the standalone 「探索」 workspace (#309, #310, #311, ADR 0019),
 // styled in Scheme C (微轨浮纸): borderless left sidebar on --bg paper that
 // collapses into a 56px icon rail on desktop (or slides in as a drawer on
@@ -103,6 +101,7 @@ export function ExploreView({ path }: { path: string }) {
   const [projectTab, setProjectTab] = useState<ExplorationSource>('free');
   const [sidebarQuery, setSidebarQuery] = useState('');
   const [expandedNodes, setExpandedNodes] = useState<Set<string>>(() => new Set());
+  const [searchCollapsed, setSearchCollapsed] = useState<Set<string>>(() => new Set());
   const [projectRefreshTick, setProjectRefreshTick] = useState(0);
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -246,7 +245,24 @@ export function ExploreView({ path }: { path: string }) {
     return () => { alive = false; };
   }, [activeId]);
 
+  const searchingSidebar = sidebarQuery.trim().length > 0;
+  useEffect(() => {
+    setSearchCollapsed(new Set());
+  }, [sidebarQuery]);
+
+  const isNodeExpanded = (key: string) =>
+    (searchingSidebar ? !searchCollapsed.has(key) : expandedNodes.has(key));
+
   const toggleNode = (key: string) => {
+    if (searchingSidebar) {
+      setSearchCollapsed((prev) => {
+        const next = new Set(prev);
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
+        return next;
+      });
+      return;
+    }
     setExpandedNodes((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
@@ -423,7 +439,6 @@ export function ExploreView({ path }: { path: string }) {
   };
 
   // Filtered project trees for Level-1 「搜索项目」 box
-  const searchingSidebar = sidebarQuery.trim().length > 0;
   const filteredFree = useMemo(() => filterFreeProjects(sidebar.free, sidebarQuery), [sidebar.free, sidebarQuery]);
   const filteredCourses = useMemo(() => filterCourseProjects(sidebar.courses, sidebarQuery), [sidebar.courses, sidebarQuery]);
   const filteredPapers = useMemo(() => filterPaperProjects(sidebar.papers, sidebarQuery), [sidebar.papers, sidebarQuery]);
@@ -518,7 +533,7 @@ export function ExploreView({ path }: { path: string }) {
                 title={item.title}
                 onClick={() => navigate(exploreHref({ kind: 'exploration', id: item.id }))}
               >
-                <SourceIcon source={item.source} />
+                <ExplorationSourceIcon source={item.source} />
               </button>
             ))}
           </div>
@@ -578,42 +593,21 @@ export function ExploreView({ path }: { path: string }) {
                             aria-current={isCurrent ? 'page' : undefined}
                             onClick={() => navigate(exploreHref({ kind: 'exploration', id: item.id }))}
                           >
-                            <SourceIcon source={item.source} className="exp-recent-ico" />
+                            <ExplorationSourceIcon source={item.source} className="exp-recent-ico" />
                             <span className="exp-recent-text">
                               <span className="exp-recent-title" title={item.title}>{item.title}</span>
                               <span className="exp-recent-sub">{subtitle}</span>
                             </span>
                           </button>
                           {item.source === 'free' ? (
-                            <span className="exp-recent-actions">
-                              <button
-                                type="button"
-                                className="exp-recent-act"
-                                aria-label={`重命名「${item.title}」`}
-                                title="重命名"
-                                onClick={(e) => { e.stopPropagation(); openRenameExp({ id: item.id, title: item.title }); }}
-                              >
-                                <Pencil aria-hidden />
-                              </button>
-                              <button
-                                type="button"
-                                className="exp-recent-act"
-                                aria-label={`移动「${item.title}」`}
-                                title="移动到项目"
-                                onClick={(e) => { e.stopPropagation(); setMovingExp({ id: item.id, title: item.title, projectId: item.projectId ?? 0 }); }}
-                              >
-                                <FolderInput aria-hidden />
-                              </button>
-                              <button
-                                type="button"
-                                className="exp-recent-act del"
-                                aria-label={`删除「${item.title}」`}
-                                title="删除"
-                                onClick={(e) => { e.stopPropagation(); setDeletingExp({ id: item.id, title: item.title, source: item.source }); }}
-                              >
-                                <Trash2 aria-hidden />
-                              </button>
-                            </span>
+                            <FreeExplorationActions
+                              title={item.title}
+                              className="exp-recent-actions"
+                              stopPropagation
+                              onRename={() => openRenameExp({ id: item.id, title: item.title })}
+                              onMove={() => setMovingExp({ id: item.id, title: item.title, projectId: item.projectId ?? 0 })}
+                              onDelete={() => setDeletingExp({ id: item.id, title: item.title, source: item.source })}
+                            />
                           ) : null}
                         </div>
                       );
@@ -676,7 +670,7 @@ export function ExploreView({ path }: { path: string }) {
                     filteredFree.length > 0 ? (
                       filteredFree.map((proj) => {
                         const key = `free:${proj.id}`;
-                        const expanded = searchingSidebar || expandedNodes.has(key);
+                        const expanded = isNodeExpanded(key);
                         const isProjActive = route.kind === 'project' && route.projectKind === 'free' && route.id === proj.id;
                         return (
                           <div key={proj.id} className="exp-ptree-group">
@@ -737,35 +731,13 @@ export function ExploreView({ path }: { path: string }) {
                                         <Telescope className="exp-ptree-leaf-ico src-free" aria-hidden />
                                         <span>{exp.title}</span>
                                       </button>
-                                      <span className="exp-ptree-acts">
-                                        <button
-                                          type="button"
-                                          className="exp-recent-act"
-                                          aria-label={`重命名「${exp.title}」`}
-                                          title="重命名"
-                                          onClick={() => openRenameExp({ id: exp.id, title: exp.title })}
-                                        >
-                                          <Pencil aria-hidden />
-                                        </button>
-                                        <button
-                                          type="button"
-                                          className="exp-recent-act"
-                                          aria-label={`移动「${exp.title}」`}
-                                          title="移动到项目"
-                                          onClick={() => setMovingExp({ id: exp.id, title: exp.title, projectId: proj.id })}
-                                        >
-                                          <FolderInput aria-hidden />
-                                        </button>
-                                        <button
-                                          type="button"
-                                          className="exp-recent-act del"
-                                          aria-label={`删除「${exp.title}」`}
-                                          title="删除"
-                                          onClick={() => setDeletingExp({ id: exp.id, title: exp.title, source: 'free' })}
-                                        >
-                                          <Trash2 aria-hidden />
-                                        </button>
-                                      </span>
+                                      <FreeExplorationActions
+                                        title={exp.title}
+                                        className="exp-ptree-acts"
+                                        onRename={() => openRenameExp({ id: exp.id, title: exp.title })}
+                                        onMove={() => setMovingExp({ id: exp.id, title: exp.title, projectId: proj.id })}
+                                        onDelete={() => setDeletingExp({ id: exp.id, title: exp.title, source: 'free' })}
+                                      />
                                     </div>
                                   ))
                                 ) : (
@@ -783,7 +755,7 @@ export function ExploreView({ path }: { path: string }) {
                     filteredCourses.length > 0 ? (
                       filteredCourses.map((c) => {
                         const cKey = `course:${c.courseId}`;
-                        const cExpanded = searchingSidebar || expandedNodes.has(cKey);
+                        const cExpanded = isNodeExpanded(cKey);
                         const isCourseActive = route.kind === 'project' && route.projectKind === 'course' && route.id === c.courseId;
                         return (
                           <div key={c.courseId} className="exp-ptree-group">
@@ -812,7 +784,7 @@ export function ExploreView({ path }: { path: string }) {
                               <div className="exp-ptree-children">
                                 {c.lessons.map((l) => {
                                   const lKey = `lesson:${c.courseId}:${l.lessonKey}`;
-                                  const lExpanded = searchingSidebar || expandedNodes.has(lKey);
+                                  const lExpanded = isNodeExpanded(lKey);
                                   return (
                                     <div key={lKey} className="exp-ptree-lesson">
                                       <button
@@ -856,7 +828,7 @@ export function ExploreView({ path }: { path: string }) {
                   ) : filteredPapers.length > 0 ? (
                     filteredPapers.map((p) => {
                       const pKey = `paper:${p.paperId}`;
-                      const pExpanded = searchingSidebar || expandedNodes.has(pKey);
+                      const pExpanded = isNodeExpanded(pKey);
                       const isPaperActive = route.kind === 'project' && route.projectKind === 'paper' && route.id === p.paperId;
                       return (
                         <div key={p.paperId} className="exp-ptree-group">

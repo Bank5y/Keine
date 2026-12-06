@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  BookOpen,
   ChevronDown,
   ChevronRight,
   Code2,
@@ -9,21 +8,21 @@ import {
   ExternalLink,
   Eye,
   FileCode2,
-  FileText,
   FolderOpen,
   HardDrive,
   History,
   Image as ImageIcon,
   Loader2,
   Search,
-  Telescope,
   Trash2,
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Confirm } from '@/components/confirm';
+import { ExplorationSourceIcon } from '@/components/explore-project-view';
 import { FilePreviewPane, triggerFileDownload } from '@/components/file-preview-pane';
 import { Button } from '@/components/ui/button';
+import { formatStorageBytes } from '@/lib/admin-storage';
 import { ApiError } from '@/lib/api';
 import {
   deleteFilePath,
@@ -41,7 +40,6 @@ import {
 } from '@/lib/explorations';
 import {
   filterLibraryGroups,
-  formatStorageBytes,
   quotaUsageRatio,
   removePathFromGroups,
   removeSnapshotFromGroups,
@@ -82,10 +80,19 @@ function FileTypeIcon({ fileType }: { fileType: LibraryFileType }) {
   return <Code2 aria-hidden />;
 }
 
+const SOURCE_LABEL: Record<ExplorationSource, string> = {
+  course: '课程',
+  paper: '论文',
+  free: '自由',
+};
+
 function SourceBadge({ source }: { source: ExplorationSource }) {
-  if (source === 'course') return <span className="exp-lib-src src-course"><BookOpen aria-hidden />课程</span>;
-  if (source === 'paper') return <span className="exp-lib-src src-paper"><FileText aria-hidden />论文</span>;
-  return <span className="exp-lib-src src-free"><Telescope aria-hidden />自由</span>;
+  return (
+    <span className={cn('exp-lib-src', `src-${source}`)}>
+      <ExplorationSourceIcon source={source} />
+      {SOURCE_LABEL[source]}
+    </span>
+  );
 }
 
 function toTurnFile(s: LibrarySnapshot): TurnFile {

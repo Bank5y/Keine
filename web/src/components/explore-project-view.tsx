@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import {
   ArrowUp,
   BookOpen,
@@ -32,6 +32,76 @@ import { exploreHref } from '@/lib/explore-workspace';
 import { timeAgo } from '@/lib/notifications';
 import { Link, navigate } from '@/lib/router';
 import { cn } from '@/lib/utils';
+
+// ExplorationSourceIcon maps an exploration's source category to its shared
+// Lucide icon across the sidebar, project pages, and resource library.
+export function ExplorationSourceIcon({
+  source,
+  project = false,
+  className,
+}: {
+  source: ExplorationSource;
+  project?: boolean;
+  className?: string;
+}) {
+  if (source === 'course') return <BookOpen className={className} aria-hidden />;
+  if (source === 'paper') return <FileText className={className} aria-hidden />;
+  return project ? <Folder className={className} aria-hidden /> : <Telescope className={className} aria-hidden />;
+}
+
+// FreeExplorationActions renders the inline rename / move / delete button group
+// shared by the recent list, free project tree, and free project homepage.
+export function FreeExplorationActions({
+  title,
+  className,
+  stopPropagation = false,
+  onRename,
+  onMove,
+  onDelete,
+}: {
+  title: string;
+  className: string;
+  stopPropagation?: boolean;
+  onRename: () => void;
+  onMove: () => void;
+  onDelete: () => void;
+}) {
+  const wrap = (fn: () => void) => (e: MouseEvent<HTMLButtonElement>) => {
+    if (stopPropagation) e.stopPropagation();
+    fn();
+  };
+  return (
+    <span className={className}>
+      <button
+        type="button"
+        className="exp-recent-act"
+        aria-label={`重命名「${title}」`}
+        title="重命名"
+        onClick={wrap(onRename)}
+      >
+        <Pencil aria-hidden />
+      </button>
+      <button
+        type="button"
+        className="exp-recent-act"
+        aria-label={`移动「${title}」`}
+        title="移动到项目"
+        onClick={wrap(onMove)}
+      >
+        <FolderInput aria-hidden />
+      </button>
+      <button
+        type="button"
+        className="exp-recent-act del"
+        aria-label={`删除「${title}」`}
+        title="删除"
+        onClick={wrap(onDelete)}
+      >
+        <Trash2 aria-hidden />
+      </button>
+    </span>
+  );
+}
 
 // FreeExploreComposer is the Scheme C rounded-18px composer dock shared by the
 // centered 「新探索」 landing view and every free project homepage (#309, #310).
@@ -95,7 +165,7 @@ export function FreeExploreComposer({
         <textarea
           ref={textareaRef}
           className="exp-blank-input"
-          rows={compact ? 2 : 2}
+          rows={2}
           value={text}
           maxLength={MAX_QUESTION}
           disabled={starting}
@@ -235,7 +305,7 @@ export function ExploreProjectView({
         <header className="exp-proj-head">
           <div className="exp-proj-title-wrap">
             <span className={cn('exp-proj-stamp', `src-${readyData.kind}`)} aria-hidden>
-              {isFree ? <Folder /> : isCourse ? <BookOpen /> : <FileText />}
+              <ExplorationSourceIcon source={readyData.kind} project />
             </span>
             <div className="exp-proj-title-col">
               <div className="exp-proj-title-row">
@@ -390,7 +460,7 @@ function ProjectExplorationCard({
       >
         <div className="exp-proj-card-top">
           <span className={cn('exp-proj-card-ico', `src-${item.source}`)} aria-hidden>
-            {item.source === 'course' ? <BookOpen /> : item.source === 'paper' ? <FileText /> : <Telescope />}
+            <ExplorationSourceIcon source={item.source} />
           </span>
           <h3 className="exp-proj-card-title">{item.title}</h3>
           {item.lessonTitle ? <span className="exp-proj-card-lesson">{item.lessonTitle}</span> : null}
@@ -401,22 +471,18 @@ function ProjectExplorationCard({
           </p>
         ) : null}
         <div className="exp-proj-card-foot">
-          <span><GitBranch aria-hidden />{item.nodes} 个分支节点 · {item.turns} 轮</span>
+          <span title="节点数（不含主节点）"><GitBranch aria-hidden />节点 {item.nodes} · {item.turns} 轮</span>
           <time dateTime={item.activeAt}>{timeAgo(item.activeAt)}</time>
         </div>
       </button>
       {isFree ? (
-        <div className="exp-proj-card-acts">
-          <button type="button" className="exp-recent-act" aria-label={`重命名「${item.title}」`} title="重命名" onClick={onRename}>
-            <Pencil aria-hidden />
-          </button>
-          <button type="button" className="exp-recent-act" aria-label={`移动「${item.title}」到其他项目`} title="移动到项目" onClick={onMove}>
-            <FolderInput aria-hidden />
-          </button>
-          <button type="button" className="exp-recent-act del" aria-label={`删除「${item.title}」`} title="删除" onClick={onDelete}>
-            <Trash2 aria-hidden />
-          </button>
-        </div>
+        <FreeExplorationActions
+          title={item.title}
+          className="exp-proj-card-acts"
+          onRename={onRename}
+          onMove={onMove}
+          onDelete={onDelete}
+        />
       ) : null}
     </article>
   );

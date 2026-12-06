@@ -1,3 +1,4 @@
+import type { ExplorationStorage } from '@/lib/admin-storage';
 import { api, ApiError } from '@/lib/api';
 
 // An exploration is an analysis the reader pinned (ADR 0007): a stretch of
@@ -332,13 +333,7 @@ export const getProjectOverview = (
 
 export type LibraryFileType = 'html' | 'svg' | 'code';
 
-export interface ExplorationStorage {
-  usedBytes: number;
-  quotaBytes: number;
-  customQuotaBytes: number | null;
-  defaultQuotaBytes: number;
-  fileCount: number;
-}
+export type { ExplorationStorage };
 
 export interface LibrarySnapshot {
   id: number;

@@ -182,21 +182,29 @@ export function validateProjectName(raw: string): { ok: true; name: string } | {
 
 const includesCI = (text: string, q: string) => text.toLowerCase().includes(q);
 
-export function filterFreeProjects(projects: SidebarFreeProject[], query: string): SidebarFreeProject[] {
+function filterFlatProjects<T extends { count: number; explorations: { title: string }[] }>(
+  projects: T[],
+  query: string,
+  labelOf: (item: T) => string,
+): T[] {
   const q = query.trim().toLowerCase();
   if (!q) return projects;
-  const out: SidebarFreeProject[] = [];
+  const out: T[] = [];
   for (const p of projects) {
-    if (includesCI(p.name, q)) {
+    if (includesCI(labelOf(p), q)) {
       out.push(p);
       continue;
     }
     const exps = p.explorations.filter((e) => includesCI(e.title, q));
     if (exps.length > 0) {
-      out.push({ ...p, explorations: exps });
+      out.push({ ...p, count: exps.length, explorations: exps });
     }
   }
   return out;
+}
+
+export function filterFreeProjects(projects: SidebarFreeProject[], query: string): SidebarFreeProject[] {
+  return filterFlatProjects(projects, query, (p) => p.name);
 }
 
 export function filterCourseProjects(courses: SidebarCourseProject[], query: string): SidebarCourseProject[] {
@@ -209,38 +217,28 @@ export function filterCourseProjects(courses: SidebarCourseProject[], query: str
       continue;
     }
     const lessons = [];
+    let matchedCount = 0;
     for (const l of c.lessons) {
       if (includesCI(l.title, q)) {
         lessons.push(l);
+        matchedCount += l.explorations.length;
         continue;
       }
       const exps = l.explorations.filter((e) => includesCI(e.title, q));
       if (exps.length > 0) {
         lessons.push({ ...l, explorations: exps });
+        matchedCount += exps.length;
       }
     }
     if (lessons.length > 0) {
-      out.push({ ...c, lessons });
+      out.push({ ...c, count: matchedCount, lessons });
     }
   }
   return out;
 }
 
 export function filterPaperProjects(papers: SidebarPaperProject[], query: string): SidebarPaperProject[] {
-  const q = query.trim().toLowerCase();
-  if (!q) return papers;
-  const out: SidebarPaperProject[] = [];
-  for (const p of papers) {
-    if (includesCI(p.title, q)) {
-      out.push(p);
-      continue;
-    }
-    const exps = p.explorations.filter((e) => includesCI(e.title, q));
-    if (exps.length > 0) {
-      out.push({ ...p, explorations: exps });
-    }
-  }
-  return out;
+  return filterFlatProjects(papers, query, (p) => p.title);
 }
 
 // ---- Resource Library filtering, quota formatting & optimistic updates (#311) ----
@@ -269,16 +267,6 @@ export function quotaUsageRatio(storage: Pick<ExplorationStorage, 'usedBytes' | 
   const percent = Math.min(100, Math.max(0, raw));
   const level = percent >= 95 ? 'danger' : percent >= 80 ? 'warn' : 'ok';
   return { percent, level };
-}
-
-export function formatStorageBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  const kb = bytes / 1024;
-  if (kb < 1024) return `${kb >= 100 ? Math.round(kb) : kb.toFixed(1)} KB`;
-  const mb = kb / 1024;
-  if (mb < 1024) return `${mb >= 100 ? Math.round(mb) : mb.toFixed(1)} MB`;
-  const gb = mb / 1024;
-  return `${gb.toFixed(2)} GB`;
 }
 
 export function removeSnapshotFromGroups(

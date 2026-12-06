@@ -13,7 +13,6 @@ import {
   filterFreeProjects,
   filterLibraryGroups,
   filterPaperProjects,
-  formatStorageBytes,
   originLinkFor,
   parseExploreRoute,
   quotaUsageRatio,
@@ -231,21 +230,26 @@ describe('sidebar project tree filtering (#310)', () => {
     expect(filterFreeProjects(freeList, 'GPU')[0].explorations).toHaveLength(2);
     const byChild = filterFreeProjects(freeList, 'flashattention');
     expect(byChild).toHaveLength(1);
+    expect(byChild[0].count).toBe(1);
     expect(byChild[0].explorations.map((e) => e.id)).toEqual([11]);
   });
 
   it('filters 3-level course tree by course, lesson, or exploration title', () => {
     expect(filterCourseProjects(courseList, 'cs336')[0].lessons).toHaveLength(2);
     const byLesson = filterCourseProjects(courseList, '分词器');
+    expect(byLesson[0].count).toBe(1);
     expect(byLesson[0].lessons.map((l) => l.lessonKey)).toEqual(['l1']);
     const byExp = filterCourseProjects(courseList, 'rope');
+    expect(byExp[0].count).toBe(1);
     expect(byExp[0].lessons.map((l) => l.lessonKey)).toEqual(['l2']);
     expect(byExp[0].lessons[0].explorations.map((e) => e.id)).toEqual([21]);
   });
 
   it('filters 2-level paper tree by paper or exploration title', () => {
     expect(filterPaperProjects(paperList, 'react')).toHaveLength(1);
-    expect(filterPaperProjects(paperList, 'alfworld')[0].explorations.map((e) => e.id)).toEqual([30]);
+    const byExp = filterPaperProjects(paperList, 'alfworld');
+    expect(byExp[0].count).toBe(1);
+    expect(byExp[0].explorations.map((e) => e.id)).toEqual([30]);
     expect(filterPaperProjects(paperList, 'nothing')).toEqual([]);
   });
 });
@@ -287,13 +291,10 @@ describe('resource library helpers (#311)', () => {
     expect(filterLibraryGroups(list, { query: '', fileType: '', source: 'free' })).toHaveLength(1);
   });
 
-  it('computes quota ratio levels and formats storage bytes', () => {
+  it('computes quota ratio levels', () => {
     expect(quotaUsageRatio({ usedBytes: 500, quotaBytes: 1000 })).toEqual({ percent: 50, level: 'ok' });
     expect(quotaUsageRatio({ usedBytes: 850, quotaBytes: 1000 })).toEqual({ percent: 85, level: 'warn' });
     expect(quotaUsageRatio({ usedBytes: 980, quotaBytes: 1000 })).toEqual({ percent: 98, level: 'danger' });
-    expect(formatStorageBytes(512)).toBe('512 B');
-    expect(formatStorageBytes(1536)).toBe('1.5 KB');
-    expect(formatStorageBytes(50 * 1024 * 1024)).toBe('50.0 MB');
   });
 
   it('removes a single snapshot or whole path group cleanly', () => {
