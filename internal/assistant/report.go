@@ -20,9 +20,29 @@ var ReportPrompt = newPrompt("report-1", reportSystem, DefaultStyle)
 // paper (#253).
 var PaperReportPrompt = newPrompt("paper-report-1", strings.Replace(reportSystem, "读者在读一门课程时", "读者在读一篇论文时", 1), DefaultStyle)
 
+// FreeReportPrompt is the prompt of a report on a free exploration (#309).
+var FreeReportPrompt = newPrompt(
+	"free-report-1",
+	strings.NewReplacer(
+		"读者在读一门课程时，就其中一段原文和答疑助手进行了一场探索对话",
+		"读者和答疑助手就一个主题进行了一场自由探索对话",
+		"、也没有读过这门课",
+		"",
+	).Replace(reportSystem),
+	DefaultStyle,
+)
+
 // ReportPromptOf is the report prompt of an exploration on a lesson, or on
 // a paper.
 func ReportPromptOf(paper bool) Prompt {
+	return ReportPromptFor(paper, false)
+}
+
+// ReportPromptFor is the report prompt of a course, paper, or free exploration (#309).
+func ReportPromptFor(paper, free bool) Prompt {
+	if free {
+		return FreeReportPrompt
+	}
 	if paper {
 		return PaperReportPrompt
 	}
@@ -121,6 +141,8 @@ type ReportContext struct {
 	Nodes      []ReportNode
 	// Paper: the exploration is on a paper
 	Paper bool
+	// Free: the exploration is a free exploration (#309)
+	Free bool
 }
 
 var nodeKindNames = map[string]string{"main": "主节点", "child": "子节点", "branch": "分支节点", "divergent": "发散节点"}
@@ -137,7 +159,7 @@ func (c ReportContext) Messages() []Message {
 			fmt.Fprintf(&b, "\n## 节点 %d：%s「%s」（从节点 %d 的第 %d 轮岔出）\n", i+1, kind, n.Name, n.Parent+1, n.Fork)
 		}
 		turns := n.Turns
-		if n.Parent < 0 {
+		if !c.Free && n.Parent < 0 {
 			turns = append([]Exchange{{Asked: Asked{Text: c.FirstQuestion}, Reply: analysisMarkdown(c.FirstReply)}}, turns...)
 		}
 		for j, t := range turns {
@@ -145,6 +167,12 @@ func (c ReportContext) Messages() []Message {
 		}
 	}
 	b.WriteString("\n请根据以上整棵探索对话写这份探索报告。")
+	if c.Free {
+		return []Message{
+			{Role: RoleSystem, Content: FreeReportPrompt.System},
+			{Role: RoleUser, Content: b.String()},
+		}
+	}
 	return []Message{
 		{Role: RoleSystem, Content: ReportPromptOf(c.Paper).System},
 		{Role: RoleUser, Content: background(c.Snapshot)},

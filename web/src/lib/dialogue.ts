@@ -4,7 +4,8 @@
 
 import { postStream, type StreamEvent } from '@/lib/analysis';
 import { runToggleFields, type RunToggleOverrides } from '@/lib/run-toggles';
-import type { CourseLink, DialogueNode, PaperLink, NodeKind, Question, Turn } from '@/lib/explorations';
+import type { CourseLink, DialogueNode, ExplorationDetail, ExplorationSource, PaperLink, NodeKind, Question, Turn } from '@/lib/explorations';
+import type { DialogueRunSummary } from '@/lib/dialogue-runs';
 import { track, type ToolActivity } from '@/lib/progress';
 import { MAX_QUOTES } from '@/lib/quotes';
 
@@ -26,9 +27,10 @@ export const MAX_NODES = 50;
 const BACKGROUND = ['课程信息', '选中的原文', '分析'];
 
 // carried is the faint line atop the main node naming that background; it
-// shows once there, on no other node, and is no part of any turn.
-export const carried = (n: DialogueNode): string | null =>
-  n.kind === 'main' ? `带上了：${BACKGROUND.join(' · ')}` : null;
+// shows once there, on no other node, and is no part of any turn. Free
+// explorations carry no course/paper background (#309).
+export const carried = (n: DialogueNode, source?: ExplorationSource): string | null =>
+  n.kind === 'main' && source !== 'free' ? `带上了：${BACKGROUND.join(' · ')}` : null;
 
 const byId = (nodes: DialogueNode[], id: number) => nodes.find((n) => n.id === id);
 
@@ -142,6 +144,7 @@ export function nextQuestion(node: DialogueNode, nodes: DialogueNode[], c: Carry
   const question: Question = { text: asked.text, attachments: [...(c.selection ? [{ kind: 'selection' as const, text: c.selection.text }] : []), ...asked.attachments] };
   const empty = !question.text && !question.attachments.length;
   const last = node.turns[node.turns.length - 1];
+  if (!last) return { to: 'none', reason: '' };
   if (question.attachments.length > MAX_QUOTES) return { to: 'none', reason: `一个问题最多引用 ${MAX_QUOTES} 段` };
   if (c.kind) {
     if (nodes.length >= MAX_NODES) return { to: 'none', reason: FULL_TEXT };
@@ -299,6 +302,47 @@ export const retryTurn = (exp: number, turn: number, on: (e: StreamEvent) => voi
 
 export const openNode = (exp: number, fork: number, kind: NewKind, question: Question, on: (e: StreamEvent) => void, signal: AbortSignal, opts?: RunToggleOverrides) =>
   run(`${base(exp)}/nodes`, { fork, kind, question, ...runToggleFields(opts) }, on, signal);
+
+export type StartFreeResult =
+  | { ok: true; exploration: ExplorationDetail; run: DialogueRunSummary }
+  | { ok: false; code: string; message: string };
+
+// startFreeExploration creates a free exploration on the first question and
+// resolves as soon as the server persists it and emits the `exploration` SSE
+// event (leaving the server background run executing for ExplorationDialogue
+// to subscribe and tail without dropping any deltas) (#309).
+export async function startFreeExploration(
+  question: Question,
+  opts?: RunToggleOverrides & { projectId?: number },
+  signal?: AbortSignal,
+): Promise<StartFreeResult> {
+  const ac = new AbortController();
+  const onAbort = () => ac.abort();
+  signal?.addEventListener('abort', onAbort, { once: true });
+  let outcome: StartFreeResult | null = null;
+  try {
+    await postStream(
+      '/api/explorations/free',
+      {
+        ...(opts?.projectId ? { projectId: opts.projectId } : {}),
+        question,
+        ...runToggleFields(opts),
+      },
+      (e) => {
+        if (e.type === 'exploration' && e.exploration && e.run) {
+          outcome = { ok: true, exploration: e.exploration as ExplorationDetail, run: e.run as DialogueRunSummary };
+          ac.abort();
+        } else if (e.type === 'error' && !outcome) {
+          outcome = { ok: false, code: e.code || 'error', message: e.message || '没能开始这次探索，请稍后再试。' };
+        }
+      },
+      ac.signal,
+    );
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+  }
+  return outcome ?? { ok: false, code: 'network', message: '连接中断了，请重试。' };
+}
 
 // interruption says why a kept reply stops short
 export const INTERRUPTED: Record<string, { title: string; body: string }> = {

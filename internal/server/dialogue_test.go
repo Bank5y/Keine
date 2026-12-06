@@ -33,7 +33,7 @@ func postEvents(t *testing.T, c *client, path string, body any) ([]sseEvent, res
 		_, _ = buf.ReadFrom(res.Body)
 		return nil, resp{status: res.StatusCode, body: buf.Bytes(), header: res.Header}
 	}
-	return readEvents(t, bufio.NewScanner(res.Body)), resp{status: res.StatusCode}
+	return readEvents(t, bufio.NewScanner(res.Body)), resp{status: res.StatusCode, header: res.Header}
 }
 
 func question(text string, fragment ...string) map[string]any {

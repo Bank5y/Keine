@@ -12,6 +12,7 @@ import { AccountView } from '@/views/account';
 import { AdminView } from '@/views/admin';
 import { CourseView } from '@/views/course';
 import { CourseEditView } from '@/views/course-edit';
+import { ExploreView } from '@/views/explore';
 import { LessonView } from '@/views/lesson';
 import { LibraryView } from '@/views/library';
 import { LoginView } from '@/views/login';
@@ -37,6 +38,7 @@ function routeView(path: string, user: User): ReactNode {
   const pp = match('/papers/:id', path);
   if (pp) return <PaperView id={Number(pp.id)} />;
   if (path.startsWith('/papers')) return <PapersView />;
+  if (path === '/explore' || path.startsWith('/explore/')) return <ExploreView path={path} />;
   if (path.startsWith('/mine')) return <MineView />;
   if (path.startsWith('/notifications')) return <NotificationsView />;
   if (path.startsWith('/notes')) return <NotesView />;
@@ -56,6 +58,7 @@ function chromeFor(path: string): Chrome {
   // a lesson is read full screen: its own top bar, which gives way while
   // reading, and nothing below
   if (match('/courses/:id/lessons/:lesson', path) || match('/papers/:id/read', path)) return { top: 'own', bottom: 'none' };
+  if (path === '/explore' || path.startsWith('/explore/')) return { top: 'own', bottom: 'nav' };
   if (match('/courses/:id', path)) return { top: 'main', bottom: 'course' };
   return { top: 'main', bottom: 'nav' };
 }
@@ -88,8 +91,11 @@ export function App() {
   }, [user, path]);
 
   // switching lessons keeps the reader mounted, so only the text reloads;
-  // switching admin tabs keeps the admin page, so only its tab changes
-  const viewKey = path.replace(/^(\/courses\/[^/]+\/lessons)\/[^/]+$/, '$1').replace(/^\/admin(\/.*)?$/, '/admin');
+  // switching admin tabs or explore sub-routes keeps the shell mounted
+  const viewKey = path
+    .replace(/^(\/courses\/[^/]+\/lessons)\/[^/]+$/, '$1')
+    .replace(/^\/admin(\/.*)?$/, '/admin')
+    .replace(/^\/explore(\/.*)?$/, '/explore');
   let view: ReactNode = null;
   if (user === null) view = <LoginView />;
   else if (user) view = routeView(path, user);
@@ -99,10 +105,11 @@ export function App() {
   const chrome = narrow && user ? { ...chromeFor(path), user } : null;
   // on the desktop the admin pages are a console with a top bar of their own
   const adminConsole = !narrow && user?.role === 'admin' && path.startsWith('/admin');
+  const explorePage = !!user && (path === '/explore' || path.startsWith('/explore/'));
   return (
     <div className={cn('shell', chrome && chrome.bottom !== 'none' && 'with-bar', chrome?.top === 'own' && 'own-top')}>
       {chrome ? (chrome.top === 'main' ? <TopBar path={path} entered={was.current.entered} /> : null) : adminConsole ? null : <Masthead user={user} path={path} />}
-      <main className={cn('main', adminConsole && 'main-console')} id="view" tabIndex={-1}>{view && <div key={viewKey} className="contents">{view}</div>}</main>
+      <main className={cn('main', adminConsole && 'main-console', explorePage && 'main-explore')} id="view" tabIndex={-1}>{view && <div key={viewKey} className="contents">{view}</div>}</main>
       {chrome?.bottom === 'nav' ? <BottomNav user={chrome.user} path={path} /> : null}
       <Toaster position="top-center" toastOptions={{ style: { background: 'var(--text)', color: 'var(--bg)', border: 0, borderRadius: 'var(--radius)' } }} />
     </div>

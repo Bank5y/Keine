@@ -170,6 +170,14 @@ func writeExplorationError(w http.ResponseWriter, r *http.Request, err error) bo
 		writeError(w, http.StatusGone, "analysis_expired", "分析结束已超过 30 分钟，或者你又开始了新的分析。重新分析后再固定。")
 	case errors.Is(err, course.ErrQuestionTooLong):
 		writeError(w, http.StatusBadRequest, "question_too_long", "问题太长，请精简后再试。")
+	case errors.Is(err, course.ErrProjectNotFound):
+		writeError(w, http.StatusNotFound, "project_not_found", "探索项目不存在。")
+	case errors.Is(err, course.ErrInvalidTitle):
+		writeError(w, http.StatusBadRequest, "invalid_title", "标题不能为空，且不超过 80 个字符。")
+	case errors.Is(err, course.ErrCannotRenameExploration):
+		writeError(w, http.StatusBadRequest, "cannot_rename_exploration", "只有自由探索支持手动重命名。")
+	case errors.Is(err, course.ErrEmptyExploration):
+		writeError(w, http.StatusBadRequest, "exploration_empty", "探索还没有已完成的对话轮次，暂时无法生成报告。")
 	default:
 		return writeAnnotationError(w, r, err)
 	}
@@ -252,4 +260,35 @@ func (s *Server) deleteExploration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// renameExploration manually renames one of the reader's free explorations (#309).
+func (s *Server) renameExploration(w http.ResponseWriter, r *http.Request) {
+	id, ok := explorationIDParam(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Title string `json:"title"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	user := currentUser(r)
+	d, err := s.courses.RenameExploration(r.Context(), user, id, in.Title)
+	if !writeExplorationError(w, r, err) {
+		return
+	}
+	s.dialogueRuns.updateTitle(user.ID, d.ID, d.Title)
+	writeJSON(w, http.StatusOK, explorationView{d, firstQuestion(d)})
+}
+
+// recentExplorations lists the reader's fixed top-5 most recently active
+// explorations across free, course, and paper sources (#309).
+func (s *Server) recentExplorations(w http.ResponseWriter, r *http.Request) {
+	list, err := s.courses.RecentExplorations(r.Context(), currentUser(r))
+	if !writeExplorationError(w, r, err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"explorations": list})
 }

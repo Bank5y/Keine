@@ -2,10 +2,8 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Switch } from 'radix-ui';
 import {
   AlertCircle,
-  ArrowLeft,
   Brain,
   Check,
-  ChevronDown,
   ChevronRight,
   Download,
   Eye,
@@ -14,7 +12,6 @@ import {
   Layers,
   Loader2,
   Plus,
-  SlidersHorizontal,
   Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -23,23 +20,28 @@ import { Dialog } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Empty, ErrorBox } from '@/components/common';
 import { ModelCombobox, type ModelComboboxOption } from '@/components/model-combobox';
+import { FormatAdvancedSection, ProviderCardGrid, SelectedProviderBar } from '@/components/model-provider-fields';
 import { ProviderIcon } from '@/components/provider-icons';
 import { api, ApiError, type Problem } from '@/lib/api';
 import {
-  allowsFormat,
+  apiProblems,
+  buildModelComboboxOptions,
   createModelDraftRow,
   defaultModelDisplayName,
   draftRowToPayload,
+  effectiveProvider,
   extractProviderPrefix,
   lookupModelDefault,
   mapBatchFailures,
+  presetModelsToFetched,
   RATE_KEYS,
+  resolveFormatBaseUrl,
   routeChoice,
   searchLabel,
   searchRoutes,
   selectDraftRowModel,
+  type FetchedUpstreamModel,
   type Format,
-  type ModelDefault,
   type ModelDraftRow,
   type Preset,
   type Rates,
@@ -84,11 +86,6 @@ interface State {
   tavily: { set: boolean; keyLast4: string };
 }
 
-interface FetchedUpstreamModel {
-  id: string;
-  defaults?: Partial<ModelDefault> | null;
-}
-
 const TURNS: { kind: TurnKind; label: string; desc: string; personalControlled: boolean }[] = [
   { kind: 'analysis', label: TURN_NAMES.analysis, desc: '读者选中原文点「分析」或「问询」', personalControlled: true },
   { kind: 'followup', label: '探索对话', desc: '在探索对话里接着问与自由探索', personalControlled: true },
@@ -105,28 +102,9 @@ const RATE_FIELDS: [keyof Rates, string][] = [
   ['search', '搜索'],
 ];
 
-const FORMAT_DESCS: Record<string, string> = {
-  openai: '经典 /chat/completions 兼容协议，绝大多数国产与中转服务支持。',
-  openai_responses: 'OpenAI 官方推荐协议，支持原生 web_search 与推理摘要回传。',
-  anthropic: 'Anthropic 官方协议，支持原生 web_search / web_fetch 与 thinking。',
-};
-
-const PROVIDER_TAGS: Record<string, string> = {
-  deepseek: '内置 DeepSeek 搜索 · 支持思考',
-  openai: 'Responses API 原生联网与推理',
-  anthropic: 'Claude 原生搜索抓取 · Thinking',
-  gemini: 'Google OpenAI 兼容 · 长上下文',
-  glm: '智谱开放平台 · 混合推理',
-  kimi: '月之暗面 Moonshot · 长上下文',
-  minimax: 'MiniMax M2 系列 · 思维链兼容',
-  qwen: '阿里云百炼 · Qwen3 系列',
-};
-
 const contextLabel = (m: SiteModel) => `${Math.round((m.contextWindow ?? 128000) / 1000)}k 上下文`;
 const isZeroRates = (r: Rates) =>
   r.input === 0 && r.cacheRead === 0 && r.cacheWrite === 0 && r.output === 0 && r.search === 0;
-const problemsOf = (ex: ApiError): Problem[] =>
-  ex.problems.map((p) => (typeof p === 'string' ? { message: p } : p));
 
 const VIEWS: ['models' | 'turns' | 'web' | 'embedding' | 'dictionary', string, string][] = [
   ['models', '/admin/models', '模型'],
@@ -535,7 +513,7 @@ function ModelDialog({
       setFormat(target.format);
       setBaseUrl(target.baseUrl);
       setApiKey('');
-      setFetched(preset?.models?.length ? preset.models.map((m) => ({ id: m.model, defaults: m })) : []);
+      setFetched(presetModelsToFetched(preset));
       const row = rowFromSiteModel(target, presets, prefix);
       setDraftRows([row]);
       setExpandedUid(row.uid);
@@ -543,20 +521,13 @@ function ModelDialog({
   }, [target, presets]);
 
   const activePreset = presets.find((p) => p.id === providerId);
-  const effectiveProviderForRoutes = activePreset && allowsFormat(activePreset, format) ? providerId : '';
+  const effectiveProviderForRoutes = effectiveProvider(providerId, format, presets);
   const routes = searchRoutes(format, effectiveProviderForRoutes);
 
-  const comboOptions = useMemo<ModelComboboxOption[]>(() => {
-    const seen = new Set<string>();
-    const out: ModelComboboxOption[] = [];
-    for (const item of fetched) {
-      if (!item.id || seen.has(item.id)) continue;
-      seen.add(item.id);
-      const matched = Boolean(item.defaults || lookupModelDefault(presets, providerId, item.id));
-      out.push({ id: item.id, matched, defaults: item.defaults });
-    }
-    return out;
-  }, [fetched, presets, providerId]);
+  const comboOptions = useMemo<ModelComboboxOption[]>(
+    () => buildModelComboboxOptions(fetched, presets, providerId),
+    [fetched, presets, providerId],
+  );
 
   function pickProvider(id: string) {
     const p = presets.find((x) => x.id === id);
@@ -597,16 +568,9 @@ function ModelDialog({
 
   function changeFormat(nextFmt: string) {
     setFormat(nextFmt);
-    const defaultUrls = [...formats.map((f) => f.baseUrl), ...presets.map((p) => p.baseUrl)].filter(Boolean);
-    const cur = baseUrl.trim();
-    if (!cur || defaultUrls.includes(cur)) {
-      const nextUrl =
-        (activePreset && allowsFormat(activePreset, nextFmt) ? activePreset.baseUrl : '') ||
-        formats.find((f) => f.id === nextFmt)?.baseUrl ||
-        '';
-      if (nextUrl) setBaseUrl(nextUrl);
-    }
-    const nextRoutes = searchRoutes(nextFmt, activePreset && allowsFormat(activePreset, nextFmt) ? providerId : '');
+    const nextUrl = resolveFormatBaseUrl(baseUrl, providerId, nextFmt, formats, presets);
+    if (nextUrl) setBaseUrl(nextUrl);
+    const nextRoutes = searchRoutes(nextFmt, effectiveProvider(providerId, nextFmt, presets));
     setDraftRows((rows) =>
       rows.map((r) => ({
         ...r,
@@ -619,10 +583,9 @@ function ModelDialog({
     setFetching(true);
     setErr(null);
     try {
-      const effectiveProvider = activePreset && allowsFormat(activePreset, format) ? providerId : '';
       const res = await api<{ models: FetchedUpstreamModel[] }>('POST', '/api/admin/models/fetch', {
         format,
-        provider: effectiveProvider,
+        provider: effectiveProvider(providerId, format, presets),
         baseUrl: baseUrl.trim(),
         key: apiKey.trim(),
         ...(editing ? { modelId: editing.id } : {}),
@@ -636,7 +599,11 @@ function ModelDialog({
       }
       toast.success(`已拉取 ${list.length} 个可用模型，可在左侧下拉框选择`);
     } catch (ex) {
-      setErr({ message: ex instanceof ApiError ? ex.message : '拉取模型列表失败' });
+      setErr(
+        ex instanceof ApiError
+          ? { message: ex.message, problems: apiProblems(ex) }
+          : { message: '拉取模型列表失败' },
+      );
     } finally {
       setFetching(false);
     }
@@ -756,7 +723,7 @@ function ModelDialog({
           const firstBad = draftRows[ex.failures[0].index];
           if (firstBad) setExpandedUid(firstBad.uid);
         }
-        setErr({ message: ex.message, problems: problemsOf(ex) });
+        setErr({ message: ex.message, problems: apiProblems(ex) });
       } else {
         setErr({ message: '保存失败' });
       }
@@ -792,32 +759,7 @@ function ModelDialog({
       {step === 'pick' && !editing ? (
         <>
           <div className="modal-models-body">
-            <div className="provider-card-grid">
-              {presets.map((p) => (
-                <button key={p.id} type="button" className="provider-card" onClick={() => pickProvider(p.id)}>
-                  <div className="provider-card-top">
-                    <span className="provider-card-logo">
-                      <ProviderIcon id={p.id} size={20} />
-                    </span>
-                    <span className="provider-card-proto">{formats.find((f) => f.id === p.format)?.name ?? p.format}</span>
-                  </div>
-                  <div className="provider-card-name">{p.name}</div>
-                  <div className="provider-card-desc">{PROVIDER_TAGS[p.id] ?? p.baseUrl}</div>
-                  <div className="provider-card-meta">内置 {p.models?.length ?? 0} 个预设模型</div>
-                </button>
-              ))}
-              <button key="custom" type="button" className="provider-card" onClick={() => pickProvider('')}>
-                <div className="provider-card-top">
-                  <span className="provider-card-logo">
-                    <ProviderIcon id="custom" size={20} />
-                  </span>
-                  <span className="provider-card-proto">三协议兼容</span>
-                </div>
-                <div className="provider-card-name">自定义</div>
-                <div className="provider-card-desc">中转站 · vLLM / LiteLLM / OpenRouter</div>
-                <div className="provider-card-meta">支持自由切换三套上游格式</div>
-              </button>
-            </div>
+            <ProviderCardGrid presets={presets} formats={formats} onPick={pickProvider} />
           </div>
           <div className="modal-models-foot">
             <span className="modal-models-foot-note">选择服务商后可继续配置连接地址并批量添加多个模型</span>
@@ -830,21 +772,11 @@ function ModelDialog({
         <form onSubmit={submit} className="model-form modal-models-form">
           <div className="modal-models-body">
             {!editing ? (
-              <div className="provider-selected-bar">
-                <div className="provider-selected-info">
-                  <span className="provider-selected-icon">
-                    <ProviderIcon id={providerId || 'custom'} size={17} />
-                  </span>
-                  <div className="min-w-0">
-                    <strong>{activePreset?.name ?? '自定义'}</strong>
-                    <span>{PROVIDER_TAGS[providerId] ?? '自定义端点或中转服务'}</span>
-                  </div>
-                </div>
-                <Button size="sm" variant="ghost" type="button" onClick={() => setStep('pick')}>
-                  <ArrowLeft size={13} />
-                  更换服务商
-                </Button>
-              </div>
+              <SelectedProviderBar
+                providerId={providerId}
+                preset={activePreset}
+                onChangeProvider={() => setStep('pick')}
+              />
             ) : null}
 
             <div className="model-conn-grid">
@@ -909,51 +841,14 @@ function ModelDialog({
               </div>
             </div>
 
-            <div className="model-adv">
-              <button
-                type="button"
-                className="model-adv-toggle"
-                aria-expanded={advancedOpen}
-                onClick={() => setAdvancedOpen((v) => !v)}
-              >
-                <SlidersHorizontal size={13} />
-                <span>高级选项</span>
-                <span className="model-adv-pill">{formats.find((f) => f.id === format)?.name ?? format}</span>
-                <ChevronDown size={14} className={cn('model-adv-chev', advancedOpen && 'open')} />
-              </button>
-              {advancedOpen ? (
-                <div className="model-adv-body">
-                  <div className="model-adv-desc">
-                    切换上游协议格式（对接中转站时可用其他协议覆盖默认配置）
-                  </div>
-                  <div className="model-format-grid" role="radiogroup" aria-label="上游协议格式">
-                    {formats.map((fmt) => {
-                      const recommended = fmt.id === activePreset?.format;
-                      const selected = format === fmt.id;
-                      return (
-                        <button
-                          key={fmt.id}
-                          type="button"
-                          role="radio"
-                          aria-checked={selected}
-                          className={cn('model-format-card', selected && 'on')}
-                          onClick={() => changeFormat(fmt.id)}
-                        >
-                          <div className="model-format-head">
-                            <b>{fmt.name}</b>
-                            <span className="model-format-tags">
-                              {recommended ? <span className="model-rec-badge">推荐</span> : null}
-                              {selected ? <Check size={13} className="text-[var(--explore)]" /> : null}
-                            </span>
-                          </div>
-                          <p>{FORMAT_DESCS[fmt.id] ?? fmt.baseUrl}</p>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              ) : null}
-            </div>
+            <FormatAdvancedSection
+              open={advancedOpen}
+              onToggle={() => setAdvancedOpen((v) => !v)}
+              format={format}
+              formats={formats}
+              recommendedFormat={activePreset?.format}
+              onSelectFormat={changeFormat}
+            />
 
             <div className="model-rows-head">
               <div className="model-rows-title">

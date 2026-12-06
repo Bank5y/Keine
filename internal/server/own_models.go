@@ -35,6 +35,16 @@ func (s *Server) getOwnModel(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, m)
 }
 
+func (s *Server) ownModelOptions(w http.ResponseWriter, r *http.Request) {
+	if !writeOwnModelError(w, r, s.ownOpen()) {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"providers": assistant.ProviderPresets,
+		"formats":   assistant.Formats,
+	})
+}
+
 // saveOwnModel tests the reader's own model and saves it (ADR 0010).
 func (s *Server) saveOwnModel(w http.ResponseWriter, r *http.Request) {
 	if !writeOwnModelError(w, r, s.ownOpen()) {

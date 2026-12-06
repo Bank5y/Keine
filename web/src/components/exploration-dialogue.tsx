@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type MutableRefObject, type ReactNode, type RefObject } from 'react';
-import { BookOpen, ChevronLeft, Copy, FileText, GitBranch, Menu, Plus, RotateCcw, Square, Telescope, TextQuote, Trash2, X, ArrowUp } from 'lucide-react';
+import { BookOpen, ChevronLeft, Copy, ExternalLink, FileText, GitBranch, Menu, Pencil, Plus, RotateCcw, Square, Telescope, TextQuote, Trash2, X, ArrowUp } from 'lucide-react';
 import { toast } from 'sonner';
 import { Credit, documentParts, Lookups, Notice, Ticker } from '@/components/analysis-popover';
 import { Confirm } from '@/components/confirm';
@@ -23,7 +23,8 @@ import {
   attachSpecificRun, clearRefusedRuns, executeLocalRun, getExplorationRuns, initialReconnect, layerForRun, stepRunsMap, stopExplorationRun, subscribeExplorationRun,
   type DialogueRunSummary, type ReconnectState, type RunsMap,
 } from '@/lib/dialogue-runs';
-import { deleteNode, getExploration, type DialogueNode, type ExplorationDetail, type ExplorationFile, type NodeKind, type Question, type Turn, type TurnFile } from '@/lib/explorations';
+import { deleteNode, getExploration, isFreeExploration, type DialogueNode, type ExplorationDetail, type ExplorationFile, type NodeKind, type Question, type Turn, type TurnFile } from '@/lib/explorations';
+import { sourceOfDetail, totalTurns, type OriginLink } from '@/lib/explore-workspace';
 import { latestFileForPath, selectPreviewFile, syncPreviewSelection, type PreviewSelection } from '@/lib/file-preview';
 import { goToSection } from '@/lib/papers';
 import { readQuestion } from '@/lib/quotes';
@@ -48,12 +49,15 @@ export function useRuns(expId: number, hooks: {
   onAttach?: (summary: DialogueRunSummary) => void;
   onSettled?: (summary: DialogueRunSummary, result: unknown, layer: string) => void;
   onReload?: (fresh: ExplorationDetail, layer: string) => void;
-} = {}) {
+  onNoActiveRuns?: () => void;
+} = {}, initialRun?: DialogueRunSummary | null) {
   const [runs, setRuns] = useState<RunsMap>({});
   const runsRef = useRef<RunsMap>(runs);
   runsRef.current = runs;
   const hooksRef = useRef(hooks);
   hooksRef.current = hooks;
+  const initialRunRef = useRef(initialRun);
+  initialRunRef.current = initialRun;
   const abortsRef = useRef<Map<string, AbortController>>(new Map());
   const pendingStopsRef = useRef<Set<string>>(new Set());
 
@@ -114,20 +118,31 @@ export function useRuns(expId: number, hooks: {
     setRuns({});
 
     const mountAc = new AbortController();
+    const attachRun = (r: DialogueRunSummary) => {
+      const target = layerForRun(r);
+      const existing = runsRef.current[target.layer];
+      if (existing && (existing.phase === 'streaming' || existing.phase === 'reconnecting')) return;
+      const ac = new AbortController();
+      aborts.set(target.layer, ac);
+      void attachSpecificRun(r, reconnectDeps(target.layer, ac, { initialRunId: r.id, allowAttach: true })).finally(() => {
+        if (aborts.get(target.layer) === ac) aborts.delete(target.layer);
+        pendingStops.delete(target.layer);
+      });
+    };
+    const handedOff = initialRunRef.current;
+    let attachedAny = false;
+    if (handedOff && handedOff.explorationId === expId && handedOff.status === 'running') {
+      attachedAny = true;
+      attachRun(handedOff);
+    }
     void getExplorationRuns(expId).then((active) => {
       if (mountAc.signal.aborted) return;
       for (const r of active) {
         if (r.status !== 'running') continue;
-        const target = layerForRun(r);
-        const existing = runsRef.current[target.layer];
-        if (existing && (existing.phase === 'streaming' || existing.phase === 'reconnecting')) continue;
-        const ac = new AbortController();
-        aborts.set(target.layer, ac);
-        void attachSpecificRun(r, reconnectDeps(target.layer, ac, { initialRunId: r.id, allowAttach: true })).finally(() => {
-          if (aborts.get(target.layer) === ac) aborts.delete(target.layer);
-          pendingStops.delete(target.layer);
-        });
+        attachedAny = true;
+        attachRun(r);
       }
+      if (!attachedAny) hooksRef.current.onNoActiveRuns?.();
     }).catch(() => {});
 
     return () => {
@@ -246,11 +261,17 @@ const reduced = () => window.matchMedia('(prefers-reduced-motion: reduce)').matc
 // is the node's once it is kept. Covered layers keep a spine on the left,
 // three at most, older ones sliding off; the header's path reaches every
 // one. A read-only map of the whole tree sits on the right.
-export function ExplorationDialogue({ detail: d, initialNodeId, onDetail, onClose, escTaken }: {
-  detail: ExplorationDetail; initialNodeId?: number; onDetail: (d: ExplorationDetail) => void; onClose: () => void;
-  escTaken: MutableRefObject<() => boolean>;
+export function ExplorationDialogue({
+  detail: d, initialNodeId, initialRun, embedded = false, originLink, onDetail, onClose, onRename, onDelete, onPreviewOpenChange, escTaken,
+}: {
+  detail: ExplorationDetail; initialNodeId?: number; initialRun?: DialogueRunSummary | null;
+  embedded?: boolean; originLink?: OriginLink | null;
+  onDetail: (d: ExplorationDetail) => void; onClose?: () => void;
+  onRename?: () => void; onDelete?: () => void; onPreviewOpenChange?: (open: boolean) => void;
+  escTaken?: MutableRefObject<() => boolean>;
 }) {
   const main = d.nodes.find((n) => n.kind === 'main')!;
+  const free = isFreeExploration(d);
   const [current, setCurrent] = useState(() => (initialNodeId && d.nodes.some((n) => n.id === initialNodeId) ? initialNodeId : main.id));
   useEffect(() => {
     setViewingExploration(d.id);
@@ -270,6 +291,12 @@ export function ExplorationDialogue({ detail: d, initialNodeId, onDetail, onClos
   const fileCache = useRef<Map<number, ExplorationFile>>(new Map());
   const [preview, setPreview] = useState<PreviewSelection | null>(null);
   const [previewFull, setPreviewFull] = useState(false);
+  const previewOpen = preview != null;
+  const onPreviewOpenChangeRef = useRef(onPreviewOpenChange);
+  onPreviewOpenChangeRef.current = onPreviewOpenChange;
+  useEffect(() => {
+    onPreviewOpenChangeRef.current?.(previewOpen);
+  }, [previewOpen]);
   // nodes being opened: each has its own drawer key; lastOpenings keeps the
   // opening metadata while its drawer slides away, and whether the reader stayed
   // at the reply's end, for where the node opens
@@ -285,7 +312,12 @@ export function ExplorationDialogue({ detail: d, initialNodeId, onDetail, onClos
   const didInitialFocus = useRef(false);
   useEffect(() => {
     didInitialFocus.current = false;
-  }, [d.id]);
+    setCurrent(initialNodeId && d.nodes.some((n) => n.id === initialNodeId) ? initialNodeId : main.id);
+    setViewingOpeningKey(null);
+    setReporting(false);
+    setPreview(null);
+    setPreviewFull(false);
+  }, [d.id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (initialNodeId && d.nodes.some((n) => n.id === initialNodeId)) {
       setViewingOpeningKey(null);
@@ -332,7 +364,15 @@ export function ExplorationDialogue({ detail: d, initialNodeId, onDetail, onClos
       if (viewingOpeningKeyRef.current === layer) setViewingOpeningKey(null);
       applyDetail(() => fresh);
     },
-  });
+    onNoActiveRuns: () => {
+      if (totalTurns(detailRef.current) > 0) return;
+      void getExploration(d.id).then((fresh) => {
+        if (detailRef.current.id === fresh.id && totalTurns(fresh) > 0) {
+          applyDetail(() => fresh);
+        }
+      }).catch(() => {});
+    },
+  }, initialRun);
   for (const item of openings) lastOpenings.current.set(item.key, item.opening);
   const activeOpening = viewingOpeningKey ? openings.find((o) => o.key === viewingOpeningKey) ?? null : null;
 
@@ -376,7 +416,17 @@ export function ExplorationDialogue({ detail: d, initialNodeId, onDetail, onClos
     if (node.parentId != null) { open(node.parentId); return true; }
     return false;
   };
-  escTaken.current = () => pop();
+  if (escTaken) escTaken.current = () => pop();
+  useEffect(() => {
+    if (!embedded) return undefined;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented && pop()) {
+        e.preventDefault();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
 
   const { togglePrefs, updateTogglePrefs, followupCap, effectiveToggles } = useDialogueToggles();
 
@@ -436,18 +486,46 @@ export function ExplorationDialogue({ detail: d, initialNodeId, onDetail, onClos
 
   const live = layers.filter((l) => l.phase !== 'leave');
   const count = d.nodes.length - 1;
+  const hasTurns = totalTurns(d) > 0;
   return (
-    <div className="dlg">
+    <div className={cn('dlg', embedded && 'dlg-embedded')}>
       <header className="dlg-head">
-        <Telescope aria-hidden />
-        <span className="dlg-head-title">展开探索</span>
-        <span className="dlg-head-sub">· <MathText text={d.title} /></span>
+        {embedded ? (
+          <div className="dlg-head-ident">
+            <Telescope className="dlg-head-ico" aria-hidden />
+            <h2 className="dlg-head-name" title={d.title}><MathText text={d.title} /></h2>
+            {free ? (
+              <span className="exp-ws-badge free">{d.projectName || '默认'}</span>
+            ) : originLink ? (
+              <span className="exp-ws-badge" title={originLink.context}>{originLink.context}</span>
+            ) : null}
+          </div>
+        ) : (
+          <>
+            <Telescope aria-hidden />
+            <span className="dlg-head-title">展开探索</span>
+            <span className="dlg-head-sub">· <MathText text={d.title} /></span>
+          </>
+        )}
         <Crumbs nodes={d.nodes} current={node.id} opening={activeOpening?.opening.kind ?? null} onOpen={open} />
         <span className="dlg-head-count">节点 {count}</span>
-        <button type="button" className={cn('dlg-head-report', reporting && 'on')} disabled={anyPending} aria-pressed={reporting}
-          title={anyPending ? '所有节点回答完以后才能生成' : '把整棵对话树整理成一份文档'}
+        {embedded && originLink ? (
+          <Link href={originLink.href} className="dlg-head-origin" title={`前往：${originLink.context}`}>
+            <ExternalLink aria-hidden /><span>{originLink.label}</span>
+          </Link>
+        ) : null}
+        <button type="button" className={cn('dlg-head-report', reporting && 'on')} disabled={anyPending || !hasTurns} aria-pressed={reporting}
+          title={anyPending ? '所有节点回答完以后才能生成' : !hasTurns ? '第一轮回答完成后才能生成' : '把整棵对话树整理成一份文档'}
           aria-label="生成探索报告" onClick={() => { clearRefused(); setReporting(true); }}><FileText /><span>生成探索报告</span></button>
-        <button type="button" className="dlg-close" aria-label="关闭" onClick={onClose}><X /></button>
+        {embedded && free && onRename ? (
+          <button type="button" className="dlg-head-icon" aria-label="重命名探索" title="重命名" onClick={onRename}><Pencil /></button>
+        ) : null}
+        {embedded && onDelete ? (
+          <button type="button" className="dlg-head-icon del" aria-label="删除探索" title="删除探索" onClick={onDelete}><Trash2 /></button>
+        ) : null}
+        {!embedded && onClose ? (
+          <button type="button" className="dlg-close" aria-label="关闭" onClick={onClose}><X /></button>
+        ) : null}
       </header>
       <div className="dlg-body">
         <div className="dlg-stack">
@@ -471,7 +549,7 @@ export function ExplorationDialogue({ detail: d, initialNodeId, onDetail, onClos
                     ) : openingLayer ? (
                       layerOpening ? <OpeningView d={d} opening={layerOpening} pending={nodePending} leaving={l.phase === 'leave'} stopping={stoppingFor(l.key)} onStop={() => void stop(l.key)} onBack={() => setViewingOpeningKey(null)} follow={openingFollow} /> : null
                     ) : n ? (
-                      <NodeView d={d} node={n} pending={nodePending} refused={refusedFor(l.key)}
+                      <NodeView d={d} node={n} embedded={embedded} pending={nodePending} refused={refusedFor(l.key)}
                         busy={!!nodePending} stopping={stoppingFor(l.key)} atEndFirst={kept?.id === n.id && kept.atEnd} activeFileId={preview?.file.id ?? null} fileCache={fileCache}
                         openings={openings} runningNodeIds={runningNodeIds} onOpenOpening={openOpening}
                         onOpen={open} onSend={(next) => void send(n, next)} onStop={() => void stop(l.key)} onRetry={(t) => void retry(n.id, t)}
@@ -660,8 +738,8 @@ export function useFollow(scroller: RefObject<HTMLDivElement | null>, pending: P
 // ask the next question. The box is the node's own, kept while the reader
 // is in a node above it: what is typed (the passages quoted from replies
 // among the words), the kind of node to open with it and the turn marked.
-function NodeView({ d, node, pending, refused, busy, stopping, atEndFirst, activeFileId, fileCache, openings, runningNodeIds, onOpenOpening, onOpen, onSend, onStop, onRetry, onBack, onDelete, onOpenFile, searchEnabled, toggles }: {
-  d: ExplorationDetail; node: DialogueNode; pending: Pending | null; refused: Refused | null; busy: boolean; stopping: boolean;
+function NodeView({ d, node, embedded, pending, refused, busy, stopping, atEndFirst, activeFileId, fileCache, openings, runningNodeIds, onOpenOpening, onOpen, onSend, onStop, onRetry, onBack, onDelete, onOpenFile, searchEnabled, toggles }: {
+  d: ExplorationDetail; node: DialogueNode; embedded?: boolean; pending: Pending | null; refused: Refused | null; busy: boolean; stopping: boolean;
   // a node just opened from a reply the reader followed to its end opens at its end
   atEndFirst: boolean;
   activeFileId: number | null;
@@ -674,7 +752,8 @@ function NodeView({ d, node, pending, refused, busy, stopping, atEndFirst, activ
   searchEnabled?: boolean;
   toggles?: ReactNode;
 }) {
-  const hint = carried(node);
+  const free = isFreeExploration(d);
+  const hint = carried(node, sourceOfDetail(d));
   const parent = node.parentId == null ? null : d.nodes.find((n) => n.id === node.parentId) ?? null;
   const scroller = useRef<HTMLDivElement>(null);
   const field = useRef<FieldHandle>(null);
@@ -702,7 +781,7 @@ function NodeView({ d, node, pending, refused, busy, stopping, atEndFirst, activ
   const last = node.turns[node.turns.length - 1];
   // the turn a new node would fork from, marked in the dialogue and shown
   // as a tag: the turn marked, else (a kind picked) where it will fork
-  const forkAt = carry.fork ?? (carry.kind ? asked.attachments.find((a) => a.turn != null)?.turn ?? last.id : null);
+  const forkAt = carry.fork ?? (carry.kind ? asked.attachments.find((a) => a.turn != null)?.turn ?? last?.id ?? null : null);
   const turnNo: TurnNo = turnNoIn(d.nodes);
   return (
     <div className="dlg-node">
@@ -715,11 +794,14 @@ function NodeView({ d, node, pending, refused, busy, stopping, atEndFirst, activ
       ) : null}
       <div className="dlg-scroll" ref={scroller} onScroll={onScroll}>
         <div className="dlg-col">
+          {embedded && !free && node.kind === 'main' && d.quote ? (
+            <blockquote className="exp-page-quote"><MathText text={d.quote} /></blockquote>
+          ) : null}
           {hint ? <p className="dlg-carried">{hint}</p> : null}
           {parent ? <ForkHead d={d} node={node} /> : null}
           {node.turns.map((t, i) => (
             pending?.retry === t.id ? <Asking paper={!!d.paperId} key={t.id} question={pending.question} run={pending.run} kind={node.kind} turnNo={turnNo} /> : (
-              <TurnView key={t.id} d={d} node={node} turn={t} first={node.kind === 'main' && i === 0} last={i === node.turns.length - 1}
+              <TurnView key={t.id} d={d} node={node} turn={t} first={node.kind === 'main' && i === 0 && !free} last={i === node.turns.length - 1}
                 busy={busy} full={full} forking={forkAt === t.id} turnNo={turnNo} activeFileId={activeFileId} fileCache={fileCache}
                 openings={openings} runningNodeIds={runningNodeIds} onOpenOpening={onOpenOpening}
                 onOpen={onOpen} onRetry={onRetry} onOpenFile={onOpenFile}
@@ -733,8 +815,8 @@ function NodeView({ d, node, pending, refused, busy, stopping, atEndFirst, activ
       </div>
       <Composer field={field} busy={busy} stopping={stopping} blocked={blocked} ready={next.to !== 'none' && !tooLong} turnNo={turnNo}
         placeholder={carry.kind ? `问点什么，开一个新的${KINDS[carry.kind].label}…` : '接着问…（选中回复里的文字可以引用）'}
-        menu={menu} onMenu={setMenu} full={full} kind={carry.kind}
-        menuHead={`开一个新节点 · ${forkAt != null && forkAt !== last.id ? `从第 ${turnNo(forkAt)} 轮岔出` : '从最后一轮岔出'}`}
+        menu={menu} onMenu={setMenu} full={full} kind={carry.kind} menuDisabled={!last}
+        menuHead={`开一个新节点 · ${forkAt != null && forkAt !== last?.id ? `从第 ${turnNo(forkAt)} 轮岔出` : '从最后一轮岔出'}`}
         tags={carry.kind || carry.fork != null ? (
           <>
             {carry.kind ? <Tag className={`kind-${carry.kind}`} label={`去掉${KINDS[carry.kind].label}`} onX={() => carryDo({ type: 'unkind' })}><Dot kind={carry.kind} />{KINDS[carry.kind].label}</Tag> : null}
@@ -764,7 +846,7 @@ export function ForkHead({ d, node }: { d: ExplorationDetail; node: DialogueNode
       <div className="dlg-forkhead-title"><Dot kind={node.kind} /><b>{node.name}</b><span>{KINDS[node.kind].label} · 从{from}第 {at.index + 1} 轮岔出</span></div>
       <div className="dlg-forkhead-turn">
         <small>岔出的那一轮</small>
-        <p>{plain(at.node.kind === 'main' && at.index === 0 ? (d.concept ? `${d.title}：${d.concept}` : d.explanation) : turn.reply)}</p>
+        <p>{plain(at.node.kind === 'main' && at.index === 0 && !isFreeExploration(d) ? (d.concept ? `${d.title}：${d.concept}` : d.explanation) : turn.reply)}</p>
       </div>
       <div className="dlg-rule"><span>继承到这一轮为止 · 共 {seen} 轮 · 之后的内容和其他节点不带进来</span></div>
     </div>

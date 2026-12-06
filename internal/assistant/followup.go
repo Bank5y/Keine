@@ -12,10 +12,18 @@ import (
 //go:embed prompts/followup.md
 var followupSystem string
 
+//go:embed prompts/free_followup.md
+var freeFollowupSystem string
+
 // FollowupPrompt is the prompt of a turn after the analysis (#136, ADR
 // 0011): the same for every kind of node. Its context is not a passage but
 // the exploration (FollowupContext).
 var FollowupPrompt = newPrompt("followup-3", followupSystem, DefaultStyle)
+
+// FreeFollowupPrompt is the prompt of a turn in a free exploration (#309):
+// web tools and exploration workspace file tools only, with no course or paper
+// context or tools.
+var FreeFollowupPrompt = newPrompt("free-followup-1", freeFollowupSystem, DefaultStyle)
 
 // FirstQuestion is the question an exploration's analysis stands for
 // (ADR 0011): to explain the term (by the exploration's title, which keeps
@@ -208,11 +216,23 @@ type FollowupContext struct {
 	Files []WorkspaceFileSummary
 	// Paper: the exploration is on a paper, read with the paper tools
 	Paper bool
+	// Free: the exploration is a free exploration (#309), with no course/paper
+	// snapshot or pinned analysis turn.
+	Free bool
 }
 
 // FollowupPromptOf is the prompt of a turn after an analysis on a lesson,
 // or on a paper.
 func FollowupPromptOf(paper bool) Prompt {
+	return FollowupPromptFor(paper, false)
+}
+
+// FollowupPromptFor is the prompt of a dialogue turn for a course, paper, or
+// free exploration (#309).
+func FollowupPromptFor(paper, free bool) Prompt {
+	if free {
+		return FreeFollowupPrompt
+	}
 	if paper {
 		return PaperFollowupPrompt
 	}
@@ -223,11 +243,18 @@ func FollowupPromptOf(paper bool) Prompt {
 // question is the same for every turn of a chain, so a turn's request
 // starts with the one before it and its reply, and can be cached.
 func (c FollowupContext) Messages(q Asked) []Message {
-	msgs := []Message{
-		{Role: RoleSystem, Content: FollowupPromptOf(c.Paper).System},
-		{Role: RoleUser, Content: background(c.Snapshot)},
-		{Role: RoleUser, Content: c.FirstQuestion},
-		{Role: RoleAssistant, Content: analysisMarkdown(c.FirstReply)},
+	var msgs []Message
+	if c.Free {
+		msgs = []Message{
+			{Role: RoleSystem, Content: FreeFollowupPrompt.System},
+		}
+	} else {
+		msgs = []Message{
+			{Role: RoleSystem, Content: FollowupPromptOf(c.Paper).System},
+			{Role: RoleUser, Content: background(c.Snapshot)},
+			{Role: RoleUser, Content: c.FirstQuestion},
+			{Role: RoleAssistant, Content: analysisMarkdown(c.FirstReply)},
+		}
 	}
 	for _, e := range c.History {
 		msgs = append(msgs, Message{Role: RoleUser, Content: e.Asked.content()}, Message{Role: RoleAssistant, Content: e.Reply})

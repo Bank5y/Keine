@@ -135,7 +135,7 @@ export function readEvents(buf: string): { events: AnalysisEvent[]; rest: string
       if (line.startsWith('event: ')) name = line.slice(7);
       else if (line.startsWith('data: ')) data += line.slice(6);
     }
-    if (name !== 'delta' && name !== 'activity' && name !== 'done' && name !== 'error') continue;
+    if (name !== 'delta' && name !== 'activity' && name !== 'done' && name !== 'error' && name !== 'exploration') continue;
     try { events.push({ type: name, ...JSON.parse(data) }); } catch { /* a broken event is skipped */ }
   }
   return { events, rest };

@@ -8,6 +8,7 @@ import {
   markAllRunsRead,
   markRunRead,
   parseExplorationTarget,
+  parseExploreNodeParam,
   reconcileRuns,
   resolveExplorationDeepLink,
   requestDesktopNotificationPermission,
@@ -117,7 +118,18 @@ describe('exploration deep-link construction and parsing', () => {
       .toBe('/papers/12/read?exploration=55&node=8');
     expect(explorationRunHref({ explorationId: 55, paperId: 12 }))
       .toBe('/papers/12/read?exploration=55');
+    expect(explorationRunHref({ explorationId: 88, source: 'free', nodeId: 12 }))
+      .toBe('/explore/e/88?node=12');
+    expect(explorationRunHref({ explorationId: 88, source: 'free' }))
+      .toBe('/explore/e/88');
     expect(explorationRunHref({ explorationId: 55 })).toBeNull();
+  });
+
+  it('parses standalone explore node query param', () => {
+    expect(parseExploreNodeParam('?node=12')).toBe(12);
+    expect(parseExploreNodeParam('?node=0')).toBeUndefined();
+    expect(parseExploreNodeParam('?node=abc')).toBeUndefined();
+    expect(parseExploreNodeParam('')).toBeUndefined();
   });
 
   it('parses valid exploration deep-link query params and ignores invalid values', () => {

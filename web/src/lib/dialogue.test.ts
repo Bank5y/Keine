@@ -300,3 +300,15 @@ describe('forkParentId', () => {
     expect(returned.map((l) => `${l.key}:${l.phase}`)).toEqual(['1:in', 'opening:in', '4:leave']);
   });
 });
+
+describe('free exploration dialogue helpers', () => {
+  it('omits course/paper carried background for free explorations', () => {
+    expect(carried(node(1, 'main', [10]), 'free')).toBeNull();
+    expect(carried(node(1, 'main', [10]), 'course')).toBe('带上了：课程信息 · 选中的原文 · 分析');
+  });
+
+  it('handles an empty main node safely before the first turn settles', () => {
+    const emptyMain = node(1, 'main', []);
+    expect(nextQuestion(emptyMain, [emptyMain], noCarry, 'hello')).toEqual({ to: 'none', reason: '' });
+  });
+});

@@ -119,9 +119,13 @@ export interface ExplorationTarget {
 }
 
 export function explorationRunHref(
-  run: Pick<DialogueRunSummary, 'explorationId' | 'courseId' | 'lessonId' | 'paperId' | 'nodeId'>,
+  run: Pick<DialogueRunSummary, 'explorationId' | 'source' | 'courseId' | 'lessonId' | 'paperId' | 'nodeId'>,
 ): string | null {
   if (!run.explorationId || run.explorationId <= 0) return null;
+  if (run.source === 'free') {
+    const base = `/explore/e/${run.explorationId}`;
+    return run.nodeId && run.nodeId > 0 ? `${base}?node=${run.nodeId}` : base;
+  }
   let base: string;
   if (run.paperId && run.paperId > 0) {
     base = `/papers/${run.paperId}/read`;
@@ -133,6 +137,12 @@ export function explorationRunHref(
   const params = new URLSearchParams({ exploration: String(run.explorationId) });
   if (run.nodeId && run.nodeId > 0) params.set('node', String(run.nodeId));
   return `${base}?${params.toString()}`;
+}
+
+export function parseExploreNodeParam(search: string): number | undefined {
+  if (!search) return undefined;
+  const params = new URLSearchParams(search);
+  return parsePositiveInt(params.get('node')) ?? undefined;
 }
 
 function parsePositiveInt(raw: string | null): number | null {

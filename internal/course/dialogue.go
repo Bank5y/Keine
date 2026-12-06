@@ -190,6 +190,9 @@ func insertTurn(ctx context.Context, tx pgx.Tx, userID, explorationID, node int6
 		node, parent, question, in.Reply, meta).Scan(&t.ID, &t.CreatedAt); err != nil {
 		return Turn{}, err
 	}
+	if _, err := tx.Exec(ctx, "UPDATE explorations SET active_at = now(), updated_at = now() WHERE id = $1", explorationID); err != nil {
+		return Turn{}, err
+	}
 	if err := t.readMeta(meta); err != nil {
 		return Turn{}, err
 	}
