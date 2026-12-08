@@ -8,6 +8,7 @@ import {
   injectCSP,
   isPreviewable,
   latestFileForPath,
+  PREVIEW_CDN_ORIGINS,
   PREVIEW_CSP,
   previewKind,
   syncPreviewSelection,
@@ -50,7 +51,7 @@ describe('iframeSandboxAttr', () => {
 });
 
 describe('CSP injection & buildPreviewDocument', () => {
-  it('blocks external network access while permitting inline scripts/styles and data URIs', () => {
+  it('permits only trusted static library CDNs while blocking fetch/XHR, wildcards, and dangerous directives', () => {
     expect(PREVIEW_CSP).toContain("default-src 'none'");
     expect(PREVIEW_CSP).toContain("script-src 'unsafe-inline'");
     expect(PREVIEW_CSP).toContain("style-src 'unsafe-inline'");
@@ -60,7 +61,12 @@ describe('CSP injection & buildPreviewDocument', () => {
     expect(PREVIEW_CSP).toContain("object-src 'none'");
     expect(PREVIEW_CSP).toContain("base-uri 'none'");
     expect(PREVIEW_CSP).toMatch(/img-src [^;]*data:/);
-    expect(PREVIEW_CSP).not.toMatch(/https?:|\*/);
+    expect(PREVIEW_CSP).not.toContain('*');
+    expect(PREVIEW_CSP).not.toContain("'unsafe-eval'");
+    expect(PREVIEW_CSP).not.toContain('http://');
+    for (const origin of PREVIEW_CDN_ORIGINS) {
+      expect(PREVIEW_CSP).toContain(origin);
+    }
   });
 
   it('injects CSP meta as the first element inside <head> (case-insensitive, with attributes)', () => {
