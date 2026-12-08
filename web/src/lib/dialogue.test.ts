@@ -120,6 +120,22 @@ describe('stepRun', () => {
     s = stepRun(s, { type: 'file', callId: 'tool-1', tool: 'write_file', path: 'demo.html', op: 'create', status: 'done', content: '<p>hi</p>' });
     expect(s.files[0].status).toBe('done');
   });
+  it('tracks awaitingText across mid-reply tool calls and thinking until more text streams', () => {
+    let s = stepRun(undefined, { type: 'delta', text: '先查看文件。' });
+    expect(s.awaitingText).toBe(false);
+    s = stepRun(s, { type: 'activity', id: 'tool-1', kind: 'read_file', target: 'app.html', status: 'running' });
+    expect(s.awaitingText).toBe(true);
+    // stays awaitingText between tool completion and next step's thinking so status never blinks
+    s = stepRun(s, { type: 'activity', id: 'tool-1', kind: 'read_file', target: 'app.html', status: 'done' });
+    expect(s.awaitingText).toBe(true);
+    s = stepRun(s, { type: 'activity', id: 'thinking-2', kind: 'thinking', status: 'running' });
+    expect(s.thinking).toBe(true);
+    expect(s.awaitingText).toBe(true);
+    s = stepRun(s, { type: 'delta', text: '\n\n已经改好了。' });
+    expect(s.thinking).toBe(false);
+    expect(s.awaitingText).toBe(false);
+    expect(s.text).toBe('先查看文件。\n\n已经改好了。');
+  });
 });
 
 describe('paperLinkItems', () => {

@@ -47,6 +47,20 @@ describe('step', () => {
     expect(step(s, { type: 'delta', section: 'title', text: 'Agent' })).toMatchObject({ status: 'streaming', parts: { title: 'Agent', concept: '', explanation: '' } });
   });
 
+  it('tracks mid-stream tool and thinking activity until subsequent text arrives', () => {
+    let s = run({ type: 'delta', section: 'explanation', text: '先检索资料。' });
+    s = step(s, { type: 'activity', id: 'tool-1', kind: 'web_search', target: 'Raft', status: 'running' });
+    expect(s).toMatchObject({ status: 'streaming', awaitingText: true });
+    s = step(s, { type: 'activity', id: 'thinking-2', kind: 'thinking', status: 'running' });
+    expect(s).toMatchObject({ status: 'streaming', thinking: true, awaitingText: true });
+    s = step(s, { type: 'delta', section: 'explanation', text: '\n\n结论如下。' });
+    expect(s).toEqual({
+      status: 'streaming',
+      parts: { title: '', concept: '', explanation: '先检索资料。\n\n结论如下。' },
+      activities: [{ id: 'tool-1', kind: 'web_search', target: 'Raft', status: 'running', seq: 1 }],
+    });
+  });
+
   it('ends done with the sections the server checked', () => {
     const s = run(
       { type: 'delta', section: 'title', text: 'Agent' },

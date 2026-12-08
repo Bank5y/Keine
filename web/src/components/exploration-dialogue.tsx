@@ -1103,6 +1103,7 @@ export function Asking({
   activeLiveFileKey?: string | null;
   onOpenLiveFile?: (f: LiveFile) => void;
 }) {
+  const midBusy = !!(run.text && run.awaitingText && !run.linking);
   return (
     <div className="dlg-turn asking" aria-live="polite" aria-busy="true">
       {asked ?? <Asked question={question} kind={kind} turnNo={turnNo} />}
@@ -1117,8 +1118,15 @@ export function Asking({
         />
       )}
       {/* its sources are known once it is kept: until then a citation shows nothing */}
-      {run.text ? <div className={cn('dlg-reply analysis-explanation', !run.linking && 'caret')}><CitedMarkdown text={run.text} table={NO_SOURCES} /></div> : null}
+      {run.text ? <div className={cn('dlg-reply analysis-explanation', !run.linking && !midBusy && 'caret')}><CitedMarkdown text={run.text} table={NO_SOURCES} /></div> : null}
       <LiveFiles files={run.files} activeKey={activeLiveFileKey} onOpenFile={onOpenLiveFile} />
+      {midBusy ? (
+        <Ticker
+          activities={run.activities}
+          thinking={run.thinking}
+          hasLiveFiles={run.files.length > 0}
+        />
+      ) : null}
       {run.linking ? <p className="analysis-wait thinking dlg-linking"><span className="analysis-dot" aria-hidden />{paper ? '正在关联本文其他节…' : '正在关联课程内容…'}</p> : null}
     </div>
   );

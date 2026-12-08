@@ -58,7 +58,7 @@ export type AnalysisState =
   | { status: 'choose'; length: LessonLength }
   // thinking: the model is reasoning before it answers
   | { status: 'loading'; thinking?: boolean; activities: ToolActivity[] }
-  | { status: 'streaming'; parts: Parts; activities: ToolActivity[] }
+  | { status: 'streaming'; parts: Parts; activities: ToolActivity[]; thinking?: boolean; awaitingText?: boolean }
   // noWeb: the run got no web results, which the popover says apart from
   // the sections (it never goes into the document); analysisId is what
   // pinning names it by
@@ -78,9 +78,12 @@ export function step(s: AnalysisState, e: AnalysisEvent): AnalysisState {
     case 'activity':
       if (e.kind !== 'thinking') {
         const { type: _, ...a } = e;
+        if (s.status === 'streaming') return { ...s, activities: track(activities, a), awaitingText: true };
         return { ...s, activities: track(activities, a) };
       }
-      if (s.status !== 'loading') return s;
+      if (s.status === 'streaming') {
+        return { ...s, thinking: e.status === 'running', ...(e.status === 'running' ? { awaitingText: true } : {}) };
+      }
       return { status: 'loading', thinking: e.status === 'running', activities };
     case 'delta': {
       if (e.reset) return { status: 'loading', activities };

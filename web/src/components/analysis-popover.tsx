@@ -335,7 +335,7 @@ export function AnalysisPopover({ place, quote, at, mode = 'analyze', onClose, o
 
 // the section text is being written into, which shows the caret
 function writing(state: AnalysisState): Part | null {
-  if (state.status !== 'streaming') return null;
+  if (state.status !== 'streaming' || state.awaitingText) return null;
   const p = state.parts;
   return p.explanation ? 'explanation' : p.concept ? 'concept' : 'title';
 }
@@ -468,6 +468,9 @@ function Body({ state, isAsk, paper, question }: { state: Exclude<AnalysisState,
             <LazyMarkdown math text={p.explanation} components={state.status === 'done' ? finishedParts : streamingParts} />
           </div>
         </>
+      ) : null}
+      {state.status === 'streaming' && state.awaitingText ? (
+        <Ticker activities={state.activities} thinking={!!state.thinking} />
       ) : null}
     </div>
   );

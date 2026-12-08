@@ -214,7 +214,9 @@ var errSearchFirst = errors.New("standalone entity answered before a search")
 // at once) and their results passed back for the next call. After MaxSteps
 // such calls, or once the soft deadline passed, the run makes one call
 // that keeps the tools declared but may not use them. A draft that
-// streamed before tool calls is thrown away with a reset.
+// streamed before tool calls is thrown away with a reset; in plain
+// dialogue/inquiry runs streamed prose before tool calls is preserved and
+// separated from subsequent steps so nothing vanishes mid-turn.
 //
 // The reasoning of a call goes back to the model with the run's later
 // calls, as it was, and nowhere else.
@@ -260,11 +262,11 @@ func Analyze(ctx context.Context, run Run, msgs []Message, out Sink) (Analysis, 
 // without fixed analysis tags or structured format checks.
 func Inquire(ctx context.Context, run Run, msgs []Message, out Sink) (string, Meta, error) {
 	r := prepareRun(run, out, true)
-	c, err := r.loop(ctx, msgs)
+	_, err := r.loop(ctx, msgs)
 	if err != nil {
 		return "", r.meta(), err
 	}
-	return strings.TrimSpace(c.raw), r.meta(), nil
+	return strings.TrimSpace(r.text.String()), r.meta(), nil
 }
 
 // meta is what the run found, the searches billed (on the Keine tool
@@ -367,7 +369,9 @@ func (r *analysisRun) loop(ctx context.Context, msgs []Message) (called, error) 
 			// 429, 5xx and connection errors (a connection timing out among
 			// them), before the reader saw anything or the continuation of a
 			// cut-off answer added anything
-			wroteNothing := !r.streamed || (r.cut != nil && c.raw == r.cut.raw)
+			wroteNothing := !r.streamed ||
+				(r.plain && c.raw == "" && len(c.toolCalls) == 0 && (c.fileStreams == nil || len(c.fileStreams.order) == 0)) ||
+				(r.cut != nil && c.raw == r.cut.raw)
 			if wroteNothing && !retried && (cat == ErrRateLimited || cat == ErrUnavailable || cat == ErrTimeout) {
 				retried = true
 				continue
@@ -376,10 +380,8 @@ func (r *analysisRun) loop(ctx context.Context, msgs []Message) (called, error) 
 		}
 		if len(c.toolCalls) > 0 && !answering {
 			r.steps++
-			if r.streamed {
-				if err := r.reset(); err != nil {
-					return called{}, err
-				}
+			if err := r.beforeToolStep(); err != nil {
+				return called{}, err
 			}
 			msgs = appendMessages(msgs, Message{Role: RoleAssistant, Content: c.raw, Reasoning: c.reasoning, ToolCalls: c.toolCalls, Native: c.result.Native})
 			if c.result.Finish == FinishLength {
@@ -411,10 +413,8 @@ func (r *analysisRun) loop(ctx context.Context, msgs []Message) (called, error) 
 			// plain text reply.
 			r.failStreamedFiles(c.fileStreams, "本轮工具调用次数已用完，未执行")
 			if !remedied {
-				if r.streamed {
-					if err := r.reset(); err != nil {
-						return called{}, err
-					}
+				if err := r.beforeToolStep(); err != nil {
+					return called{}, err
 				}
 				msgs = appendMessages(msgs, Message{Role: RoleAssistant, Content: c.raw, Reasoning: c.reasoning, ToolCalls: c.toolCalls, Native: c.result.Native})
 				for _, tc := range c.toolCalls {
@@ -431,7 +431,7 @@ func (r *analysisRun) loop(ctx context.Context, msgs []Message) (called, error) 
 				thinkingOff = true
 				continue
 			}
-			return c, &RunError{Code: CodeThinkingExhausted, Kept: false, Cause: errors.New("output exhausted with empty reply")}
+			return c, &RunError{Code: CodeThinkingExhausted, Kept: r.streamed, Cause: errors.New("output exhausted with empty reply")}
 		}
 		if r.long && c.result.Finish == FinishLength && r.continues < MaxContinues && strings.TrimSpace(c.raw) != "" && r.fits(msgs, c.raw) {
 			// cut off at the cap: the next call goes on from there (#169)
@@ -446,10 +446,8 @@ func (r *analysisRun) loop(ctx context.Context, msgs []Message) (called, error) 
 			// appending the poisoned DSML text into conversation history.
 			if c.sawDSML && strings.TrimSpace(c.raw) == "" {
 				if !remedied {
-					if r.streamed {
-						if err := r.reset(); err != nil {
-							return called{}, err
-						}
+					if err := r.beforeToolStep(); err != nil {
+						return called{}, err
 					}
 					remedied = true
 					r.remedies++
@@ -457,13 +455,13 @@ func (r *analysisRun) loop(ctx context.Context, msgs []Message) (called, error) 
 					msgs = appendMessages(msgs, Message{Role: RoleUser, Content: dsmlRemedyNote})
 					continue
 				}
-				return called{}, &RunError{Code: CodeMalformedOutput, Kept: false, Cause: errors.New("raw DSML tool markup in reply")}
+				return called{}, &RunError{Code: CodeMalformedOutput, Kept: r.streamed, Cause: errors.New("raw DSML tool markup in reply")}
 			}
 			// a reply is Markdown as written: it is whole unless cut short
 			switch {
 			case c.result.Finish == FinishLength:
 				return c, &RunError{Code: CodeOutputTruncated, Kept: r.streamed}
-			case strings.TrimSpace(c.raw) == "":
+			case strings.TrimSpace(c.raw) == "" && strings.TrimSpace(r.text.String()) == "":
 				return c, &RunError{Code: CodeMalformedOutput, Kept: false, Cause: errors.New("empty reply")}
 			}
 			if r.linker != nil {
@@ -537,8 +535,9 @@ type analysisRun struct {
 	// plain: the answer is Markdown that streams as it is written (a
 	// follow-up turn), not an analysis's tagged parts; text is what of it
 	// the reader sees
-	plain bool
-	text  strings.Builder
+	plain        bool
+	plainNeedSep bool
+	text         strings.Builder
 	// linker, on the turn a node forks with, links the answer to the
 	// course (ADR 0011); links are what it linked
 	linker Linker
@@ -694,8 +693,37 @@ func (r *analysisRun) past(d time.Duration) bool { return r.run.Now().Sub(r.star
 
 func (r *analysisRun) reset() error {
 	r.streamed = false
+	r.plainNeedSep = false
 	r.text.Reset()
 	return r.out.Delta(Delta{Reset: true})
+}
+
+// beforeToolStep transitions from a call that emitted tool calls (or a
+// retriable plain DSML step) into the next step. Tagged analyses discard any
+// partial draft with a reset so two tagged documents never concatenate; plain
+// dialogue/inquiry runs preserve visible streamed prose so text never vanishes
+// mid-turn, clearing only invisible whitespace and inserting a clean paragraph
+// break before the next step's prose.
+func (r *analysisRun) beforeToolStep() error {
+	if !r.streamed {
+		return nil
+	}
+	if !r.plain || strings.TrimSpace(r.text.String()) == "" {
+		return r.reset()
+	}
+	r.plainNeedSep = true
+	return nil
+}
+
+func plainSeparator(prev string) string {
+	switch {
+	case prev == "", strings.HasSuffix(prev, "\n\n"):
+		return ""
+	case strings.HasSuffix(prev, "\n"):
+		return "\n"
+	default:
+		return "\n\n"
+	}
 }
 
 // sinkError wraps a failure to pass something on to the reader (who went
@@ -791,6 +819,20 @@ func (r *analysisRun) call(ctx context.Context, req Request) (called, error) {
 	emitPlain := func(s string) error {
 		if s == "" {
 			return nil
+		}
+		if r.plainNeedSep {
+			s = strings.TrimLeft(s, "\r\n")
+			if s == "" {
+				return nil
+			}
+			sep := plainSeparator(r.text.String())
+			r.plainNeedSep = false
+			if sep != "" {
+				r.text.WriteString(sep)
+				if err := r.out.Delta(Delta{Text: sep}); err != nil {
+					return sinkError{err}
+				}
+			}
 		}
 		raw.WriteString(s)
 		r.streamed = true

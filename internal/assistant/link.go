@@ -141,7 +141,11 @@ func (r *analysisRun) link(ctx context.Context, msgs []Message, answer called, f
 	if r.past(r.run.Deadline) {
 		return nil
 	}
-	cs, err := find(ctx, answer.raw)
+	answerText := answer.raw
+	if r.plain && r.text.Len() > 0 {
+		answerText = r.text.String()
+	}
+	cs, err := find(ctx, answerText)
 	if err != nil {
 		slog.Error("course links not looked for", "err", err)
 		return nil
