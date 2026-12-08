@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type MutableRefObject, type ReactNode, type RefObject } from 'react';
 import { BookOpen, ChevronLeft, Copy, ExternalLink, FileText, FolderInput, GitBranch, Menu, Pencil, Plus, RotateCcw, Square, Telescope, TextQuote, Trash2, X, ArrowUp } from 'lucide-react';
 import { toast } from 'sonner';
-import { Credit, documentParts, Lookups, Notice, Ticker } from '@/components/analysis-popover';
+import { documentParts, Lookups, Ticker } from '@/components/analysis-popover';
 import { Confirm } from '@/components/confirm';
 import { DialogueToggles, useDialogueToggles } from '@/components/dialogue-toggles';
 import { ReportView } from '@/components/exploration-report';
@@ -27,6 +27,7 @@ import { deleteNode, getExploration, isFreeExploration, type DialogueNode, type 
 import { sourceOfDetail, totalTurns, type OriginLink } from '@/lib/explore-workspace';
 import { handoffLivePreview, latestFileForPath, selectPreviewFile, syncPreviewSelection, type PreviewSelection } from '@/lib/file-preview';
 import { findLiveFile, type LiveFile } from '@/lib/live-files';
+import { creditLine } from '@/lib/own-model';
 import { goToSection } from '@/lib/papers';
 import { readQuestion } from '@/lib/quotes';
 import { Link } from '@/lib/router';
@@ -1105,9 +1106,16 @@ export function Asking({
   return (
     <div className="dlg-turn asking" aria-live="polite" aria-busy="true">
       {asked ?? <Asked question={question} kind={kind} turnNo={turnNo} />}
-      {run.text ? <Lookups activities={run.activities} /> : run.activities.length ? <Ticker activities={run.activities} /> : null}
-      {run.thinking && !run.text ? <p className="analysis-wait thinking"><span className="analysis-dot" aria-hidden />正在思考…</p> : null}
-      {!run.text && !run.thinking && !run.activities.length && !run.files.length ? <p className="analysis-wait">正在回答…</p> : null}
+      {run.text ? (
+        <Lookups activities={run.activities} />
+      ) : (
+        <Ticker
+          activities={run.activities}
+          thinking={run.thinking}
+          hasLiveFiles={run.files.length > 0}
+          fallback="正在回答…"
+        />
+      )}
       {/* its sources are known once it is kept: until then a citation shows nothing */}
       {run.text ? <div className={cn('dlg-reply analysis-explanation', !run.linking && 'caret')}><CitedMarkdown text={run.text} table={NO_SOURCES} /></div> : null}
       <LiveFiles files={run.files} activeKey={activeLiveFileKey} onOpenFile={onOpenLiveFile} />
@@ -1247,15 +1255,13 @@ function Composer({ field, busy, stopping, blocked, ready, placeholder, turnNo, 
   );
 }
 
-// CreditLine names the service that writes the replies; it opens what is
-// sent to it. It stays at the foot of every drawer.
-export function CreditLine({ searchEnabled = true }: { searchEnabled?: boolean } = {}) {
-  const [notice, setNotice] = useState(false);
+// CreditLine names the service that writes the replies as a static label
+// under every composer without expanding a notice panel.
+export function CreditLine(_props?: { searchEnabled?: boolean }) {
   const user = useUser();
   return (
     <div className="dlg-composer dlg-credit">
-      <Credit provider={user?.aiProvider} own={user?.ownModels} open={notice} onToggle={() => setNotice((v) => !v)} />
-      {notice ? <Notice search={searchEnabled ? user?.aiSearch : undefined} className="dlg-notice" /> : null}
+      <span className="analysis-credit">{creditLine(user?.aiProvider, user?.ownModels)}</span>
     </div>
   );
 }

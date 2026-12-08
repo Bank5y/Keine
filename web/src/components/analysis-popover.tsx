@@ -16,7 +16,7 @@ import { pinAnalysis, placePath, type Exploration, type Place } from '@/lib/expl
 import type { Quote } from '@/lib/annotations';
 import { readNotice, useUser } from '@/lib/session';
 import { resolveAskToggles, type RunToggleOverrides } from '@/lib/run-toggles';
-import { currentLine, progressLines, summary, webDown, type ProgressLine, type ToolActivity } from '@/lib/progress';
+import { currentLine, progressLines, statusLine, summary, webDown, type ProgressLine, type ToolActivity } from '@/lib/progress';
 import { creditLine, type OwnModelsState } from '@/lib/own-model';
 import { cn } from '@/lib/utils';
 
@@ -367,7 +367,17 @@ const keyOf = (l: ProgressLine | null) => (l ? `${l.text}|${l.running}|${l.faile
 // A failed call flashes, then the line goes back to what still runs. That
 // web search is out stays beside it. A screen reader is not told of every
 // change.
-export function Ticker({ activities }: { activities: ToolActivity[] }) {
+export function Ticker({
+  activities,
+  thinking = false,
+  hasLiveFiles = false,
+  fallback,
+}: {
+  activities: ToolActivity[];
+  thinking?: boolean;
+  hasLiveFiles?: boolean;
+  fallback?: string;
+}) {
   // the failure on show, by the change that made it, settles after a moment
   const latest = activities.reduce((n, a) => Math.max(n, a.seq ?? 0), 0);
   const failing = currentLine(activities)?.failed ? latest : 0;
@@ -377,7 +387,10 @@ export function Ticker({ activities }: { activities: ToolActivity[] }) {
     const t = window.setTimeout(() => setSettled(failing), FLASH_MS);
     return () => window.clearTimeout(t);
   }, [failing]);
-  const line = currentLine(activities, failing !== 0 && settled === failing);
+  const isSettled = failing !== 0 && settled === failing;
+  const line = (thinking || hasLiveFiles || fallback !== undefined)
+    ? statusLine(activities, { thinking, hasLiveFiles, fallback, settled: isSettled })
+    : currentLine(activities, isSettled);
   const down = webDown(activities);
   const key = keyOf(line);
 
@@ -426,14 +439,11 @@ export function Lookups({ activities }: { activities: ToolActivity[] }) {
 
 function Body({ state, isAsk, paper, question }: { state: Exclude<AnalysisState, { status: 'choose' }>; isAsk: boolean; paper: boolean; question: string | null }) {
   if (state.status === 'loading') {
-    const looking = state.activities.length > 0;
+    const fallback = isAsk ? (paper ? '正在结合本篇上下文回答…' : '正在结合本讲上下文回答…') : '正在结合本讲上下文分析…';
     return (
       <div className="analysis-body" aria-busy="true">
         {isAsk && question ? <p className="analysis-question">{question}</p> : null}
-        {looking ? <Ticker activities={state.activities} /> : null}
-        {state.thinking
-          ? <p className="analysis-wait thinking"><span className="analysis-dot" aria-hidden />正在思考…</p>
-          : looking ? null : <p className="analysis-wait">{isAsk ? (paper ? '正在结合本篇上下文回答…' : '正在结合本讲上下文回答…') : '正在结合本讲上下文分析…'}</p>}
+        <Ticker activities={state.activities} thinking={!!state.thinking} fallback={fallback} />
         <div className="analysis-skeleton">
           <span style={{ width: 170, height: 16 }} />
           <span style={{ width: '100%' }} /><span style={{ width: '94%' }} /><span style={{ width: '78%' }} />
