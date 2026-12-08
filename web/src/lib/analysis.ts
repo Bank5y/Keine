@@ -3,6 +3,7 @@
 // activity for each lookup, and step folds them into what the popover shows.
 
 import { track, type ToolActivity } from '@/lib/progress';
+import type { FileProgressEvent } from '@/lib/live-files';
 import { placePath, type Place } from '@/lib/explorations';
 import { runToggleFields, type RunToggleOverrides } from '@/lib/run-toggles';
 
@@ -18,6 +19,8 @@ export type AnalysisEvent =
   | { type: 'delta'; section: Part | ''; text: string; reset?: boolean }
   // a lookup of the run, or thinking while the model reasons
   | { type: 'activity'; id: string; kind: string; target?: string; status: 'running' | 'done' | 'failed'; reason?: string; ownKey?: boolean }
+  // incremental workspace file creation / edit progress
+  | ({ type: 'file' } & FileProgressEvent)
   // degraded: the web capabilities that went off during the run; sources
   // are the turn's metadata, which the popover does not show, only whether
   // there are any; analysisId names the analysis to pin it by
@@ -135,7 +138,7 @@ export function readEvents(buf: string): { events: AnalysisEvent[]; rest: string
       if (line.startsWith('event: ')) name = line.slice(7);
       else if (line.startsWith('data: ')) data += line.slice(6);
     }
-    if (name !== 'delta' && name !== 'activity' && name !== 'done' && name !== 'error' && name !== 'exploration') continue;
+    if (name !== 'delta' && name !== 'activity' && name !== 'file' && name !== 'done' && name !== 'error' && name !== 'exploration') continue;
     try { events.push({ type: name, ...JSON.parse(data) }); } catch { /* a broken event is skipped */ }
   }
   return { events, rest };

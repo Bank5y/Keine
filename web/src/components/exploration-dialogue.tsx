@@ -11,7 +11,7 @@ import { LazyMarkdown } from '@/components/lazy-markdown';
 import { QuotedWords, QuoteField, type FieldHandle, type TurnNo } from '@/components/quote-field';
 import { SelectionBar } from '@/components/selection-bar';
 import { FilePreviewPane } from '@/components/file-preview-pane';
-import { TurnFiles } from '@/components/turn-files';
+import { LiveFiles, TurnFiles } from '@/components/turn-files';
 import { ApiError } from '@/lib/api';
 import { notifyBackgroundRunActivity, setViewingExploration } from '@/lib/background-tasks-store';
 import { citationTable, type Cited } from '@/lib/citations';
@@ -25,7 +25,8 @@ import {
 } from '@/lib/dialogue-runs';
 import { deleteNode, getExploration, isFreeExploration, type DialogueNode, type ExplorationDetail, type ExplorationFile, type NodeKind, type Question, type Turn, type TurnFile } from '@/lib/explorations';
 import { sourceOfDetail, totalTurns, type OriginLink } from '@/lib/explore-workspace';
-import { latestFileForPath, selectPreviewFile, syncPreviewSelection, type PreviewSelection } from '@/lib/file-preview';
+import { handoffLivePreview, latestFileForPath, selectPreviewFile, syncPreviewSelection, type PreviewSelection } from '@/lib/file-preview';
+import { findLiveFile, type LiveFile } from '@/lib/live-files';
 import { goToSection } from '@/lib/papers';
 import { readQuestion } from '@/lib/quotes';
 import { Link } from '@/lib/router';
@@ -287,16 +288,16 @@ export function ExplorationDialogue({
   const [deleting, setDeleting] = useState<DialogueNode | null>(null);
   // the report's drawer is open over the node (#160)
   const [reporting, setReporting] = useState(false);
-  // side preview pane for workspace files (#296)
+  // side preview pane for workspace files (#296) and live Canvas file streaming
   const fileCache = useRef<Map<number, ExplorationFile>>(new Map());
   const [preview, setPreview] = useState<PreviewSelection | null>(null);
+  const [livePreview, setLivePreview] = useState<{ layer: string; key: string; path: string } | null>(null);
+  const livePreviewRef = useRef(livePreview);
+  livePreviewRef.current = livePreview;
+  const lastLiveFilesRef = useRef<Map<string, LiveFile[]>>(new Map());
   const [previewFull, setPreviewFull] = useState(false);
-  const previewOpen = preview != null;
   const onPreviewOpenChangeRef = useRef(onPreviewOpenChange);
   onPreviewOpenChangeRef.current = onPreviewOpenChange;
-  useEffect(() => {
-    onPreviewOpenChangeRef.current?.(previewOpen);
-  }, [previewOpen]);
   // nodes being opened: each has its own drawer key; lastOpenings keeps the
   // opening metadata while its drawer slides away, and whether the reader stayed
   // at the reply's end, for where the node opens
@@ -316,7 +317,9 @@ export function ExplorationDialogue({
     setViewingOpeningKey(null);
     setReporting(false);
     setPreview(null);
+    setLivePreview(null);
     setPreviewFull(false);
+    lastLiveFilesRef.current.clear();
   }, [d.id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (initialNodeId && d.nodes.some((n) => n.id === initialNodeId)) {
@@ -325,6 +328,26 @@ export function ExplorationDialogue({
       setCurrent(initialNodeId);
     }
   }, [initialNodeId, d.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const settleLiveFiles = (layer: string, savedFiles: TurnFile[] | undefined, nextDetail: ExplorationDetail, targetNodeId: number) => {
+    const prevFiles = lastLiveFilesRef.current.get(layer) ?? [];
+    if (savedFiles?.length && prevFiles.length) {
+      for (const sf of savedFiles) {
+        const lf = findLiveFile(prevFiles, sf.path);
+        if (lf?.hasSnapshot) {
+          fileCache.current.set(sf.id, { ...sf, content: lf.content });
+        }
+      }
+    }
+    const lp = livePreviewRef.current;
+    if (lp && lp.layer === layer) {
+      const targetPath = lp.path || findLiveFile(prevFiles, lp.key)?.path || '';
+      const handed = handoffLivePreview(targetPath, nextDetail.nodes, targetNodeId);
+      if (handed) setPreview(handed);
+      setLivePreview(null);
+    }
+    lastLiveFilesRef.current.delete(layer);
+  };
 
   const { pendingFor, refusedFor, stoppingFor, anyPending, openings, runningNodeIds, setRefused, clearRefused, go, stop } = useRuns(d.id, {
     onAttach: (summary) => {
@@ -347,22 +370,33 @@ export function ExplorationDialogue({
         if (stillViewing) setViewingOpeningKey(null);
         if (result) {
           const n = result as DialogueNode;
-          applyDetail((cur) => withNode(cur, n));
+          const nextDetail = withNode(detailRef.current, n);
+          applyDetail(() => nextDetail);
+          settleLiveFiles(layer, n.turns[0]?.files, nextDetail, n.id);
           if (stillViewing) {
             setKept({ id: n.id, atEnd: openingFollow.current });
             setLayers((l) => rekey(l, layer, String(n.id)));
             setCurrent(n.id);
           }
+        } else {
+          settleLiveFiles(layer, undefined, detailRef.current, current);
         }
         return;
       }
       if (result && summary.nodeId) {
-        applyDetail((cur) => withTurn(cur, summary.nodeId!, result as Turn));
+        const turn = result as Turn;
+        const nextDetail = withTurn(detailRef.current, summary.nodeId, turn);
+        applyDetail(() => nextDetail);
+        settleLiveFiles(layer, turn.files, nextDetail, summary.nodeId);
+      } else {
+        settleLiveFiles(layer, undefined, detailRef.current, summary.nodeId ?? current);
       }
     },
     onReload: (fresh, layer) => {
       if (viewingOpeningKeyRef.current === layer) setViewingOpeningKey(null);
       applyDetail(() => fresh);
+      const targetNodeId = Number(layer);
+      settleLiveFiles(layer, undefined, fresh, Number.isFinite(targetNodeId) && targetNodeId > 0 ? targetNodeId : main.id);
     },
     onNoActiveRuns: () => {
       if (totalTurns(detailRef.current) > 0) return;
@@ -378,13 +412,61 @@ export function ExplorationDialogue({
 
   // the node shown may be gone (deleted with its parent)
   const node = d.nodes.find((n) => n.id === current) ?? main;
+  const activeLayerKey = activeOpening ? activeOpening.key : String(node.id);
+  const activePending = pendingFor(activeLayerKey);
+  const activeLayerFiles = activePending?.run.files ?? EMPTY_LIVE_FILES;
+  if (activePending && activePending.run.files.length > 0) {
+    lastLiveFilesRef.current.set(activeLayerKey, activePending.run.files);
+  }
+
   useEffect(() => {
     setPreview((cur) => syncPreviewSelection(cur, d.nodes, node.id));
   }, [d.nodes, node.id]);
-  const openFile = (f: TurnFile) => { setPreview(selectPreviewFile(d.nodes, node.id, f)); };
-  const closePreview = () => { setPreview(null); setPreviewFull(false); };
+
+  // Keep livePreview path synced as soon as path decodes, and clear stale
+  // livePreview if its run ended without saving or the reader switched layers.
+  useEffect(() => {
+    if (!livePreview) return;
+    if (livePreview.layer !== activeLayerKey || !activePending) {
+      setLivePreview(null);
+      return;
+    }
+    const matched = findLiveFile(activeLayerFiles, livePreview.key) ?? findLiveFile(activeLayerFiles, livePreview.path);
+    if (matched && (matched.key !== livePreview.key || matched.path !== livePreview.path)) {
+      setLivePreview((cur) => (cur && cur.layer === activeLayerKey ? { ...cur, key: matched.key, path: matched.path } : cur));
+    }
+  }, [livePreview, activeLayerKey, activePending, activeLayerFiles]);
+
+  const openFile = (f: TurnFile) => {
+    setLivePreview(null);
+    setPreview(selectPreviewFile(d.nodes, node.id, f));
+  };
+  const openLiveFile = (f: LiveFile) => {
+    setPreview(null);
+    setLivePreview({ layer: activeLayerKey, key: f.key, path: f.path });
+  };
+  const closePreview = () => {
+    setPreview(null);
+    setLivePreview(null);
+    setPreviewFull(false);
+  };
+
+  // Resolve what FilePreviewPane renders: either a saved TurnFile (overlaid
+  // with live progress if followLatest matches a streaming file of the same
+  // path), or a live Canvas file (paired with any existing snapshot of the same
+  // path so edit_file / overwrite can render previous preview beneath shimmer).
+  const activeLiveForPane = livePreview && livePreview.layer === activeLayerKey
+    ? (findLiveFile(activeLayerFiles, livePreview.key) ?? findLiveFile(activeLayerFiles, livePreview.path))
+    : (preview && preview.followLatest ? findLiveFile(activeLayerFiles, preview.file.path) : null);
+  const paneSavedFile = preview?.file
+    ?? (activeLiveForPane?.path ? latestFileForPath(d.nodes, node.id, activeLiveForPane.path) : null);
+  const previewOpen = paneSavedFile != null || activeLiveForPane != null;
+  useEffect(() => {
+    onPreviewOpenChangeRef.current?.(previewOpen);
+  }, [previewOpen]);
   const latestPreview = preview ? latestFileForPath(d.nodes, node.id, preview.file.path) : null;
   const previewIsHistorical = !!(preview && latestPreview && latestPreview.id !== preview.file.id);
+  const activeLiveFileKey = activeLiveForPane?.key ?? null;
   const want = [...pathTo(d.nodes, node.id).map((n) => String(n.id)), ...(activeOpening ? [activeOpening.key] : []), ...(reporting ? [REPORT] : [])];
   const [layers, setLayers] = useState<Layer[]>(() => want.map((key) => ({ key, phase: 'in' })));
   const key = want.join('/');
@@ -410,7 +492,7 @@ export function ExplorationDialogue({
   };
   const pop = () => {
     if (previewFull) { setPreviewFull(false); return true; }
-    if (preview) { setPreview(null); return true; }
+    if (preview || livePreview) { closePreview(); return true; }
     if (reporting) { setReporting(false); return true; }
     if (viewingOpeningKey) { setViewingOpeningKey(null); return true; }
     if (node.parentId != null) { open(node.parentId); return true; }
@@ -434,8 +516,16 @@ export function ExplorationDialogue({
   // now its first question goes, and gone to once it is kept
   const send = async (at: DialogueNode, next: Next) => {
     if (next.to === 'turn') {
-      const t = await go(String(at.id), next.question, (on, s) => askTurn(d.id, next.after, next.question, on, s, effectiveToggles));
-      if (t) applyDetail((cur) => withTurn(cur, at.id, t as Turn));
+      const layer = String(at.id);
+      const t = await go(layer, next.question, (on, s) => askTurn(d.id, next.after, next.question, on, s, effectiveToggles));
+      if (t) {
+        const turn = t as Turn;
+        const nextDetail = withTurn(detailRef.current, at.id, turn);
+        applyDetail(() => nextDetail);
+        settleLiveFiles(layer, turn.files, nextDetail, at.id);
+      } else {
+        settleLiveFiles(layer, undefined, detailRef.current, at.id);
+      }
       return;
     }
     if (next.to !== 'node') return;
@@ -448,6 +538,7 @@ export function ExplorationDialogue({
     const stillViewing = viewingOpeningKeyRef.current === layer;
     if (!n) {
       if (stillViewing) setViewingOpeningKey(null);
+      settleLiveFiles(layer, undefined, detailRef.current, at.id);
       const r = refusedFor(layer);
       if (r) {
         clearRefused(layer);
@@ -456,8 +547,11 @@ export function ExplorationDialogue({
       }
       return;
     }
-    const id = (n as DialogueNode).id;
-    applyDetail((cur) => withNode(cur, n as DialogueNode));
+    const savedNode = n as DialogueNode;
+    const id = savedNode.id;
+    const nextDetail = withNode(detailRef.current, savedNode);
+    applyDetail(() => nextDetail);
+    settleLiveFiles(layer, savedNode.turns[0]?.files, nextDetail, id);
     if (stillViewing) {
       setViewingOpeningKey(null);
       setKept({ id, atEnd: openingFollow.current });
@@ -467,8 +561,16 @@ export function ExplorationDialogue({
   };
 
   const retry = async (atNodeId: number, t: Turn) => {
-    const got = await go(String(atNodeId), t.question, (on, s) => retryTurn(d.id, t.id, on, s, effectiveToggles), { retry: t.id });
-    if (got) applyDetail((cur) => withTurn(cur, atNodeId, got as Turn));
+    const layer = String(atNodeId);
+    const got = await go(layer, t.question, (on, s) => retryTurn(d.id, t.id, on, s, effectiveToggles), { retry: t.id });
+    if (got) {
+      const turn = got as Turn;
+      const nextDetail = withTurn(detailRef.current, atNodeId, turn);
+      applyDetail(() => nextDetail);
+      settleLiveFiles(layer, turn.files, nextDetail, atNodeId);
+    } else {
+      settleLiveFiles(layer, undefined, detailRef.current, atNodeId);
+    }
   };
 
   const removeNode = async () => {
@@ -550,13 +652,13 @@ export function ExplorationDialogue({
                     {l.key === REPORT ? (
                       <ReportView exp={d.id} onBack={() => setReporting(false)} />
                     ) : openingLayer ? (
-                      layerOpening ? <OpeningView d={d} opening={layerOpening} pending={nodePending} leaving={l.phase === 'leave'} stopping={stoppingFor(l.key)} onStop={() => void stop(l.key)} onBack={() => setViewingOpeningKey(null)} follow={openingFollow} /> : null
+                      layerOpening ? <OpeningView d={d} opening={layerOpening} pending={nodePending} leaving={l.phase === 'leave'} stopping={stoppingFor(l.key)} activeLiveFileKey={l.key === activeLayerKey ? activeLiveFileKey : null} onOpenLiveFile={openLiveFile} onStop={() => void stop(l.key)} onBack={() => setViewingOpeningKey(null)} follow={openingFollow} /> : null
                     ) : n ? (
                       <NodeView d={d} node={n} embedded={embedded} pending={nodePending} refused={refusedFor(l.key)}
-                        busy={!!nodePending} stopping={stoppingFor(l.key)} atEndFirst={kept?.id === n.id && kept.atEnd} activeFileId={preview?.file.id ?? null} fileCache={fileCache}
+                        busy={!!nodePending} stopping={stoppingFor(l.key)} atEndFirst={kept?.id === n.id && kept.atEnd} activeFileId={preview?.file.id ?? null} activeLiveFileKey={l.key === activeLayerKey ? activeLiveFileKey : null} fileCache={fileCache}
                         openings={openings} runningNodeIds={runningNodeIds} onOpenOpening={openOpening}
                         onOpen={open} onSend={(next) => void send(n, next)} onStop={() => void stop(l.key)} onRetry={(t) => void retry(n.id, t)}
-                        onBack={pop} onDelete={() => setDeleting(n)} onOpenFile={openFile}
+                        onBack={pop} onDelete={() => setDeleting(n)} onOpenFile={openFile} onOpenLiveFile={openLiveFile}
                         searchEnabled={effectiveToggles.webSearch}
                         toggles={<DialogueToggles prefs={togglePrefs} capability={followupCap} disabled={!!nodePending} onChange={updateTogglePrefs} />} />
                     ) : null}
@@ -569,7 +671,8 @@ export function ExplorationDialogue({
         </div>
         <FilePreviewPane
           expId={d.id}
-          file={preview?.file ?? null}
+          file={paneSavedFile}
+          liveFile={activeLiveForPane}
           isHistorical={previewIsHistorical}
           onJumpLatest={latestPreview ? () => setPreview({ file: latestPreview, followLatest: true }) : undefined}
           mode="side"
@@ -674,8 +777,8 @@ export function OpeningHead({ d, opening }: { d: ExplorationDetail; opening: Ope
 
 // OpeningView is the drawer of a node being opened: what it is, its
 // first question being answered, and the same composer with Stop icon.
-function OpeningView({ d, opening, pending, leaving, stopping, onStop, onBack, follow }: {
-  d: ExplorationDetail; opening: Opening; pending: Pending | null; leaving?: boolean; stopping: boolean; onStop: () => void; onBack: () => void; follow: MutableRefObject<boolean>;
+function OpeningView({ d, opening, pending, leaving, stopping, activeLiveFileKey, onOpenLiveFile, onStop, onBack, follow }: {
+  d: ExplorationDetail; opening: Opening; pending: Pending | null; leaving?: boolean; stopping: boolean; activeLiveFileKey?: string | null; onOpenLiveFile?: (f: LiveFile) => void; onStop: () => void; onBack: () => void; follow: MutableRefObject<boolean>;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const field = useRef<FieldHandle>(null);
@@ -691,7 +794,7 @@ function OpeningView({ d, opening, pending, leaving, stopping, onStop, onBack, f
       <div className="dlg-scroll" ref={scroller} onScroll={onScroll}>
         <div className="dlg-col">
           <div className="dlg-forkhead"><OpeningHead d={d} opening={opening} /></div>
-          {pending ? <Asking paper={!!d.paperId} question={pending.question} run={pending.run} kind={opening.kind} turnNo={turnNo} /> : null}
+          {pending ? <Asking paper={!!d.paperId} question={pending.question} run={pending.run} kind={opening.kind} turnNo={turnNo} activeLiveFileKey={activeLiveFileKey} onOpenLiveFile={onOpenLiveFile} /> : null}
         </div>
       </div>
       <Composer
@@ -732,7 +835,7 @@ export function useFollow(scroller: RefObject<HTMLDivElement | null>, pending: P
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && pending && follow.current) el.scrollTop = el.scrollHeight;
-  }, [pending?.run.text, pending?.run.activities.length, pending?.run.thinking, pending?.run.linking, grown]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [pending?.run.text, pending?.run.activities.length, pending?.run.files, pending?.run.thinking, pending?.run.linking, grown]); // eslint-disable-line react-hooks/exhaustive-deps
   return { onScroll: () => { const el = scroller.current; if (el) follow.current = atEnd(el); }, follow };
 }
 
@@ -741,17 +844,18 @@ export function useFollow(scroller: RefObject<HTMLDivElement | null>, pending: P
 // ask the next question. The box is the node's own, kept while the reader
 // is in a node above it: what is typed (the passages quoted from replies
 // among the words), the kind of node to open with it and the turn marked.
-function NodeView({ d, node, embedded, pending, refused, busy, stopping, atEndFirst, activeFileId, fileCache, openings, runningNodeIds, onOpenOpening, onOpen, onSend, onStop, onRetry, onBack, onDelete, onOpenFile, searchEnabled, toggles }: {
+function NodeView({ d, node, embedded, pending, refused, busy, stopping, atEndFirst, activeFileId, activeLiveFileKey, fileCache, openings, runningNodeIds, onOpenOpening, onOpen, onSend, onStop, onRetry, onBack, onDelete, onOpenFile, onOpenLiveFile, searchEnabled, toggles }: {
   d: ExplorationDetail; node: DialogueNode; embedded?: boolean; pending: Pending | null; refused: Refused | null; busy: boolean; stopping: boolean;
   // a node just opened from a reply the reader followed to its end opens at its end
   atEndFirst: boolean;
   activeFileId: number | null;
+  activeLiveFileKey: string | null;
   fileCache: MutableRefObject<Map<number, ExplorationFile>>;
   openings: Array<{ key: string; opening: Opening }>;
   runningNodeIds: Set<number>;
   onOpenOpening: (key: string) => void;
   onOpen: (id: number) => void; onSend: (next: Next) => void; onStop: () => void; onRetry: (t: Turn) => void;
-  onBack: () => boolean; onDelete: () => void; onOpenFile: (f: TurnFile) => void;
+  onBack: () => boolean; onDelete: () => void; onOpenFile: (f: TurnFile) => void; onOpenLiveFile: (f: LiveFile) => void;
   searchEnabled?: boolean;
   toggles?: ReactNode;
 }) {
@@ -803,7 +907,7 @@ function NodeView({ d, node, embedded, pending, refused, busy, stopping, atEndFi
           {hint ? <p className="dlg-carried">{hint}</p> : null}
           {parent ? <ForkHead d={d} node={node} /> : null}
           {node.turns.map((t, i) => (
-            pending?.retry === t.id ? <Asking paper={!!d.paperId} key={t.id} question={pending.question} run={pending.run} kind={node.kind} turnNo={turnNo} /> : (
+            pending?.retry === t.id ? <Asking paper={!!d.paperId} key={t.id} question={pending.question} run={pending.run} kind={node.kind} turnNo={turnNo} activeLiveFileKey={activeLiveFileKey} onOpenLiveFile={onOpenLiveFile} /> : (
               <TurnView key={t.id} d={d} node={node} turn={t} first={node.kind === 'main' && i === 0 && !free} last={i === node.turns.length - 1}
                 busy={busy} full={full} forking={forkAt === t.id} turnNo={turnNo} activeFileId={activeFileId} fileCache={fileCache}
                 openings={openings} runningNodeIds={runningNodeIds} onOpenOpening={onOpenOpening}
@@ -811,7 +915,7 @@ function NodeView({ d, node, embedded, pending, refused, busy, stopping, atEndFi
                 onFork={() => { carryDo({ type: 'fork', turn: t.id }); setMenu(true); }} />
             )
           ))}
-          {pending && pending.retry == null ? <Asking paper={!!d.paperId} question={pending.question} run={pending.run} kind={node.kind} turnNo={turnNo} /> : null}
+          {pending && pending.retry == null ? <Asking paper={!!d.paperId} question={pending.question} run={pending.run} kind={node.kind} turnNo={turnNo} activeLiveFileKey={activeLiveFileKey} onOpenLiveFile={onOpenLiveFile} /> : null}
           {refused?.message ? <Refusal refused={refused} /> : null}
         </div>
         <TakeSelection scroller={scroller} label="引用" icon={<TextQuote />} onTake={(t) => field.current?.insert({ text: t.text, turn: t.turn, start: t.start, end: t.end })} />
@@ -972,20 +1076,41 @@ function Asked({ question: q, kind, turnNo }: { question: Question; kind: NodeKi
 }
 
 const NO_SOURCES = new Map<number, Cited>();
+const EMPTY_LIVE_FILES: LiveFile[] = [];
 
 // Asking is a turn being answered: the question, the lookups (a list
-// while nothing is written, one line after), and the reply as it streams.
-// asked, when given, shows the question in place of the usual bubble.
-// On a paper (paper), the answer is linked to the paper's other sections.
-export function Asking({ question, run, kind, asked, paper, turnNo = () => null }: { question: Question; run: Run; kind: NodeKind; asked?: ReactNode; paper?: boolean; turnNo?: TurnNo }) {
+// while nothing is written, one line after), live file cards, and the reply as
+// it streams. asked, when given, shows the question in place of the usual
+// bubble. On a paper (paper), the answer is linked to the paper's other
+// sections.
+export function Asking({
+  question,
+  run,
+  kind,
+  asked,
+  paper,
+  turnNo = () => null,
+  activeLiveFileKey,
+  onOpenLiveFile,
+}: {
+  question: Question;
+  run: Run;
+  kind: NodeKind;
+  asked?: ReactNode;
+  paper?: boolean;
+  turnNo?: TurnNo;
+  activeLiveFileKey?: string | null;
+  onOpenLiveFile?: (f: LiveFile) => void;
+}) {
   return (
     <div className="dlg-turn asking" aria-live="polite" aria-busy="true">
       {asked ?? <Asked question={question} kind={kind} turnNo={turnNo} />}
       {run.text ? <Lookups activities={run.activities} /> : run.activities.length ? <Ticker activities={run.activities} /> : null}
       {run.thinking && !run.text ? <p className="analysis-wait thinking"><span className="analysis-dot" aria-hidden />正在思考…</p> : null}
-      {!run.text && !run.thinking && !run.activities.length ? <p className="analysis-wait">正在回答…</p> : null}
+      {!run.text && !run.thinking && !run.activities.length && !run.files.length ? <p className="analysis-wait">正在回答…</p> : null}
       {/* its sources are known once it is kept: until then a citation shows nothing */}
       {run.text ? <div className={cn('dlg-reply analysis-explanation', !run.linking && 'caret')}><CitedMarkdown text={run.text} table={NO_SOURCES} /></div> : null}
+      <LiveFiles files={run.files} activeKey={activeLiveFileKey} onOpenFile={onOpenLiveFile} />
       {run.linking ? <p className="analysis-wait thinking dlg-linking"><span className="analysis-dot" aria-hidden />{paper ? '正在关联本文其他节…' : '正在关联课程内容…'}</p> : null}
     </div>
   );

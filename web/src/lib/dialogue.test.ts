@@ -107,6 +107,19 @@ describe('stepRun', () => {
     expect(s.linking).toBe(false);
     expect(s.text).toBe('答复');
   });
+  it('tracks streaming file progress and preserves live files across draft resets', () => {
+    let s = stepRun(undefined, { type: 'activity', id: 'thinking-1', kind: 'thinking', status: 'running' });
+    s = stepRun(s, { type: 'file', callId: 'tool-1', tool: 'write_file', path: 'demo.html', op: 'create', status: 'running', delta: '<p>hi</p>' });
+    expect(s.thinking).toBe(false);
+    expect(s.files).toHaveLength(1);
+    expect(s.files[0].content).toBe('<p>hi</p>');
+    s = stepRun(s, { type: 'delta', text: '草稿' });
+    s = stepRun(s, { type: 'delta', text: '', reset: true });
+    expect(s.text).toBe('');
+    expect(s.files).toHaveLength(1);
+    s = stepRun(s, { type: 'file', callId: 'tool-1', tool: 'write_file', path: 'demo.html', op: 'create', status: 'done', content: '<p>hi</p>' });
+    expect(s.files[0].status).toBe('done');
+  });
 });
 
 describe('paperLinkItems', () => {

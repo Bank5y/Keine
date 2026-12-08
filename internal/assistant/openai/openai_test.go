@@ -403,7 +403,7 @@ func TestOtherEndpointsAreAskedToContinue(t *testing.T) {
 	}
 }
 
-func TestEmptyAndToolArgChunksEmitPing(t *testing.T) {
+func TestEmptyAndToolArgChunksEmitPingAndToolDelta(t *testing.T) {
 	raw := ": keep-alive\n\n" +
 		"data: {\"choices\":[{\"delta\":{}}]}\n\n" +
 		"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"write_file\",\"arguments\":\"{\\\"path\\\":\\\"a.html\\\"\"}}]}}]}\n\n" +
@@ -423,13 +423,35 @@ func TestEmptyAndToolArgChunksEmitPing(t *testing.T) {
 		t.Fatalf("finish = %q, want tool_calls", res.Finish)
 	}
 	pings := 0
+	var deltas []*assistant.ToolCallDelta
+	seenFinal := false
 	for _, e := range events {
-		if e.Kind == assistant.EventPing {
+		switch e.Kind {
+		case assistant.EventPing:
 			pings++
+		case assistant.EventToolDelta:
+			if seenFinal {
+				t.Fatalf("EventToolDelta arrived after EventToolCall")
+			}
+			deltas = append(deltas, e.ToolDelta)
+		case assistant.EventToolCall:
+			seenFinal = true
 		}
 	}
-	if pings < 3 {
-		t.Fatalf("expected >= 3 EventPing events (comment + empty delta + tool arg chunks), got %d: %+v", pings, events)
+	if pings < 2 {
+		t.Fatalf("expected >= 2 EventPing events (comment + empty delta), got %d: %+v", pings, events)
+	}
+	if len(deltas) != 2 {
+		t.Fatalf("expected 2 EventToolDelta events, got %d: %+v", len(deltas), deltas)
+	}
+	if deltas[0].Key == "" || deltas[0].Key != deltas[1].Key {
+		t.Fatalf("expected stable key across deltas, got %+v", deltas)
+	}
+	if deltas[0].Name != "write_file" || deltas[1].Name != "write_file" {
+		t.Fatalf("expected tool name write_file on deltas, got %+v", deltas)
+	}
+	if got := deltas[0].ArgsDelta + deltas[1].ArgsDelta; got != `{"path":"a.html"}` {
+		t.Fatalf("assembled args delta = %q", got)
 	}
 }
 

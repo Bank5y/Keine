@@ -601,3 +601,51 @@ func TestFailuresAndStreamErrorsAndCancellation(t *testing.T) {
 		t.Fatalf("cancel err = %v, want context.Canceled", err)
 	}
 }
+
+func TestFunctionCallStreamsIncrementalDeltasBeforeCompleteCall(t *testing.T) {
+	stream := strings.Join([]string{
+		sseEvent("response.created", `{"type":"response.created","response":{"id":"r1","status":"in_progress"}}`),
+		sseEvent("response.output_item.added", `{"type":"response.output_item.added","output_index":0,"item":{"id":"fc_1","type":"function_call","call_id":"call_1","name":"write_file","arguments":""}}`),
+		sseEvent("response.function_call_arguments.delta", `{"type":"response.function_call_arguments.delta","item_id":"fc_1","output_index":0,"delta":"{\"path\":\"a.html\","}`),
+		sseEvent("response.function_call_arguments.delta", `{"type":"response.function_call_arguments.delta","item_id":"fc_1","output_index":0,"delta":"\"content\":\"<h1>hi</h1>\"}"}`),
+		sseEvent("response.function_call_arguments.done", `{"type":"response.function_call_arguments.done","item_id":"fc_1","output_index":0,"arguments":"{\"path\":\"a.html\",\"content\":\"<h1>hi</h1>\"}"}`),
+		sseEvent("response.output_item.done", `{"type":"response.output_item.done","output_index":0,"item":{"id":"fc_1","type":"function_call","call_id":"call_1","name":"write_file","arguments":"{\"path\":\"a.html\",\"content\":\"<h1>hi</h1>\"}"}}`),
+		sseEvent("response.completed", `{"type":"response.completed","response":{"id":"r1","status":"completed"}}`),
+	}, "")
+	rp := newReplay(t, stream)
+	events, res, err := collect(t, rp.adapter(), assistant.Request{Model: "gpt-4.1", Messages: []assistant.Message{{Role: assistant.RoleUser, Content: "hi"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Finish != assistant.FinishToolCalls {
+		t.Fatalf("finish = %q, want tool_calls", res.Finish)
+	}
+	var deltas []*assistant.ToolCallDelta
+	var calls []*assistant.ToolCall
+	seenFinal := false
+	for _, e := range events {
+		switch e.Kind {
+		case assistant.EventToolDelta:
+			if seenFinal {
+				t.Fatalf("EventToolDelta arrived after EventToolCall")
+			}
+			deltas = append(deltas, e.ToolDelta)
+		case assistant.EventToolCall:
+			seenFinal = true
+			calls = append(calls, e.ToolCall)
+		}
+	}
+	if len(calls) != 1 || len(deltas) != 3 {
+		t.Fatalf("got calls=%d deltas=%d (%+v)", len(calls), len(deltas), deltas)
+	}
+	var gotArgs string
+	for _, d := range deltas {
+		if d.Key != deltas[0].Key || d.ID != "call_1" || d.Name != "write_file" {
+			t.Fatalf("unexpected delta: %+v", d)
+		}
+		gotArgs += d.ArgsDelta
+	}
+	if gotArgs != calls[0].Arguments {
+		t.Fatalf("streamed %q != final %q", gotArgs, calls[0].Arguments)
+	}
+}

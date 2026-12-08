@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -79,10 +80,11 @@ const (
 )
 
 // Sink is where a run sends what the reader sees while it goes. An error
-// from either (the reader went away) stops the run.
+// from any callback (the reader went away) stops the run. File is optional.
 type Sink struct {
 	Delta    func(Delta) error
 	Activity func(Activity) error
+	File     func(FileProgress) error
 }
 
 // Run error codes, as the reader's stream reports them.
@@ -375,11 +377,12 @@ func (r *analysisRun) loop(ctx context.Context, msgs []Message) (called, error) 
 			if c.result.Finish == FinishLength {
 				// Tool call cut off at the output cap: intercept without executing
 				// so no partial file is written, and guide chunked writes (#295).
+				r.failStreamedFiles(c.fileStreams, "输出达到上限，将分段续写")
 				for _, tc := range c.toolCalls {
 					msgs = append(msgs, Message{Role: RoleTool, ToolCallID: tc.ID, Content: truncatedToolNote})
 				}
 			} else {
-				msgs = append(msgs, r.execute(runCtx, c.toolCalls)...)
+				msgs = append(msgs, r.execute(runCtx, c.toolCalls, c.fileStreams)...)
 			}
 			if ctx.Err() != nil {
 				return called{}, ctx.Err()
@@ -604,7 +607,37 @@ func newAnalysisRun(run Run, out Sink) *analysisRun {
 			return out.Activity(a)
 		},
 	}
+	if out.File != nil {
+		r.out.File = func(f FileProgress) error {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			return out.File(f)
+		}
+	}
 	return r
+}
+
+func (r *analysisRun) workspace() *Workspace {
+	for _, t := range r.run.Tools {
+		if wt, ok := t.(workspaceFileTool); ok {
+			return wt.workspace()
+		}
+	}
+	return nil
+}
+
+func (r *analysisRun) nextToolID() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.toolRuns++
+	return fmt.Sprintf("tool-%d", r.toolRuns)
+}
+
+func (r *analysisRun) emitFile(f FileProgress) error {
+	if r.quiet || r.out.File == nil {
+		return nil
+	}
+	return r.out.File(f)
 }
 
 // past tells whether d has passed since the run started.
@@ -627,6 +660,7 @@ type called struct {
 	raw, reasoning string
 	parser         *tagParser
 	toolCalls      []ToolCall
+	fileStreams    *fileStreamTracker
 	result         Result
 }
 
@@ -666,6 +700,26 @@ func (r *analysisRun) call(ctx context.Context, req Request) (called, error) {
 		})
 		p.onClose = r.partClosed
 	}
+	fileStreams := newFileStreamTracker(
+		r.workspace(),
+		r.run.Now,
+		r.nextToolID,
+		func(a Activity) error {
+			if r.quiet {
+				return nil
+			}
+			if err := r.out.Activity(a); err != nil {
+				return sinkError{err}
+			}
+			return nil
+		},
+		func(f FileProgress) error {
+			if err := r.emitFile(f); err != nil {
+				return sinkError{err}
+			}
+			return nil
+		},
+	)
 	res, err := r.stream(ctx, req, func(e Event) error {
 		if r.past(r.run.Deadline) {
 			return errRunDeadline
@@ -707,6 +761,13 @@ func (r *analysisRun) call(ctx context.Context, req Request) (called, error) {
 				return nil
 			}
 			return p.feed(e.Text)
+		case EventToolDelta:
+			if think.Status == ActivityRunning {
+				if err := activity(ActivityDone); err != nil {
+					return sinkError{err}
+				}
+			}
+			return fileStreams.feed(e.ToolDelta)
 		case EventToolCall:
 			toolCalls = append(toolCalls, *e.ToolCall)
 		case EventWeb:
@@ -726,6 +787,11 @@ func (r *analysisRun) call(ctx context.Context, req Request) (called, error) {
 		}
 		return nil
 	})
+	if err == nil {
+		if ferr := fileStreams.flushAll(); ferr != nil {
+			err = ferr
+		}
+	}
 	r.spend(req, res.Usage, fresh.String()+reasoning.String(), len(toolCalls) > 0)
 	if se, ok := errors.AsType[sinkError](err); ok {
 		return called{}, se.err
@@ -741,7 +807,7 @@ func (r *analysisRun) call(ctx context.Context, req Request) (called, error) {
 			return called{}, aerr
 		}
 	}
-	return called{raw: raw.String(), reasoning: reasoning.String(), parser: p, toolCalls: toolCalls, result: res}, err
+	return called{raw: raw.String(), reasoning: reasoning.String(), parser: p, toolCalls: toolCalls, fileStreams: fileStreams, result: res}, err
 }
 
 // spend adds what a call used to the run's usage: as the provider
@@ -814,30 +880,68 @@ func (r *analysisRun) stream(ctx context.Context, req Request, emit func(Event) 
 
 // execute carries out a step's tool calls, at most MaxParallel of them and
 // at once, and answers each in order.
-func (r *analysisRun) execute(ctx context.Context, calls []ToolCall) []Message {
+func (r *analysisRun) execute(ctx context.Context, calls []ToolCall, streams *fileStreamTracker) []Message {
 	out := make([]Message, len(calls))
 	var wg sync.WaitGroup
 	for i, c := range calls {
 		out[i] = Message{Role: RoleTool, ToolCallID: c.ID}
+		var fs *fileStreamState
+		if streams != nil {
+			fs = streams.claim(c)
+		}
 		if i >= MaxParallel {
 			out[i].Content = tooManyCalls
+			if fs != nil {
+				r.failStreamedFile(fs, "单步工具调用过多，未执行")
+			}
 			continue
 		}
-		r.mu.Lock()
-		r.toolRuns++
-		id := fmt.Sprintf("tool-%d", r.toolRuns)
-		r.mu.Unlock()
-		wg.Go(func() { out[i].Content = r.runTool(ctx, id, c) })
+		id := ""
+		if fs != nil {
+			id = fs.callID
+		} else {
+			id = r.nextToolID()
+		}
+		wg.Go(func() { out[i].Content = r.runTool(ctx, id, c, fs) })
 	}
 	wg.Wait()
 	return out
 }
 
+func (r *analysisRun) failStreamedFiles(streams *fileStreamTracker, reason string) {
+	if streams == nil {
+		return
+	}
+	for _, fs := range streams.order {
+		r.failStreamedFile(fs, reason)
+	}
+}
+
+func (r *analysisRun) failStreamedFile(fs *fileStreamState, reason string) {
+	if fs == nil || fs.closed {
+		return
+	}
+	fs.closed = true
+	if !r.quiet {
+		_ = r.out.Activity(Activity{ID: fs.callID, Kind: fs.tool, Target: fs.path, Status: ActivityFailed, Reason: ErrInvalidRequest})
+	}
+	_ = r.emitFile(FileProgress{
+		CallID: fs.callID,
+		Tool:   fs.tool,
+		Path:   fs.path,
+		Op:     fs.op,
+		Append: fs.append,
+		Status: ActivityFailed,
+		Error:  reason,
+	})
+}
+
 // runTool answers one tool call. A failure never ends the run: it becomes
 // what the model is told (#117).
-func (r *analysisRun) runTool(ctx context.Context, id string, c ToolCall) string {
+func (r *analysisRun) runTool(ctx context.Context, id string, c ToolCall, fs *fileStreamState) string {
 	t, ok := r.tools[c.Name]
 	if !ok {
+		r.failStreamedFile(fs, "工具不可用")
 		names := make([]string, 0, len(r.run.Tools))
 		for _, t := range r.run.Tools {
 			names = append(names, t.Spec().Name)
@@ -849,13 +953,20 @@ func (r *analysisRun) runTool(ctx context.Context, id string, c ToolCall) string
 	off := b.off
 	r.mu.Unlock()
 	if off {
+		r.failStreamedFile(fs, "工具暂时不可用")
 		return offNote(c.Name)
 	}
 	if c.Name == ToolWebSearch {
 		r.markSearched()
 	}
-	act := Activity{ID: id, Kind: c.Name, Target: safeTarget(t, c.Arguments), Status: ActivityRunning}
-	_ = r.out.Activity(act)
+	target := safeTarget(t, c.Arguments)
+	if target == "" && fs != nil {
+		target = fs.path
+	}
+	act := Activity{ID: id, Kind: c.Name, Target: target, Status: ActivityRunning}
+	if fs == nil || !fs.started || target != fs.path {
+		_ = r.out.Activity(act)
+	}
 	res, terr := r.attempt(ctx, t, c.Arguments)
 	if terr != nil && terr.Failure == FailureTransient && ctx.Err() == nil {
 		select {
@@ -878,11 +989,19 @@ func (r *analysisRun) runTool(ctx context.Context, id string, c ToolCall) string
 	if terr == nil {
 		act.Status = ActivityDone
 		_ = r.out.Activity(act)
+		if fs != nil {
+			fs.closed = true
+		}
+		r.emitFileDone(id, c, target, fs)
 		return res
 	}
 	act.Status, act.Reason = ActivityFailed, terr.Reason
 	act.OwnKey = r.web.ownKeyFailure(c.Name)
 	_ = r.out.Activity(act)
+	if fs != nil {
+		fs.closed = true
+	}
+	r.emitFileFailed(id, c, target, fs, terr)
 	switch terr.Failure {
 	case FailureInvalid:
 		return terr.Message
@@ -893,6 +1012,74 @@ func (r *analysisRun) runTool(ctx context.Context, id string, c ToolCall) string
 	}
 	logToolFailure(c.Name, terr)
 	return internalNote
+}
+
+func (r *analysisRun) emitFileDone(id string, c ToolCall, target string, fs *fileStreamState) {
+	if !isFileWriteTool(c.Name) || r.out.File == nil {
+		return
+	}
+	ws := r.workspace()
+	if ws == nil {
+		return
+	}
+	snap, ok := ws.Snapshot(target)
+	if !ok {
+		return
+	}
+	_ = r.emitFile(FileProgress{
+		CallID:   id,
+		Tool:     c.Name,
+		Path:     snap.Path,
+		Op:       snap.Op,
+		Append:   isWriteAppend(c.Name, c.Arguments, fs),
+		Status:   ActivityDone,
+		Content:  snap.Content,
+		ByteSize: snap.ByteSize,
+		Lines:    CountLines(snap.Content),
+	})
+}
+
+func (r *analysisRun) emitFileFailed(id string, c ToolCall, target string, fs *fileStreamState, terr *ToolError) {
+	if !isFileWriteTool(c.Name) || r.out.File == nil {
+		return
+	}
+	op := "create"
+	if c.Name == ToolEditFile {
+		op = "update"
+	} else if ws := r.workspace(); ws != nil && target != "" && ws.HasFile(target) {
+		op = "update"
+	} else if fs != nil && fs.op != "" {
+		op = fs.op
+	}
+	msg := ""
+	if terr != nil {
+		msg = terr.Message
+	}
+	_ = r.emitFile(FileProgress{
+		CallID: id,
+		Tool:   c.Name,
+		Path:   target,
+		Op:     op,
+		Append: isWriteAppend(c.Name, c.Arguments, fs),
+		Status: ActivityFailed,
+		Error:  msg,
+	})
+}
+
+func isWriteAppend(tool, args string, fs *fileStreamState) bool {
+	if tool != ToolWriteFile {
+		return false
+	}
+	if fs != nil && fs.append {
+		return true
+	}
+	var a struct {
+		Append bool `json:"append"`
+	}
+	if json.Unmarshal([]byte(args), &a) == nil {
+		return a.Append
+	}
+	return false
 }
 
 // attempt calls a tool once, within toolTimeout, turning a panic into an

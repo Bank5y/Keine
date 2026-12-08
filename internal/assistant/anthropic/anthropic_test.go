@@ -560,3 +560,45 @@ func TestACutOffReplyIsAskedToGoOn(t *testing.T) {
 		t.Fatalf("then the model is asked to go on, got %v", ask)
 	}
 }
+
+func TestToolUseStreamsIncrementalDeltasBeforeCompleteCall(t *testing.T) {
+	rp := newReplay(t, "tool_calls.sse")
+	events, _, err := collect(t, rp.adapter(), hello)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var deltas []*assistant.ToolCallDelta
+	var calls []*assistant.ToolCall
+	seenFinal := false
+	for _, e := range events {
+		switch e.Kind {
+		case assistant.EventToolDelta:
+			if seenFinal {
+				t.Fatalf("EventToolDelta arrived after EventToolCall")
+			}
+			deltas = append(deltas, e.ToolDelta)
+		case assistant.EventToolCall:
+			seenFinal = true
+			calls = append(calls, e.ToolCall)
+		}
+	}
+	if len(calls) == 0 || len(deltas) == 0 {
+		t.Fatalf("expected both deltas and final tool calls, got deltas=%d calls=%d", len(deltas), len(calls))
+	}
+	byID := map[string]string{}
+	for _, d := range deltas {
+		if d.Key == "" || d.ID == "" || d.Name == "" {
+			t.Fatalf("incomplete delta metadata: %+v", d)
+		}
+		byID[d.ID] += d.ArgsDelta
+	}
+	for _, c := range calls {
+		got := byID[c.ID]
+		if got == "" {
+			got = "{}"
+		}
+		if got != c.Arguments {
+			t.Fatalf("call %s: streamed args %q != final %q", c.ID, got, c.Arguments)
+		}
+	}
+}

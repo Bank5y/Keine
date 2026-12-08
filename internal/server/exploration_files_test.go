@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"net/http"
@@ -416,5 +417,77 @@ func TestTruncatedToolCallIsInterceptedAndModelRetriesInChunks(t *testing.T) {
 	}
 	if !foundFeedback {
 		t.Fatalf("expected truncation feedback for cut1 in call 2 messages")
+	}
+}
+
+func TestDialogueEmitsLiveFileSSEEventsAndReplaysOnReconnect(t *testing.T) {
+	t.Parallel()
+	m := newScriptedModel(
+		texts(goodAnswer),
+		step{
+			events: []assistant.Event{
+				{Kind: assistant.EventToolDelta, ToolDelta: &assistant.ToolCallDelta{Key: "call-0", ID: "w1", Name: "write_file", ArgsDelta: `{"path":"live.html","content":"<p>hello `}},
+				{Kind: assistant.EventToolDelta, ToolDelta: &assistant.ToolCallDelta{Key: "call-0", ID: "w1", Name: "write_file", ArgsDelta: `world</p>"}`}},
+				{Kind: assistant.EventToolCall, ToolCall: &assistant.ToolCall{ID: "w1", Name: "write_file", Arguments: `{"path":"live.html","content":"<p>hello world</p>"}`}},
+			},
+			result: assistant.Result{Finish: assistant.FinishToolCalls},
+		},
+		texts("已生成 live.html。"),
+	)
+	a := aiApp(t, m)
+	bob := a.user("bob")
+	_, _, exp := pinnedExploration(t, bob)
+
+	events, r := postEvents(t, bob, fmt.Sprintf("/api/explorations/%d/turns", exp), map[string]any{
+		"after":    firstTurn(t, bob, exp),
+		"question": question("写一个 live.html"),
+	})
+	expectStatus(t, r, http.StatusOK)
+	runID := r.header.Get("X-Run-Id")
+	var fileEvents []map[string]any
+	for _, ev := range events {
+		if ev.name == "file" {
+			fileEvents = append(fileEvents, ev.data)
+		}
+	}
+	if len(fileEvents) < 2 {
+		t.Fatalf("expected streaming + done file SSE events, got %+v", fileEvents)
+	}
+	var streamed string
+	var sawDone bool
+	for _, fe := range fileEvents {
+		if fe["status"] == "running" {
+			if d, ok := fe["delta"].(string); ok {
+				streamed += d
+			}
+		}
+		if fe["status"] == "done" {
+			sawDone = true
+			if fe["path"] != "live.html" || fe["content"] != "<p>hello world</p>" {
+				t.Fatalf("unexpected done file SSE event: %+v", fe)
+			}
+		}
+	}
+	if streamed != "<p>hello world</p>" || !sawDone {
+		t.Fatalf("streamed=%q sawDone=%v events=%+v", streamed, sawDone, fileEvents)
+	}
+
+	// Reconnecting to the buffered run replays the exact same file SSE events.
+	res, err := bob.http.Get(bob.a.srv.URL + fmt.Sprintf("/api/explorations/%d/runs/%s/stream", exp, runID))
+	if err != nil {
+		t.Fatalf("replay stream: %v", err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("replay status = %d", res.StatusCode)
+	}
+	var replayedFiles int
+	for _, ev := range readEvents(t, bufio.NewScanner(res.Body)) {
+		if ev.name == "file" {
+			replayedFiles++
+		}
+	}
+	if replayedFiles != len(fileEvents) {
+		t.Fatalf("replayed %d file events, want %d", replayedFiles, len(fileEvents))
 	}
 }

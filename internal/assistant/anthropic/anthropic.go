@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 
 	sdk "github.com/anthropics/anthropic-sdk-go/v2"
@@ -63,7 +64,7 @@ func (a *Adapter) Stream(ctx context.Context, req assistant.Request, emit func(a
 	)
 	targets := map[string]string{}
 	for resumed := 0; ; resumed++ {
-		msg, err := a.once(ctx, params, targets, emit)
+		msg, err := a.once(ctx, params, targets, resumed, emit)
 		if err != nil {
 			return assistant.Result{}, err
 		}
@@ -88,26 +89,31 @@ func (a *Adapter) Stream(ctx context.Context, req assistant.Request, emit func(a
 	return assistant.Result{Usage: usage, Finish: finishReason(stop, called), Native: turn}, nil
 }
 
+type toolBlockMeta struct {
+	key, id, name string
+}
+
 // once makes one request and returns its whole message, passing on what
 // streams as it arrives.
-func (a *Adapter) once(ctx context.Context, params sdk.MessageNewParams, targets map[string]string, emit func(assistant.Event) error) (sdk.Message, error) {
+func (a *Adapter) once(ctx context.Context, params sdk.MessageNewParams, targets map[string]string, resumed int, emit func(assistant.Event) error) (sdk.Message, error) {
 	stream := a.client.Messages.NewStreaming(ctx, params)
 	defer stream.Close()
 	var msg sdk.Message
+	toolBlocks := map[int64]toolBlockMeta{}
 	for stream.Next() {
 		ev := stream.Current()
 		if err := msg.Accumulate(ev); err != nil {
 			return msg, &assistant.Error{Category: assistant.ErrBadResponse, Detail: err.Error()}
 		}
 		emitted := false
-		if err := handle(ev, msg, targets, func(e assistant.Event) error {
+		if err := handle(ev, msg, targets, toolBlocks, resumed, func(e assistant.Event) error {
 			emitted = true
 			return emit(e)
 		}); err != nil {
 			return msg, err
 		}
 		if !emitted {
-			// ping, input_json_delta, signature_delta, etc. still prove the stream is alive (#294)
+			// ping, signature_delta, etc. still prove the stream is alive (#294)
 			if err := emit(assistant.Event{Kind: assistant.EventPing}); err != nil {
 				return msg, err
 			}
@@ -122,11 +128,11 @@ func (a *Adapter) once(ctx context.Context, params sdk.MessageNewParams, targets
 	return msg, nil
 }
 
-// handle passes on what streams as it arrives: text and reasoning, and
-// each step of the provider's search once its block is complete (msg is
-// the message so far; targets keeps what each step is about, which its
-// end repeats).
-func handle(ev sdk.MessageStreamEventUnion, msg sdk.Message, targets map[string]string, emit func(assistant.Event) error) error {
+// handle passes on what streams as it arrives: text, reasoning, incremental
+// tool-use fragments, and each step of the provider's search once its block is
+// complete (msg is the message so far; targets keeps what each step is about,
+// which its end repeats).
+func handle(ev sdk.MessageStreamEventUnion, msg sdk.Message, targets map[string]string, toolBlocks map[int64]toolBlockMeta, resumed int, emit func(assistant.Event) error) error {
 	switch ev.Type {
 	case "content_block_stop":
 		if i := int(ev.Index); i < len(msg.Content) {
@@ -147,6 +153,19 @@ func handle(ev sdk.MessageStreamEventUnion, msg sdk.Message, targets map[string]
 			// reader still sees that the model thinks
 			return emit(assistant.Event{Kind: assistant.EventReasoning})
 		}
+		if ev.ContentBlock.Type == "tool_use" {
+			key := "block-" + strconv.Itoa(resumed) + "-" + strconv.FormatInt(ev.Index, 10)
+			meta := toolBlockMeta{key: key, id: ev.ContentBlock.ID, name: ev.ContentBlock.Name}
+			toolBlocks[ev.Index] = meta
+			return emit(assistant.Event{
+				Kind: assistant.EventToolDelta,
+				ToolDelta: &assistant.ToolCallDelta{
+					Key:  meta.key,
+					ID:   meta.id,
+					Name: meta.name,
+				},
+			})
+		}
 	case "content_block_delta":
 		switch ev.Delta.Type {
 		case "text_delta":
@@ -156,6 +175,18 @@ func handle(ev sdk.MessageStreamEventUnion, msg sdk.Message, targets map[string]
 		case "thinking_delta":
 			if ev.Delta.Thinking != "" {
 				return emit(assistant.Event{Kind: assistant.EventReasoning, Text: ev.Delta.Thinking})
+			}
+		case "input_json_delta":
+			if meta, ok := toolBlocks[ev.Index]; ok {
+				return emit(assistant.Event{
+					Kind: assistant.EventToolDelta,
+					ToolDelta: &assistant.ToolCallDelta{
+						Key:       meta.key,
+						ID:        meta.id,
+						Name:      meta.name,
+						ArgsDelta: ev.Delta.PartialJSON,
+					},
+				})
 			}
 		}
 	}

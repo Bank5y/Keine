@@ -22,7 +22,8 @@ import { layerForRun, type DialogueRunSummary } from '@/lib/dialogue-runs';
 import { swipeAxis, swipeStarts, type SheetEvent, type SwipeOn } from '@/lib/exploration-sheet';
 import { deleteNode, dropExploration, getExploration, isFreeExploration, type DialogueNode, type ExplorationDetail, type ExplorationFile, type Question, type Turn, type TurnFile } from '@/lib/explorations';
 import { sourceOfDetail, totalTurns, type OriginLink } from '@/lib/explore-workspace';
-import { latestFileForPath, selectPreviewFile, syncPreviewSelection, type PreviewSelection } from '@/lib/file-preview';
+import { handoffLivePreview, latestFileForPath, selectPreviewFile, syncPreviewSelection, type PreviewSelection } from '@/lib/file-preview';
+import { findLiveFile, type LiveFile } from '@/lib/live-files';
 import { readQuestion } from '@/lib/quotes';
 import { generateReport, refusalTitle } from '@/lib/reports';
 import { Link, navigate } from '@/lib/router';
@@ -212,6 +213,7 @@ function useDrawerSwipe(tree: boolean, send: (e: SheetEvent) => void, W: number)
 
 // a selection painted grey in its reply while the box carries it
 const CARRIED = 'exp-carried';
+const EMPTY_LIVE_FILES: LiveFile[] = [];
 
 // a report being written from the top bar: under way, written (the
 // version kept), or stopped (why)
@@ -244,10 +246,20 @@ function Dialogue({ d, initialNodeId, initialRun, embedded = false, originLink, 
   const initialNodeIdRef = useRef(initialNodeId);
   initialNodeIdRef.current = initialNodeId;
   const didInitialFocus = useRef(false);
+  // full-screen file preview overlay on narrow screens (#296) and live file overlay
+  const fileCache = useRef<Map<number, ExplorationFile>>(new Map());
+  const [preview, setPreview] = useState<PreviewSelection | null>(null);
+  const [livePreview, setLivePreview] = useState<{ layer: string; key: string; path: string } | null>(null);
+  const livePreviewRef = useRef(livePreview);
+  livePreviewRef.current = livePreview;
+  const lastLiveFilesRef = useRef<Map<string, LiveFile[]>>(new Map());
   useEffect(() => {
     didInitialFocus.current = false;
     setCurrent(initialNodeId && d.nodes.some((n) => n.id === initialNodeId) ? initialNodeId : main.id);
     setViewingOpeningKey(null);
+    setPreview(null);
+    setLivePreview(null);
+    lastLiveFilesRef.current.clear();
   }, [d.id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (initialNodeId && d.nodes.some((n) => n.id === initialNodeId)) {
@@ -255,6 +267,26 @@ function Dialogue({ d, initialNodeId, initialRun, embedded = false, originLink, 
       setCurrent(initialNodeId);
     }
   }, [initialNodeId, d.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const settleLiveFiles = (layer: string, savedFiles: TurnFile[] | undefined, nextDetail: ExplorationDetail, targetNodeId: number) => {
+    const prevFiles = lastLiveFilesRef.current.get(layer) ?? [];
+    if (savedFiles?.length && prevFiles.length) {
+      for (const sf of savedFiles) {
+        const lf = findLiveFile(prevFiles, sf.path);
+        if (lf?.hasSnapshot) {
+          fileCache.current.set(sf.id, { ...sf, content: lf.content });
+        }
+      }
+    }
+    const lp = livePreviewRef.current;
+    if (lp && lp.layer === layer) {
+      const targetPath = lp.path || findLiveFile(prevFiles, lp.key)?.path || '';
+      const handed = handoffLivePreview(targetPath, nextDetail.nodes, targetNodeId);
+      if (handed) setPreview(handed);
+      setLivePreview(null);
+    }
+    lastLiveFilesRef.current.delete(layer);
+  };
+
   const { pendingFor, refusedFor, stoppingFor, anyPending, openings, runningNodeIds, setRefused, clearRefused, go, stop } = useRuns(d.id, {
     onAttach: (summary) => {
       if (initialNodeIdRef.current || didInitialFocus.current) return;
@@ -274,21 +306,32 @@ function Dialogue({ d, initialNodeId, initialRun, embedded = false, originLink, 
         if (stillViewing) setViewingOpeningKey(null);
         if (result) {
           const n = result as DialogueNode;
-          applyDetail((cur) => withNode(cur, n));
+          const nextDetail = withNode(detailRef.current, n);
+          applyDetail(() => nextDetail);
+          settleLiveFiles(layer, n.turns[0]?.files, nextDetail, n.id);
           if (stillViewing) {
             justOpened.current = n.id;
             setCurrent(n.id);
           }
+        } else {
+          settleLiveFiles(layer, undefined, detailRef.current, current);
         }
         return;
       }
       if (result && summary.nodeId) {
-        applyDetail((cur) => withTurn(cur, summary.nodeId!, result as Turn));
+        const turn = result as Turn;
+        const nextDetail = withTurn(detailRef.current, summary.nodeId, turn);
+        applyDetail(() => nextDetail);
+        settleLiveFiles(layer, turn.files, nextDetail, summary.nodeId);
+      } else {
+        settleLiveFiles(layer, undefined, detailRef.current, summary.nodeId ?? current);
       }
     },
     onReload: (fresh, layer) => {
       if (viewingOpeningKeyRef.current === layer) setViewingOpeningKey(null);
       applyDetail(() => fresh);
+      const targetNodeId = Number(layer);
+      settleLiveFiles(layer, undefined, fresh, Number.isFinite(targetNodeId) && targetNodeId > 0 ? targetNodeId : main.id);
     },
     onNoActiveRuns: () => {
       if (totalTurns(detailRef.current) > 0) return;
@@ -303,13 +346,10 @@ function Dialogue({ d, initialNodeId, initialRun, embedded = false, originLink, 
   // the node shown may be gone (deleted with its parent)
   const node = d.nodes.find((n) => n.id === current) ?? main;
   const path = pathTo(d.nodes, node.id);
-  // full-screen file preview overlay on narrow screens (#296)
-  const fileCache = useRef<Map<number, ExplorationFile>>(new Map());
-  const [preview, setPreview] = useState<PreviewSelection | null>(null);
   useEffect(() => {
     setPreview((cur) => syncPreviewSelection(cur, d.nodes, node.id));
   }, [d.nodes, node.id]);
-  const openFile = (f: TurnFile) => { setPreview(selectPreviewFile(d.nodes, node.id, f)); };
+  const openFile = (f: TurnFile) => { setLivePreview(null); setPreview(selectPreviewFile(d.nodes, node.id, f)); };
   const latestPreview = preview ? latestFileForPath(d.nodes, node.id, preview.file.path) : null;
   const previewIsHistorical = !!(preview && latestPreview && latestPreview.id !== preview.file.id);
   // what the next question carries, the words in the box, and whether the
@@ -392,13 +432,46 @@ function Dialogue({ d, initialNodeId, initialRun, embedded = false, originLink, 
   const { togglePrefs, updateTogglePrefs, followupCap, effectiveToggles } = useDialogueToggles();
 
   const retry = async (atNodeId: number, t: Turn) => {
-    const got = await go(String(atNodeId), t.question, (on, s) => retryTurn(d.id, t.id, on, s, effectiveToggles), { retry: t.id });
-    if (got) applyDetail((cur) => withTurn(cur, atNodeId, got as Turn));
+    const layer = String(atNodeId);
+    const got = await go(layer, t.question, (on, s) => retryTurn(d.id, t.id, on, s, effectiveToggles), { retry: t.id });
+    if (got) {
+      const turn = got as Turn;
+      const nextDetail = withTurn(detailRef.current, atNodeId, turn);
+      applyDetail(() => nextDetail);
+      settleLiveFiles(layer, turn.files, nextDetail, atNodeId);
+    } else {
+      settleLiveFiles(layer, undefined, detailRef.current, atNodeId);
+    }
   };
 
   const isOpening = !!activeOpening;
   const activeLayer = activeOpening ? activeOpening.key : String(node.id);
   const mine = pendingFor(activeLayer);
+  const mineFiles = mine?.run.files ?? EMPTY_LIVE_FILES;
+  if (mine && mine.run.files.length > 0) {
+    lastLiveFilesRef.current.set(activeLayer, mine.run.files);
+  }
+  useEffect(() => {
+    if (!livePreview) return;
+    if (livePreview.layer !== activeLayer || !mine) {
+      setLivePreview(null);
+      return;
+    }
+    const matched = findLiveFile(mineFiles, livePreview.key) ?? findLiveFile(mineFiles, livePreview.path);
+    if (matched && (matched.key !== livePreview.key || matched.path !== livePreview.path)) {
+      setLivePreview((cur) => (cur && cur.layer === activeLayer ? { ...cur, key: matched.key, path: matched.path } : cur));
+    }
+  }, [livePreview, activeLayer, mine, mineFiles]);
+  const openLiveFile = (f: LiveFile) => {
+    setPreview(null);
+    setLivePreview({ layer: activeLayer, key: f.key, path: f.path });
+  };
+  const activeLiveForPane = livePreview && livePreview.layer === activeLayer
+    ? (findLiveFile(mineFiles, livePreview.key) ?? findLiveFile(mineFiles, livePreview.path))
+    : (preview && preview.followLatest ? findLiveFile(mineFiles, preview.file.path) : null);
+  const paneSavedFile = preview?.file
+    ?? (activeLiveForPane?.path ? latestFileForPath(d.nodes, node.id, activeLiveForPane.path) : null);
+  const activeLiveFileKey = activeLiveForPane?.key ?? null;
   const mineStopping = stoppingFor(activeLayer);
   const stopped = isOpening ? null : refusedFor(String(node.id));
   const full = d.nodes.length >= MAX_NODES;
@@ -414,8 +487,16 @@ function Dialogue({ d, initialNodeId, initialRun, embedded = false, originLink, 
     carryDo({ type: 'sent' });
     setMenu(false);
     if (next.to === 'turn') {
-      const t = await go(String(at), next.question, (on, s) => askTurn(d.id, next.after, next.question, on, s, effectiveToggles));
-      if (t) applyDetail((cur) => withTurn(cur, at, t as Turn));
+      const layer = String(at);
+      const t = await go(layer, next.question, (on, s) => askTurn(d.id, next.after, next.question, on, s, effectiveToggles));
+      if (t) {
+        const turn = t as Turn;
+        const nextDetail = withTurn(detailRef.current, at, turn);
+        applyDetail(() => nextDetail);
+        settleLiveFiles(layer, turn.files, nextDetail, at);
+      } else {
+        settleLiveFiles(layer, undefined, detailRef.current, at);
+      }
       return;
     }
     const layer = openingLayerKey(`local-${++openingSeq.current}`);
@@ -425,6 +506,7 @@ function Dialogue({ d, initialNodeId, initialRun, embedded = false, originLink, 
     const stillViewing = viewingOpeningKeyRef.current === layer;
     if (!n) {
       if (stillViewing) setViewingOpeningKey(null);
+      settleLiveFiles(layer, undefined, detailRef.current, at);
       const r = refusedFor(layer);
       if (r) {
         clearRefused(layer);
@@ -433,11 +515,14 @@ function Dialogue({ d, initialNodeId, initialRun, embedded = false, originLink, 
       }
       return;
     }
-    applyDetail((cur) => withNode(cur, n as DialogueNode));
+    const savedNode = n as DialogueNode;
+    const nextDetail = withNode(detailRef.current, savedNode);
+    applyDetail(() => nextDetail);
+    settleLiveFiles(layer, savedNode.turns[0]?.files, nextDetail, savedNode.id);
     if (stillViewing) {
       setViewingOpeningKey(null);
-      justOpened.current = (n as DialogueNode).id;
-      setCurrent((n as DialogueNode).id);
+      justOpened.current = savedNode.id;
+      setCurrent(savedNode.id);
     }
   };
 
@@ -520,21 +605,21 @@ function Dialogue({ d, initialNodeId, initialRun, embedded = false, originLink, 
         {activeOpening ? (
           <>
             <div className="dlg-forkhead"><OpeningHead d={d} opening={activeOpening.opening} /></div>
-            {mine ? <Asking paper={!!d.paperId} question={mine.question} run={mine.run} kind={activeOpening.opening.kind} asked={<AskedBubble question={mine.question} turnNo={quoteTurn} />} /> : null}
+            {mine ? <Asking paper={!!d.paperId} question={mine.question} run={mine.run} kind={activeOpening.opening.kind} asked={<AskedBubble question={mine.question} turnNo={quoteTurn} />} activeLiveFileKey={activeLiveFileKey} onOpenLiveFile={openLiveFile} /> : null}
           </>
         ) : (
           <>
             {node.kind === 'main' ? (!free && d.quote ? <blockquote className="exp-page-quote"><MathText text={d.quote} /></blockquote> : null) : <ForkHead d={d} node={node} />}
             {hint ? <p className="dlg-carried">{hint}</p> : null}
             {node.turns.map((t, i) => (
-              mine?.retry === t.id ? <Asking paper={!!d.paperId} key={t.id} question={mine.question} run={mine.run} kind={node.kind} asked={<AskedBubble question={mine.question} turnNo={quoteTurn} />} /> : (
+              mine?.retry === t.id ? <Asking paper={!!d.paperId} key={t.id} question={mine.question} run={mine.run} kind={node.kind} asked={<AskedBubble question={mine.question} turnNo={quoteTurn} />} activeLiveFileKey={activeLiveFileKey} onOpenLiveFile={openLiveFile} /> : (
                 <TurnView key={t.id} d={d} turn={t} first={node.kind === 'main' && i === 0 && !free} last={i === node.turns.length - 1}
                   busy={!!mine} full={full} forking={forkAt === t.id} selected={carry.selection?.turn === t.id} turnNo={quoteTurn}
                   activeFileId={preview?.file.id ?? null} fileCache={fileCache} openings={openings} runningNodeIds={runningNodeIds} onOpenOpening={openOpening}
                   onRetry={(turn) => void retry(node.id, turn)} onOpen={open} onOpenFile={openFile} onFork={() => { carryDo({ type: 'fork', turn: t.id }); setMenu(true); }} />
               )
             ))}
-            {mine && mine.retry == null ? <Asking paper={!!d.paperId} question={mine.question} run={mine.run} kind={node.kind} asked={<AskedBubble question={mine.question} turnNo={quoteTurn} />} /> : null}
+            {mine && mine.retry == null ? <Asking paper={!!d.paperId} question={mine.question} run={mine.run} kind={node.kind} asked={<AskedBubble question={mine.question} turnNo={quoteTurn} />} activeLiveFileKey={activeLiveFileKey} onOpenLiveFile={openLiveFile} /> : null}
             {stopped?.message ? <Refusal refused={stopped} /> : null}
           </>
         )}
@@ -578,11 +663,12 @@ function Dialogue({ d, initialNodeId, initialRun, embedded = false, originLink, 
       </Confirm>
       <FilePreviewPane
         expId={d.id}
-        file={preview?.file ?? null}
+        file={paneSavedFile}
+        liveFile={activeLiveForPane}
         isHistorical={previewIsHistorical}
         onJumpLatest={latestPreview ? () => setPreview({ file: latestPreview, followLatest: true }) : undefined}
         mode="overlay"
-        onClose={() => setPreview(null)}
+        onClose={() => { setPreview(null); setLivePreview(null); }}
         cache={fileCache}
       />
     </div>

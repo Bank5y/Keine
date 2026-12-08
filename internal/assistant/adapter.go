@@ -141,11 +141,24 @@ type ToolCall struct {
 	Arguments string
 }
 
+// ToolCallDelta is a streaming fragment of one tool call in progress, emitted
+// while the model writes the tool name and JSON arguments before the complete
+// EventToolCall arrives.
+type ToolCallDelta struct {
+	Key       string
+	ID        string
+	Name      string
+	ArgsDelta string
+}
+
 type EventKind string
 
 const (
 	EventText      EventKind = "text"
 	EventReasoning EventKind = "reasoning"
+	// EventToolDelta carries an incremental fragment of a tool call while the
+	// model streams its name and JSON arguments.
+	EventToolDelta EventKind = "tool_delta"
 	// EventToolCall carries one complete tool call.
 	EventToolCall EventKind = "tool_call"
 	// EventWeb is a step of the provider's own search (the provider route,
@@ -156,16 +169,17 @@ const (
 	// searches found.
 	EventSources EventKind = "sources"
 	// EventPing signals upstream stream activity (empty thinking chunks,
-	// streamed tool arguments, SSE keepalive comments) that resets the
-	// idle timer without producing reader-visible output (#294).
+	// SSE keepalive comments, etc.) that resets the idle timer without
+	// producing reader-visible output (#294).
 	EventPing EventKind = "ping"
 )
 
 type Event struct {
-	Kind     EventKind
-	Text     string
-	ToolCall *ToolCall
-	Web      *WebStep
+	Kind      EventKind
+	Text      string
+	ToolDelta *ToolCallDelta
+	ToolCall  *ToolCall
+	Web       *WebStep
 	// Sources are what a done step or a citation adds to the source list.
 	Sources []WebSource
 }
