@@ -28,15 +28,28 @@ export function iframeSandboxAttr(): string {
   return IFRAME_SANDBOX;
 }
 
+// Trusted read-only static library CDNs permitted inside the sandboxed preview
+// iframe (opaque origin via sandbox="allow-scripts", no allow-same-origin, and
+// connect-src 'none' so scripts cannot access parent state or exfiltrate data).
+export const PREVIEW_CDN_ORIGINS = [
+  'https://cdnjs.cloudflare.com',
+  'https://cdn.jsdelivr.net',
+  'https://unpkg.com',
+  'https://esm.sh',
+] as const;
+
+const PREVIEW_CDN_LIST = PREVIEW_CDN_ORIGINS.join(' ');
+
 // Strict CSP injected into previewed HTML/SVG documents (#296):
-// allows inline scripts/styles and data/blob media while blocking all external
-// network fetches, frames, objects, forms, and base URI overrides.
+// allows inline scripts/styles, trusted static library CDNs (for Three.js,
+// Chart.js, D3, KaTeX, etc.), and data/blob media while blocking arbitrary
+// network fetches (connect-src 'none'), frames, objects, forms, and base URI.
 export const PREVIEW_CSP = [
   "default-src 'none'",
-  "script-src 'unsafe-inline'",
-  "style-src 'unsafe-inline'",
+  `script-src 'unsafe-inline' ${PREVIEW_CDN_LIST}`,
+  `style-src 'unsafe-inline' ${PREVIEW_CDN_LIST}`,
   'img-src data: blob:',
-  'font-src data:',
+  `font-src data: ${PREVIEW_CDN_LIST}`,
   'media-src data:',
   "connect-src 'none'",
   "form-action 'none'",
