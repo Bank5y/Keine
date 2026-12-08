@@ -25,6 +25,11 @@ var deepseekModels = []ModelDefault{
 		SearchRoute: RouteDeepSeek, SupportsThinking: true,
 		Rates: Rates{Input: 2, CacheRead: 0.2, CacheWrite: 2, Output: 8, Search: 0},
 	},
+	{
+		Model: "deepseek-flash", ContextWindow: 1_000_000, MaxOutput: 65_536,
+		SearchRoute: RouteDeepSeek, SupportsThinking: true,
+		Rates: Rates{Input: 2, CacheRead: 0.2, CacheWrite: 2, Output: 8, Search: 0},
+	},
 }
 
 var openaiModels = []ModelDefault{

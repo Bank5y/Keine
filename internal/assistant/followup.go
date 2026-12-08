@@ -257,7 +257,11 @@ func (c FollowupContext) Messages(q Asked) []Message {
 		}
 	}
 	for _, e := range c.History {
-		msgs = append(msgs, Message{Role: RoleUser, Content: e.Asked.content()}, Message{Role: RoleAssistant, Content: e.Reply})
+		reply, hadDSML := StripDSML(e.Reply)
+		if hadDSML && strings.TrimSpace(reply) == "" {
+			reply = "（上一轮回复包含异常工具调用标记，已忽略）"
+		}
+		msgs = append(msgs, Message{Role: RoleUser, Content: e.Asked.content()}, Message{Role: RoleAssistant, Content: reply})
 	}
 	// what may be cited and the visible workspace files head the question,
 	// so the turns before it stay the same and cached
@@ -294,6 +298,7 @@ func Followup(ctx context.Context, run Run, msgs []Message, out Sink, link Linke
 	r := newAnalysisRun(run, out)
 	r.web, r.plain, r.long, r.linker = web, true, true, link
 	r.maxSteps = FollowupMaxSteps
+	r.maxParallel = FollowupMaxParallel
 	r.outputCap = run.Turn.FollowupOutput()
 	r.softDeadline = max(run.Deadline-FollowupWrapUp, run.Deadline*3/4)
 	c, err := r.loop(ctx, msgs)

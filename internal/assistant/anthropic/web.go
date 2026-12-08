@@ -14,9 +14,8 @@ import (
 // the loop shows as an activity, and what they found or the answer cites
 // into Keine's sources.
 
-// maxUses caps each of the two in one call, as the Keine tool route caps
-// the tool calls of one step.
-const maxUses = assistant.MaxParallel
+// maxUses caps Anthropic's billed server-side web_search / web_fetch per call.
+const maxUses = 5
 
 // webTools declares web_search and web_fetch. A fetch may read only what a
 // search of the run found (ADR 0008): not a URL the lesson or a Keine tool

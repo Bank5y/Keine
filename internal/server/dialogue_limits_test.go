@@ -54,11 +54,11 @@ func TestFollowupUsesHighOutputCapBoundedByModelMaxOutput(t *testing.T) {
 	}
 }
 
-func TestFollowupAllowsFifteenToolStepsAndWrapsUpAtSixtySecondsLeft(t *testing.T) {
+func TestFollowupAllowsThirtyToolStepsAndWrapsUpAtSixtySecondsLeft(t *testing.T) {
 	t.Parallel()
-	// 15 tool calls followed by the forced final answer (16th call with tool_choice=none).
+	// FollowupMaxSteps (30) tool calls followed by the forced final answer (31st call with tool_choice=none).
 	steps := []step{texts(goodAnswer)}
-	for i := range 15 {
+	for i := range assistant.FollowupMaxSteps {
 		steps = append(steps, step{
 			events: []assistant.Event{{
 				Kind:     assistant.EventToolCall,
@@ -67,25 +67,26 @@ func TestFollowupAllowsFifteenToolStepsAndWrapsUpAtSixtySecondsLeft(t *testing.T
 			result: assistant.Result{Finish: assistant.FinishToolCalls},
 		})
 	}
-	steps = append(steps, texts("15 步之后收尾作答。"))
+	steps = append(steps, texts("30 步之后收尾作答。"))
 	m := newScriptedModel(steps...)
 	a := aiApp(t, m)
 	bob := a.user("bob")
 	_, _, exp := pinnedExploration(t, bob)
 
 	turn, last := ask(t, bob, exp, firstTurn(t, bob, exp), "多查几次")
-	if last.name != "done" || turn["reply"] != "15 步之后收尾作答。" {
+	if last.name != "done" || turn["reply"] != "30 步之后收尾作答。" {
 		t.Fatalf("got %+v (%v)", last, turn)
 	}
 	calls := m.calls()[1:] // exclude analysis
-	if len(calls) != 16 {
-		t.Fatalf("expected 16 followup calls (15 tool steps + 1 answer), got %d", len(calls))
+	wantCalls := assistant.FollowupMaxSteps + 1
+	if len(calls) != wantCalls {
+		t.Fatalf("expected %d followup calls (%d tool steps + 1 answer), got %d", wantCalls, assistant.FollowupMaxSteps, len(calls))
 	}
-	if calls[14].ToolChoice != "auto" {
-		t.Fatalf("15th call ToolChoice = %q, want auto", calls[14].ToolChoice)
+	if calls[assistant.FollowupMaxSteps-1].ToolChoice != "auto" {
+		t.Fatalf("last tool call ToolChoice = %q, want auto", calls[assistant.FollowupMaxSteps-1].ToolChoice)
 	}
-	if calls[15].ToolChoice != "none" {
-		t.Fatalf("16th call ToolChoice = %q, want none", calls[15].ToolChoice)
+	if calls[assistant.FollowupMaxSteps].ToolChoice != "none" {
+		t.Fatalf("wrap-up call ToolChoice = %q, want none", calls[assistant.FollowupMaxSteps].ToolChoice)
 	}
 
 	// Soft deadline on default 600s deadline: at +530s still allowed to use tools;
