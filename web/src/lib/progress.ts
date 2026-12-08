@@ -133,6 +133,23 @@ export function currentLine(list: ToolActivity[], settled = false): ProgressLine
   return lineOf(still ?? done ?? last, running);
 }
 
+// statusLine resolves the single fixed-height status row shown while a turn is
+// working before reply text streams, so thinking, tool calls, and inter-step
+// gaps transition in place without mounting extra rows that jump the layout.
+export function statusLine(
+  list: ToolActivity[],
+  opts: { thinking?: boolean; hasLiveFiles?: boolean; fallback?: string; settled?: boolean } = {},
+): ProgressLine | null {
+  const cur = currentLine(list, opts.settled);
+  if (cur && (cur.running || (cur.failed && !opts.settled))) return cur;
+  if (opts.thinking) return { text: '正在思考…', running: true, failed: false };
+  if (list.length > 0 || opts.hasLiveFiles) {
+    return { text: '正在继续…', running: true, failed: false };
+  }
+  if (opts.fallback) return { text: opts.fallback, running: true, failed: false };
+  return null;
+}
+
 // summary is the one line the progress folds into once the answer shows:
 // how many lessons were read, how many searches made, how many failed.
 export function summary(list: ToolActivity[]): string {

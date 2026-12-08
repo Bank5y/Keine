@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { currentLine, progressLines, summary, track, webDown, type ToolActivity } from '@/lib/progress';
+import { currentLine, progressLines, statusLine, summary, track, webDown, type ToolActivity } from '@/lib/progress';
 
 const act = (id: string, kind: string, target: string, status: ToolActivity['status'], reason?: string): ToolActivity =>
   ({ id, kind, target, status, ...(reason ? { reason } : {}) });
@@ -245,5 +245,33 @@ describe('workspace file tool activities', () => {
       act('tool-2', 'write_file', 'a.html', 'done'),
       act('tool-3', 'edit_file', 'b.html', 'done'),
     ))).toBe('读取了 1 个文件 · 更新了 2 个文件');
+  });
+});
+
+describe('statusLine', () => {
+  it('merges fallback, thinking, running tools, failed flash, and inter-step pause into one row', () => {
+    expect(statusLine([], { fallback: '正在回答…' })).toEqual({ text: '正在回答…', running: true, failed: false });
+    expect(statusLine([], { thinking: true, fallback: '正在回答…' })).toEqual({ text: '正在思考…', running: true, failed: false });
+
+    const searching = all(act('tool-1', 'web_search', 'Three.js', 'running'));
+    expect(statusLine(searching, { thinking: true, fallback: '正在回答…' })).toEqual({
+      text: '正在搜索「Three.js」', running: true, failed: false,
+    });
+
+    const searched = track(searching, act('tool-1', 'web_search', 'Three.js', 'done'));
+    expect(statusLine(searched, { thinking: true, fallback: '正在回答…' })).toEqual({
+      text: '正在思考…', running: true, failed: false,
+    });
+    expect(statusLine(searched, { thinking: false, fallback: '正在回答…' })).toEqual({
+      text: '正在继续…', running: true, failed: false,
+    });
+
+    const failed = all(act('tool-1', 'web_fetch', 'example.com', 'failed', 'not_found'));
+    expect(statusLine(failed, { thinking: true, settled: false })).toEqual({
+      text: '没能读「example.com」', running: false, failed: true, note: '找不到网页',
+    });
+    expect(statusLine(failed, { thinking: true, settled: true })).toEqual({
+      text: '正在思考…', running: true, failed: false,
+    });
   });
 });
