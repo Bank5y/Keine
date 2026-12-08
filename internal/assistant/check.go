@@ -23,8 +23,9 @@ var (
 	svgTag       = regexp.MustCompile(`(?i)<svg[\s>]|data:image/svg`)
 	mermaidOpen  = regexp.MustCompile("(?m)^ {0,3}(```|~~~)\\s*mermaid\\s*$")
 	// rawToolCall is the tool call markup some models write as text when a
-	// request carries history with tool calls but no tools (#114).
-	rawToolCall = regexp.MustCompile(`<｜[^｜]*tool[^｜]*｜>|<\|tool|tool▁call|<tool_call>|"tool_calls"\s*:`)
+	// request carries history with tool calls but no tools (#114), including
+	// DeepSeek V3.2/V4/V4.1 DSML tags.
+	rawToolCall = regexp.MustCompile(`(?i)</?\s*(?:｜|\|){1,2}\s*DSML\s*(?:｜|\|){1,2}|<｜[^｜]*tool[^｜]*｜>|<\|tool|tool▁call|<tool_call>|"tool_calls"\s*:`)
 )
 
 // mermaidKinds are the diagram types an analysis may draw.

@@ -455,6 +455,23 @@ func TestEmptyAndToolArgChunksEmitPingAndToolDelta(t *testing.T) {
 	}
 }
 
+func TestDeepSeekKeepsToolChoiceAutoWhenLoopRequestsNone(t *testing.T) {
+	rp := newReplay(t, "text.sse")
+	req := assistant.Request{
+		Model:      "deepseek-flash",
+		Messages:   history,
+		Tools:      []assistant.ToolSpec{{Name: "read_file", Description: "read", Parameters: json.RawMessage(`{"type":"object"}`)}},
+		ToolChoice: "none",
+	}
+	if _, _, err := collect(t, rp.deepseek(), req); err != nil {
+		t.Fatal(err)
+	}
+	got := rp.body["tool_choice"]
+	if got != "auto" {
+		t.Fatalf("DeepSeek wire tool_choice = %v, want \"auto\" to keep server DSML parser enabled", got)
+	}
+}
+
 func TestAllChatProvidersThinkingAndReasoningPassback(t *testing.T) {
 	cases := []struct {
 		name           string

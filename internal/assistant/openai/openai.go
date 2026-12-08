@@ -42,6 +42,12 @@ type rules struct {
 	passReasoning        bool
 	passThoughtSignature bool
 	cacheHitMiss         bool
+	// keepAutoOnNone keeps tool_choice as "auto" on wrap-up turns instead of
+	// "none": DeepSeek V4/V4.1 disables its server-side DSML parser on
+	// tool_choice="none" when tool history is present, leaking raw DSML into
+	// content; keeping "auto" lets the parser intercept rogue tool calls so
+	// Keine's loop can cleanly reject them.
+	keepAutoOnNone bool
 	// prefixAt is the address whose beta continues an assistant message
 	// as written (prefix completion), with thinking off: its docs say
 	// nothing of thinking. Elsewhere the model is asked to go on.
@@ -53,7 +59,7 @@ type rules struct {
 var providerRules = map[assistant.Provider]rules{
 	assistant.ProviderDeepSeek: {
 		provider: assistant.ProviderDeepSeek, thinking: thinkingEnabledDisabled,
-		passReasoning: true, cacheHitMiss: true,
+		passReasoning: true, cacheHitMiss: true, keepAutoOnNone: true,
 		prefixAt: assistant.DefaultBaseURL(assistant.FormatOpenAI, assistant.ProviderDeepSeek),
 	},
 	assistant.ProviderOpenAI: {
@@ -215,7 +221,11 @@ func (a *Adapter) wireRequest(req assistant.Request) map[string]any {
 			body["parallel_tool_calls"] = false
 		}
 		if req.ToolChoice != "" {
-			body["tool_choice"] = req.ToolChoice
+			tc := req.ToolChoice
+			if tc == "none" && a.rules.keepAutoOnNone {
+				tc = "auto"
+			}
+			body["tool_choice"] = tc
 		}
 	}
 	if req.MaxTokens > 0 {

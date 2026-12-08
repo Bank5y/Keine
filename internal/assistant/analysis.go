@@ -124,9 +124,13 @@ const (
 	// one that has to answer.
 	MaxSteps = 6
 	// FollowupMaxSteps is the step limit for an exploration dialogue turn (#294).
-	FollowupMaxSteps = 15
-	// MaxParallel is how many tool calls of one step are carried out.
+	FollowupMaxSteps = 30
+	// MaxParallel is how many tool calls of one step are carried out in an
+	// analysis or inquiry run.
 	MaxParallel = 5
+	// FollowupMaxParallel is how many tool calls of one step are carried out in
+	// an exploration dialogue turn.
+	FollowupMaxParallel = 8
 	// DefaultDeadline ends a run; at three quarters of it (the soft
 	// deadline) the run stops looking things up and answers.
 	DefaultDeadline = 120 * time.Second
@@ -147,14 +151,18 @@ var (
 
 // What the run tells the model along the way.
 const (
-	remedyFormat  = "上一次答复不合格：%s。请只按 <exp_title>/<exp_concept>/<exp_explanation> 格式重新作答，标签外不要写任何文字。"
-	lastStepNote  = "还剩 1 次查询。之后必须直接作答。"
-	stepsUsedNote = "查询次数已用完。请不要再调用工具，根据已有资料直接作答。"
-	softNote      = "时间快到了。请不要再调用工具，根据已有资料直接作答。"
-	tooManyCalls  = "本步最多 5 个工具调用，这个调用没有执行；需要的话请在下一步再调用。"
-	internalNote  = "工具内部出错，这次调用没有结果。"
-	transientNote = "这次调用暂时失败了，没有结果。"
-	brokenFormat  = "本次运行%s不可用，请依据已有资料作答，不要编造来源。"
+	remedyFormat          = "上一次答复不合格：%s。请只按 <exp_title>/<exp_concept>/<exp_explanation> 格式重新作答，标签外不要写任何文字。"
+	lastStepNote          = "还剩 1 次查询。之后必须直接作答。"
+	stepsUsedNote         = "查询次数已用完。请不要再调用工具，根据已有资料直接作答。"
+	followupLastStepNote  = "还剩最后 1 步工具调用机会（如要完成文件写入或修改请在本步完成），之后必须直接用文字作答。"
+	followupStepsUsedNote = "工具调用步数已用完。请不要再调用工具，根据已有资料直接用文字作答。"
+	disallowedToolNote    = "本轮工具调用次数已用完，本次调用未执行。请不要再调用任何工具，直接根据已有资料用文字总结当前进展并回答读者。"
+	dsmlRemedyNote        = "请不要在回复正文中输出工具调用标签；请直接用自然语言回答读者，不要再调用工具。"
+	softNote              = "时间快到了。请不要再调用工具，根据已有资料直接作答。"
+	tooManyCallsFormat    = "本步最多 %d 个工具调用，这个调用没有执行；需要的话请在下一步再调用。"
+	internalNote          = "工具内部出错，这次调用没有结果。"
+	transientNote         = "这次调用暂时失败了，没有结果。"
+	brokenFormat          = "本次运行%s不可用，请依据已有资料作答，不要编造来源。"
 	// searchFirst asks again for an analysis of a standalone entity that
 	// did not search first (#233)
 	searchFirst       = "你判断选中内容是 standalone（独立实体）。作答前必须先调用 web_search 核实要写的事实，然后再按格式完整作答。"
@@ -389,12 +397,33 @@ func (r *analysisRun) loop(ctx context.Context, msgs []Message) (called, error) 
 			}
 			switch {
 			case r.steps == r.maxSteps-1:
-				msgs = append(msgs, Message{Role: RoleUser, Content: lastStepNote})
+				msgs = append(msgs, Message{Role: RoleUser, Content: r.lastStepPrompt()})
 			case r.steps >= r.maxSteps:
 				answering = true
-				msgs = append(msgs, Message{Role: RoleUser, Content: stepsUsedNote})
+				msgs = append(msgs, Message{Role: RoleUser, Content: r.stepsUsedPrompt()})
 			}
 			continue
+		}
+		if len(c.toolCalls) > 0 && answering {
+			// A provider that keeps tool_choice="auto" on wrap-up turns (e.g.
+			// DeepSeek to keep its server DSML parser enabled) may still return
+			// a tool call; reject it without executing and ask once more for a
+			// plain text reply.
+			r.failStreamedFiles(c.fileStreams, "本轮工具调用次数已用完，未执行")
+			if !remedied {
+				if r.streamed {
+					if err := r.reset(); err != nil {
+						return called{}, err
+					}
+				}
+				msgs = appendMessages(msgs, Message{Role: RoleAssistant, Content: c.raw, Reasoning: c.reasoning, ToolCalls: c.toolCalls, Native: c.result.Native})
+				for _, tc := range c.toolCalls {
+					msgs = append(msgs, Message{Role: RoleTool, ToolCallID: tc.ID, Content: disallowedToolNote})
+				}
+				remedied = true
+				r.remedies++
+				continue
+			}
 		}
 		if c.result.Finish == FinishLength && strings.TrimSpace(c.raw) == "" && run.Turn.Thinking {
 			if req.Thinking && !thinkingOff {
@@ -412,6 +441,24 @@ func (r *analysisRun) loop(ctx context.Context, msgs []Message) (called, error) 
 		}
 		r.cut = nil
 		if r.plain {
+			// If a model leaked raw DSML tool markup into plain text and left
+			// no usable prose after stripping, retry once cleanly without
+			// appending the poisoned DSML text into conversation history.
+			if c.sawDSML && strings.TrimSpace(c.raw) == "" {
+				if !remedied {
+					if r.streamed {
+						if err := r.reset(); err != nil {
+							return called{}, err
+						}
+					}
+					remedied = true
+					r.remedies++
+					answering = true
+					msgs = appendMessages(msgs, Message{Role: RoleUser, Content: dsmlRemedyNote})
+					continue
+				}
+				return called{}, &RunError{Code: CodeMalformedOutput, Kept: false, Cause: errors.New("raw DSML tool markup in reply")}
+			}
 			// a reply is Markdown as written: it is whole unless cut short
 			switch {
 			case c.result.Finish == FinishLength:
@@ -505,9 +552,10 @@ type analysisRun struct {
 	// a call may write the model's max output, and one cut off at it is
 	// continued, at most MaxContinues times (#169)
 	long bool
-	// maxSteps, softDeadline and outputCap override the run's defaults
-	// (set by Followup for exploration dialogue turns, #294).
+	// maxSteps, maxParallel, softDeadline and outputCap override the run's
+	// defaults (set by Followup for exploration dialogue turns, #294).
 	maxSteps     int
+	maxParallel  int
 	softDeadline time.Duration
 	outputCap    int
 	// cut is the answer so far of a long output that was cut off, which
@@ -589,6 +637,7 @@ func newAnalysisRun(run Run, out Sink) *analysisRun {
 		breakers:     map[string]*breaker{},
 		form:         analysisForm,
 		maxSteps:     MaxSteps,
+		maxParallel:  MaxParallel,
 		softDeadline: run.Deadline * 3 / 4,
 	}
 	for _, t := range run.Tools {
@@ -655,12 +704,27 @@ type sinkError struct{ err error }
 
 func (e sinkError) Error() string { return e.err.Error() }
 
+func (r *analysisRun) lastStepPrompt() string {
+	if r.plain {
+		return followupLastStepNote
+	}
+	return lastStepNote
+}
+
+func (r *analysisRun) stepsUsedPrompt() string {
+	if r.plain {
+		return followupStepsUsedNote
+	}
+	return stepsUsedNote
+}
+
 // called is what one model call wrote.
 type called struct {
 	raw, reasoning string
 	parser         *tagParser
 	toolCalls      []ToolCall
 	fileStreams    *fileStreamTracker
+	sawDSML        bool
 	result         Result
 }
 
@@ -720,6 +784,22 @@ func (r *analysisRun) call(ctx context.Context, req Request) (called, error) {
 			return nil
 		},
 	)
+	var dsml *dsmlStreamFilter
+	if r.plain && !r.quiet {
+		dsml = newDSMLStreamFilter()
+	}
+	emitPlain := func(s string) error {
+		if s == "" {
+			return nil
+		}
+		raw.WriteString(s)
+		r.streamed = true
+		r.text.WriteString(s)
+		if err := r.out.Delta(Delta{Text: s}); err != nil {
+			return sinkError{err}
+		}
+		return nil
+	}
 	res, err := r.stream(ctx, req, func(e Event) error {
 		if r.past(r.run.Deadline) {
 			return errRunDeadline
@@ -743,23 +823,19 @@ func (r *analysisRun) call(ctx context.Context, req Request) (called, error) {
 					return sinkError{err}
 				}
 			}
-			raw.WriteString(e.Text)
 			fresh.WriteString(e.Text)
 			defer r.peek(asked, fresh.String())
 			if r.quiet {
+				raw.WriteString(e.Text)
 				return nil
 			}
 			if r.plain {
 				if e.Text == "" {
 					return nil
 				}
-				r.streamed = true
-				r.text.WriteString(e.Text)
-				if err := r.out.Delta(Delta{Text: e.Text}); err != nil {
-					return sinkError{err}
-				}
-				return nil
+				return emitPlain(dsml.Feed(e.Text))
 			}
+			raw.WriteString(e.Text)
 			return p.feed(e.Text)
 		case EventToolDelta:
 			if think.Status == ActivityRunning {
@@ -787,6 +863,11 @@ func (r *analysisRun) call(ctx context.Context, req Request) (called, error) {
 		}
 		return nil
 	})
+	if err == nil && dsml != nil {
+		if derr := emitPlain(dsml.Flush()); derr != nil {
+			err = derr
+		}
+	}
 	if err == nil {
 		if ferr := fileStreams.flushAll(); ferr != nil {
 			err = ferr
@@ -807,7 +888,8 @@ func (r *analysisRun) call(ctx context.Context, req Request) (called, error) {
 			return called{}, aerr
 		}
 	}
-	return called{raw: raw.String(), reasoning: reasoning.String(), parser: p, toolCalls: toolCalls, fileStreams: fileStreams, result: res}, err
+	sawDSML := dsml != nil && dsml.SawDSML()
+	return called{raw: raw.String(), reasoning: reasoning.String(), parser: p, toolCalls: toolCalls, fileStreams: fileStreams, sawDSML: sawDSML, result: res}, err
 }
 
 // spend adds what a call used to the run's usage: as the provider
@@ -883,14 +965,18 @@ func (r *analysisRun) stream(ctx context.Context, req Request, emit func(Event) 
 func (r *analysisRun) execute(ctx context.Context, calls []ToolCall, streams *fileStreamTracker) []Message {
 	out := make([]Message, len(calls))
 	var wg sync.WaitGroup
+	limit := r.maxParallel
+	if limit <= 0 {
+		limit = MaxParallel
+	}
 	for i, c := range calls {
 		out[i] = Message{Role: RoleTool, ToolCallID: c.ID}
 		var fs *fileStreamState
 		if streams != nil {
 			fs = streams.claim(c)
 		}
-		if i >= MaxParallel {
-			out[i].Content = tooManyCalls
+		if i >= limit {
+			out[i].Content = fmt.Sprintf(tooManyCallsFormat, limit)
 			if fs != nil {
 				r.failStreamedFile(fs, "单步工具调用过多，未执行")
 			}
