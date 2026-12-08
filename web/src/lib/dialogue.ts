@@ -237,21 +237,27 @@ export function mapLayout(nodes: DialogueNode[], o: { col: number; row: number; 
 
 // Run is a turn being answered as it streams: the reply so far, the
 // lookups, live workspace files being created/edited, whether the model is
-// thinking, and whether, the answer written, it is linking it to the course
-// (ADR 0011).
-export interface Run { text: string; activities: ToolActivity[]; files: LiveFile[]; thinking: boolean; linking?: boolean }
+// thinking, whether it is mid-tool/thinking awaiting the next text delta, and
+// whether, the answer written, it is linking it to the course (ADR 0011).
+export interface Run { text: string; activities: ToolActivity[]; files: LiveFile[]; thinking: boolean; awaitingText?: boolean; linking?: boolean }
 
 export function stepRun(s: Run | undefined, e: StreamEvent): Run {
   const r = s ?? { text: '', activities: [], files: [], thinking: false };
   switch (e.type) {
     case 'delta':
-      return e.reset ? { ...r, text: '' } : { ...r, text: r.text + (e.text ?? ''), thinking: false };
+      if (e.reset) return { ...r, text: '', awaitingText: true };
+      if (!e.text) return r;
+      return { ...r, text: r.text + e.text, thinking: false, awaitingText: false };
     case 'activity':
-      if (e.kind === 'thinking') return { ...r, thinking: e.status === 'running' };
-      if (e.kind === 'link_course') return { ...r, linking: e.status === 'running' };
-      return { ...r, activities: track(r.activities, e as unknown as ToolActivity) };
+      if (e.kind === 'thinking') {
+        return { ...r, thinking: e.status === 'running', ...(e.status === 'running' ? { awaitingText: true } : {}) };
+      }
+      if (e.kind === 'link_course') {
+        return { ...r, linking: e.status === 'running', ...(e.status === 'running' ? { awaitingText: false } : {}) };
+      }
+      return { ...r, activities: track(r.activities, e as unknown as ToolActivity), awaitingText: true };
     case 'file':
-      return { ...r, thinking: false, files: stepLiveFiles(r.files, e as unknown as FileProgressEvent) };
+      return { ...r, thinking: false, awaitingText: true, files: stepLiveFiles(r.files, e as unknown as FileProgressEvent) };
     default:
       return r;
   }

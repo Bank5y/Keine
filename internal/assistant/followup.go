@@ -301,9 +301,9 @@ func Followup(ctx context.Context, run Run, msgs []Message, out Sink, link Linke
 	r.maxParallel = FollowupMaxParallel
 	r.outputCap = run.Turn.FollowupOutput()
 	r.softDeadline = max(run.Deadline-FollowupWrapUp, run.Deadline*3/4)
-	c, err := r.loop(ctx, msgs)
+	_, err := r.loop(ctx, msgs)
 	if err != nil {
 		return Reply{Text: r.text.String()}, r.meta(), err
 	}
-	return Reply{Text: c.raw, Links: r.links}, r.meta(), nil
+	return Reply{Text: r.text.String(), Links: r.links}, r.meta(), nil
 }
