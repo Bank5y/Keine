@@ -205,9 +205,51 @@ func (w *Workspace) Changes() []WorkspaceChange {
 	return out
 }
 
+// HasFile reports whether path currently exists in the turn's workspace.
+func (w *Workspace) HasFile(raw string) bool {
+	p, err := cleanWorkspacePath(raw)
+	if err != nil {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	_, ok := w.files[p]
+	return ok
+}
+
+// Snapshot returns the current content and metadata of path in the workspace.
+func (w *Workspace) Snapshot(raw string) (WorkspaceChange, bool) {
+	p, err := cleanWorkspacePath(raw)
+	if err != nil {
+		return WorkspaceChange{}, false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	c, ok := w.files[p]
+	if !ok {
+		return WorkspaceChange{}, false
+	}
+	op := "create"
+	if w.initial[p] {
+		op = "update"
+	}
+	return WorkspaceChange{Path: p, Content: c, ByteSize: len(c), Op: op}, true
+}
+
+type workspaceFileTool interface {
+	workspace() *Workspace
+}
+
+type workspaceTool struct {
+	Tool
+	ws *Workspace
+}
+
+func (t workspaceTool) workspace() *Workspace { return t.ws }
+
 // Tools returns read_file, write_file and edit_file bound to this workspace.
 func (w *Workspace) Tools() []Tool {
-	return []Tool{w.readFileTool(), w.writeFileTool(), w.editFileTool()}
+	return []Tool{w.readFileTool(), workspaceTool{Tool: w.writeFileTool(), ws: w}, workspaceTool{Tool: w.editFileTool(), ws: w}}
 }
 
 type readFileArgs struct {

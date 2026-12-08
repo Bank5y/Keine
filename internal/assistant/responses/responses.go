@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/Bank5y/keine/internal/assistant"
@@ -296,7 +297,16 @@ func readStream(ctx context.Context, r io.Reader, emit func(assistant.Event) err
 				case "reasoning":
 					return emit(assistant.Event{Kind: assistant.EventReasoning})
 				case "function_call":
-					asm.start(it.ID, ev.OutputIndex, it.CallID, it.Name, it.Arguments)
+					c, key := asm.start(it.ID, ev.OutputIndex, it.CallID, it.Name, it.Arguments)
+					return emit(assistant.Event{
+						Kind: assistant.EventToolDelta,
+						ToolDelta: &assistant.ToolCallDelta{
+							Key:       key,
+							ID:        c.ID,
+							Name:      c.Name,
+							ArgsDelta: it.Arguments,
+						},
+					})
 				case "web_search_call":
 					kind, target := webMeta(it.Action)
 					webStarted[it.ID] = struct{ kind, target string }{kind, target}
@@ -322,10 +332,32 @@ func readStream(ctx context.Context, r io.Reader, emit func(assistant.Event) err
 				}
 			}
 		case "response.function_call_arguments.delta":
-			asm.appendArgs(ev.ItemID, ev.OutputIndex, ev.Delta)
+			if ev.Delta != "" {
+				c, key := asm.appendArgs(ev.ItemID, ev.OutputIndex, ev.Delta)
+				return emit(assistant.Event{
+					Kind: assistant.EventToolDelta,
+					ToolDelta: &assistant.ToolCallDelta{
+						Key:       key,
+						ID:        c.ID,
+						Name:      c.Name,
+						ArgsDelta: ev.Delta,
+					},
+				})
+			}
 			return emit(assistant.Event{Kind: assistant.EventPing})
 		case "response.function_call_arguments.done":
-			asm.setArgs(ev.ItemID, ev.OutputIndex, ev.Arguments)
+			c, key, missing := asm.setArgs(ev.ItemID, ev.OutputIndex, ev.Arguments)
+			if missing != "" {
+				return emit(assistant.Event{
+					Kind: assistant.EventToolDelta,
+					ToolDelta: &assistant.ToolCallDelta{
+						Key:       key,
+						ID:        c.ID,
+						Name:      c.Name,
+						ArgsDelta: missing,
+					},
+				})
+			}
 			return emit(assistant.Event{Kind: assistant.EventPing})
 		case "response.output_item.done":
 			if len(ev.Item) > 0 {
@@ -334,7 +366,18 @@ func readStream(ctx context.Context, r io.Reader, emit func(assistant.Event) err
 				if json.Unmarshal(ev.Item, &it) == nil {
 					switch it.Type {
 					case "function_call":
-						asm.finish(it.ID, ev.OutputIndex, it.CallID, it.Name, it.Arguments)
+						c, key, missing := asm.finish(it.ID, ev.OutputIndex, it.CallID, it.Name, it.Arguments)
+						if missing != "" {
+							return emit(assistant.Event{
+								Kind: assistant.EventToolDelta,
+								ToolDelta: &assistant.ToolCallDelta{
+									Key:       key,
+									ID:        c.ID,
+									Name:      c.Name,
+									ArgsDelta: missing,
+								},
+							})
+						}
 					case "web_search_call":
 						kind, target := webMeta(it.Action)
 						if prev, ok := webStarted[it.ID]; ok {
@@ -560,11 +603,15 @@ func (l *itemList) ordered() []json.RawMessage {
 
 type callAssembler struct {
 	calls   []*assistant.ToolCall
+	keys    map[*assistant.ToolCall]string
 	byItem  map[string]*assistant.ToolCall
 	byIndex map[int]*assistant.ToolCall
 }
 
 func (a *callAssembler) ensureMaps() {
+	if a.keys == nil {
+		a.keys = map[*assistant.ToolCall]string{}
+	}
 	if a.byItem == nil {
 		a.byItem = map[string]*assistant.ToolCall{}
 	}
@@ -573,11 +620,12 @@ func (a *callAssembler) ensureMaps() {
 	}
 }
 
-func (a *callAssembler) start(itemID string, index *int, callID, name, args string) *assistant.ToolCall {
+func (a *callAssembler) start(itemID string, index *int, callID, name, args string) (*assistant.ToolCall, string) {
 	a.ensureMaps()
 	c := a.lookup(itemID, index)
 	if c == nil {
 		c = &assistant.ToolCall{}
+		a.keys[c] = "call-" + strconv.Itoa(len(a.calls))
 		a.calls = append(a.calls, c)
 	}
 	if itemID != "" {
@@ -597,7 +645,7 @@ func (a *callAssembler) start(itemID string, index *int, callID, name, args stri
 	if args != "" && c.Arguments == "" {
 		c.Arguments = args
 	}
-	return c
+	return c, a.keys[c]
 }
 
 func (a *callAssembler) lookup(itemID string, index *int) *assistant.ToolCall {
@@ -614,27 +662,36 @@ func (a *callAssembler) lookup(itemID string, index *int) *assistant.ToolCall {
 	return nil
 }
 
-func (a *callAssembler) appendArgs(itemID string, index *int, delta string) {
-	if delta == "" {
-		return
-	}
-	c := a.start(itemID, index, "", "", "")
+func (a *callAssembler) appendArgs(itemID string, index *int, delta string) (*assistant.ToolCall, string) {
+	c, key := a.start(itemID, index, "", "", "")
 	c.Arguments += delta
+	return c, key
 }
 
-func (a *callAssembler) setArgs(itemID string, index *int, args string) {
+func (a *callAssembler) setArgs(itemID string, index *int, args string) (*assistant.ToolCall, string, string) {
+	c, key := a.start(itemID, index, "", "", "")
 	if args == "" {
-		return
+		return c, key, ""
 	}
-	c := a.start(itemID, index, "", "", "")
+	var missing string
+	if c.Arguments == "" {
+		missing = args
+	}
 	c.Arguments = args
+	return c, key, missing
 }
 
-func (a *callAssembler) finish(itemID string, index *int, callID, name, args string) {
-	c := a.start(itemID, index, callID, name, "")
-	if args != "" {
-		c.Arguments = args
+func (a *callAssembler) finish(itemID string, index *int, callID, name, args string) (*assistant.ToolCall, string, string) {
+	c, key := a.start(itemID, index, callID, name, "")
+	if args == "" {
+		return c, key, ""
 	}
+	var missing string
+	if c.Arguments == "" {
+		missing = args
+	}
+	c.Arguments = args
+	return c, key, missing
 }
 
 func unify(u *wireUsage) assistant.Usage {

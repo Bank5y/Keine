@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/Bank5y/keine/internal/assistant"
@@ -345,7 +346,19 @@ func readStream(ctx context.Context, r io.Reader, emit func(assistant.Event) err
 				}
 			}
 			for _, d := range ch.Delta.ToolCalls {
-				asm.add(d)
+				c, key := asm.add(d)
+				emitted = true
+				if err := emit(assistant.Event{
+					Kind: assistant.EventToolDelta,
+					ToolDelta: &assistant.ToolCallDelta{
+						Key:       key,
+						ID:        c.ID,
+						Name:      c.Name,
+						ArgsDelta: d.Function.Arguments,
+					},
+				}); err != nil {
+					return err
+				}
 			}
 			if ch.FinishReason != nil && *ch.FinishReason != "" {
 				finish = *ch.FinishReason
@@ -456,11 +469,12 @@ func unify(u *wireUsage) assistant.Usage {
 // callAssembler puts streamed tool call fragments back together.
 type callAssembler struct {
 	calls   []*assistant.ToolCall
+	keys    map[*assistant.ToolCall]string
 	byIndex map[int]*assistant.ToolCall
 	extras  map[*assistant.ToolCall]json.RawMessage
 }
 
-func (a *callAssembler) add(d toolCallDelta) {
+func (a *callAssembler) add(d toolCallDelta) (*assistant.ToolCall, string) {
 	c := a.find(d)
 	if c.ID == "" {
 		c.ID = d.ID
@@ -476,6 +490,7 @@ func (a *callAssembler) add(d toolCallDelta) {
 		}
 		a.extras[c] = append(json.RawMessage(nil), raw...)
 	}
+	return c, a.keys[c]
 }
 
 // find returns the call a fragment belongs to: by id when it has one (an
@@ -511,7 +526,11 @@ func (a *callAssembler) find(d toolCallDelta) *assistant.ToolCall {
 }
 
 func (a *callAssembler) start(index *int) *assistant.ToolCall {
+	if a.keys == nil {
+		a.keys = map[*assistant.ToolCall]string{}
+	}
 	c := &assistant.ToolCall{}
+	a.keys[c] = "call-" + strconv.Itoa(len(a.calls))
 	a.calls = append(a.calls, c)
 	if index != nil {
 		a.byIndex[*index] = c

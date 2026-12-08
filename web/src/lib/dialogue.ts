@@ -7,6 +7,7 @@ import { runToggleFields, type RunToggleOverrides } from '@/lib/run-toggles';
 import type { CourseLink, DialogueNode, ExplorationDetail, ExplorationSource, PaperLink, NodeKind, Question, Turn } from '@/lib/explorations';
 import type { DialogueRunSummary } from '@/lib/dialogue-runs';
 import { track, type ToolActivity } from '@/lib/progress';
+import { stepLiveFiles, type FileProgressEvent, type LiveFile } from '@/lib/live-files';
 import { MAX_QUOTES } from '@/lib/quotes';
 
 export const KINDS: Record<NodeKind, { label: string; hint: string }> = {
@@ -235,12 +236,13 @@ export function mapLayout(nodes: DialogueNode[], o: { col: number; row: number; 
 // ---- a run of the dialogue ----
 
 // Run is a turn being answered as it streams: the reply so far, the
-// lookups, whether the model is thinking, and whether, the answer written,
-// it is linking it to the course (ADR 0011).
-export interface Run { text: string; activities: ToolActivity[]; thinking: boolean; linking?: boolean }
+// lookups, live workspace files being created/edited, whether the model is
+// thinking, and whether, the answer written, it is linking it to the course
+// (ADR 0011).
+export interface Run { text: string; activities: ToolActivity[]; files: LiveFile[]; thinking: boolean; linking?: boolean }
 
 export function stepRun(s: Run | undefined, e: StreamEvent): Run {
-  const r = s ?? { text: '', activities: [], thinking: false };
+  const r = s ?? { text: '', activities: [], files: [], thinking: false };
   switch (e.type) {
     case 'delta':
       return e.reset ? { ...r, text: '' } : { ...r, text: r.text + (e.text ?? ''), thinking: false };
@@ -248,6 +250,8 @@ export function stepRun(s: Run | undefined, e: StreamEvent): Run {
       if (e.kind === 'thinking') return { ...r, thinking: e.status === 'running' };
       if (e.kind === 'link_course') return { ...r, linking: e.status === 'running' };
       return { ...r, activities: track(r.activities, e as unknown as ToolActivity) };
+    case 'file':
+      return { ...r, thinking: false, files: stepLiveFiles(r.files, e as unknown as FileProgressEvent) };
     default:
       return r;
   }

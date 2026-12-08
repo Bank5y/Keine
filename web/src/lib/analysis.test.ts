@@ -142,6 +142,18 @@ describe('readEvents', () => {
     const r = readEvents('event: ping\ndata: {}\n\nevent: error\ndata: {"code":"timeout","message":"超时。","kept":true}\n\n');
     expect(r.events).toEqual([{ type: 'error', code: 'timeout', message: '超时。', kept: true }]);
   });
+
+  it('reads file progress events for live workspace streaming', () => {
+    const r = readEvents('event: file\ndata: {"callId":"tool-1","tool":"write_file","path":"demo.html","status":"running","delta":"<p>hi</p>"}\n\n');
+    expect(r.events).toEqual([{
+      type: 'file',
+      callId: 'tool-1',
+      tool: 'write_file',
+      path: 'demo.html',
+      status: 'running',
+      delta: '<p>hi</p>',
+    }]);
+  });
 });
 
 describe('inquiry mode', () => {

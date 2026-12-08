@@ -539,6 +539,7 @@ func (s *Server) launchDialogueRun(w http.ResponseWriter, r *http.Request, in di
 		out, meta, err := assistant.Followup(runCtx, run, in.prep.msgs, assistant.Sink{
 			Delta:    func(d assistant.Delta) error { return bgRun.publish("delta", d) },
 			Activity: func(a assistant.Activity) error { return bgRun.publish("activity", a) },
+			File:     func(f assistant.FileProgress) error { return bgRun.publish("file", f) },
 		}, in.linker)
 		reply := out.Text
 		keepCtx := context.WithoutCancel(s.runCtx)

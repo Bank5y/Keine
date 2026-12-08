@@ -3,6 +3,7 @@ import type { DialogueNode, Turn, TurnFile } from '@/lib/explorations';
 import {
   buildPreviewDocument,
   computeFlipTransform,
+  handoffLivePreview,
   iframeSandboxAttr,
   injectCSP,
   isPreviewable,
@@ -193,6 +194,18 @@ describe('latestFileForPath & syncPreviewSelection', () => {
     const synced = syncPreviewSelection({ file: f1, followLatest: false }, [main], main.id);
     expect(synced?.file.id).toBe(10);
     expect(synced?.followLatest).toBe(false);
+  });
+
+  it('hands off a live file path to its newly persisted TurnFile with followLatest enabled', () => {
+    const f1 = file(10, 2, 'diagram.html', 'create');
+    const main: DialogueNode = {
+      id: 1, kind: 'main', name: 'main', parentId: null, forkTurnId: null, createdAt: '2026-01-01T00:00:00Z',
+      turns: [turn(1, null), turn(2, 1, [f1])],
+    };
+
+    expect(handoffLivePreview('diagram.html', [main], main.id)).toEqual({ file: f1, followLatest: true });
+    expect(handoffLivePreview('missing.html', [main], main.id)).toBeNull();
+    expect(handoffLivePreview('', [main], main.id)).toBeNull();
   });
 });
 

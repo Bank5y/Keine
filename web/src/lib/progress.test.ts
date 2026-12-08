@@ -230,4 +230,20 @@ describe('workspace file tool activities', () => {
       '正在修改「diagram.html」',
     ]);
   });
+
+  it('uses clean fallback wording before a file tool path is decoded and summarizes file work', () => {
+    const running = all(
+      act('tool-1', 'write_file', '', 'running'),
+      act('tool-2', 'edit_file', '', 'running'),
+    );
+    expect(progressLines(running).map((l) => l.text)).toEqual([
+      '正在写入文件…',
+      '正在修改文件…',
+    ]);
+    expect(summary(all(
+      act('tool-1', 'read_file', 'a.html', 'done'),
+      act('tool-2', 'write_file', 'a.html', 'done'),
+      act('tool-3', 'edit_file', 'b.html', 'done'),
+    ))).toBe('读取了 1 个文件 · 更新了 2 个文件');
+  });
 });

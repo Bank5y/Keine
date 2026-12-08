@@ -99,13 +99,22 @@ function runningByKind(list: ToolActivity[]): Map<string, number> {
   return out;
 }
 
+// Fallback phrasing when a file tool starts streaming before its path is decoded.
+const untargetedWords: Record<string, { running: string; done: string; failed: string }> = {
+  read_file: { running: '正在读取文件…', done: '读取了文件', failed: '没能读取文件' },
+  write_file: { running: '正在写入文件…', done: '写入了文件', failed: '没能写入文件' },
+  edit_file: { running: '正在修改文件…', done: '修改了文件', failed: '没能修改文件' },
+};
+
 // lineOf is the line of one call, or of all of its kind running with it.
 function lineOf(a: ToolActivity, running: Map<string, number>): ProgressLine {
   const w = wordsOf(a.kind);
   const n = running.get(a.kind) ?? 0;
   if (a.status === 'running' && n > 1) return { text: w.several.replace('#', String(n)), running: true, failed: false };
   const note = a.status === 'failed' ? failureNote(a) : undefined;
-  return { text: w[a.status].replace('%', a.target ?? ''), running: a.status === 'running', failed: a.status === 'failed', ...(note ? { note } : {}) };
+  const fallback = !a.target ? untargetedWords[a.kind]?.[a.status] : undefined;
+  const text = fallback ?? w[a.status].replace('%', a.target ?? '');
+  return { text, running: a.status === 'running', failed: a.status === 'failed', ...(note ? { note } : {}) };
 }
 
 // currentLine is the one line the progress takes while the run looks
@@ -128,6 +137,8 @@ export function currentLine(list: ToolActivity[], settled = false): ProgressLine
 // how many lessons were read, how many searches made, how many failed.
 export function summary(list: ToolActivity[]): string {
   const lessons = new Set<string>();
+  const filesRead = new Set<string>();
+  const filesChanged = new Set<string>();
   let searches = 0;
   let pages = 0;
   let failed = 0;
@@ -138,11 +149,15 @@ export function summary(list: ToolActivity[]): string {
     if (a.kind === 'read_lesson' || a.kind === 'list_sections') lessons.add((a.target ?? '').split(' › ')[0]);
     else if (a.kind === 'search_course' || a.kind === 'web_search') searches++;
     else if (a.kind === 'web_fetch') pages++;
+    else if (a.kind === 'read_file') filesRead.add(a.target || a.id);
+    else if (a.kind === 'write_file' || a.kind === 'edit_file') filesChanged.add(a.target || a.id);
   }
   const parts: string[] = [];
   if (lessons.size) parts.push(`查阅了 ${lessons.size} 讲`);
   if (searches) parts.push(`搜索 ${searches} 次`);
   if (pages) parts.push(`读了 ${pages} 个网页`);
+  if (filesRead.size) parts.push(`读取了 ${filesRead.size} 个文件`);
+  if (filesChanged.size) parts.push(`更新了 ${filesChanged.size} 个文件`);
   if (failed) parts.push(`${failed} 项失败`);
   return parts.join(' · ');
 }

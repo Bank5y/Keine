@@ -32,7 +32,7 @@ export interface DialogueRunSummary {
 
 export const MAX_RECONNECT_ATTEMPTS = 5;
 
-const emptyRun = (): Run => ({ text: '', activities: [], thinking: false });
+const emptyRun = (): Run => ({ text: '', activities: [], files: [], thinking: false });
 
 export function layerForRun(summary: DialogueRunSummary): { layer: string; retry?: number; opening?: Opening } {
   if (summary.kind === 'node') {

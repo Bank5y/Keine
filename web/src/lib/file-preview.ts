@@ -158,6 +158,18 @@ export function syncPreviewSelection(
   return { file: latest, followLatest: true };
 }
 
+// handoffLivePreview resolves a live streaming file path to its newly persisted
+// TurnFile snapshot once the turn settles, enabling a zero-flicker transition.
+export function handoffLivePreview(
+  livePath: string,
+  nodes: DialogueNode[],
+  nodeId: number,
+): PreviewSelection | null {
+  if (!livePath) return null;
+  const latest = latestFileForPath(nodes, nodeId, livePath);
+  return latest ? { file: latest, followLatest: true } : null;
+}
+
 export interface RectLike {
   left: number;
   top: number;
