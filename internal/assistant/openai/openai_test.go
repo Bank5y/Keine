@@ -618,3 +618,52 @@ func TestGeminiThoughtSignatureRoundTripWithinRun(t *testing.T) {
 		t.Fatalf("expected extra_content.google.thought_signature passed back within run, got %s", showVal(tc))
 	}
 }
+
+func TestGLMToolStream(t *testing.T) {
+	tool := []assistant.ToolSpec{{Name: "write_file", Description: "write", Parameters: json.RawMessage(`{"type":"object"}`)}}
+	cases := []struct {
+		name     string
+		provider assistant.Provider
+		model    string
+		tools    []assistant.ToolSpec
+		want     bool
+	}{
+		{"glm-5.3-flash with tools", assistant.ProviderGLM, "glm-5.3-flash", tool, true},
+		{"GLM-5.3-Flash uppercase", assistant.ProviderGLM, "GLM-5.3-Flash", tool, true},
+		{"glm-5 with tools", assistant.ProviderGLM, "glm-5", tool, true},
+		{"glm-5-turbo with tools", assistant.ProviderGLM, "glm-5-turbo", tool, true},
+		{"glm-5.4 with tools", assistant.ProviderGLM, "glm-5.4", tool, true},
+		{"glm-6 with tools", assistant.ProviderGLM, "glm-6", tool, true},
+		{"glm-4.6 with tools", assistant.ProviderGLM, "glm-4.6", tool, true},
+		{"glm-4.7 with tools", assistant.ProviderGLM, "glm-4.7", tool, true},
+		{"glm-4.7-flash with tools", assistant.ProviderGLM, "glm-4.7-flash", tool, true},
+		{"glm-4.5-air unsupported", assistant.ProviderGLM, "glm-4.5-air", tool, false},
+		{"glm-4.5 unsupported", assistant.ProviderGLM, "glm-4.5", tool, false},
+		{"glm-4-plus unsupported", assistant.ProviderGLM, "glm-4-plus", tool, false},
+		{"glm-4-flash unsupported", assistant.ProviderGLM, "glm-4-flash", tool, false},
+		{"glm-4 unsupported", assistant.ProviderGLM, "glm-4", tool, false},
+		{"glm-3-turbo unsupported", assistant.ProviderGLM, "glm-3-turbo", tool, false},
+		{"custom model on glm", assistant.ProviderGLM, "custom-model", tool, false},
+		{"glm-5.3-flash without tools", assistant.ProviderGLM, "glm-5.3-flash", nil, false},
+		{"deepseek with tools", assistant.ProviderDeepSeek, "deepseek-flash", tool, false},
+		{"plain endpoint with glm model", assistant.ProviderNone, "glm-5.3-flash", tool, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rp := newReplay(t, "text.sse")
+			a := openai.New(assistant.Endpoint{Format: assistant.FormatOpenAI, Provider: tc.provider, BaseURL: rp.srv.URL + "/v1", Key: "sk-test"})
+			req := assistant.Request{Model: tc.model, Messages: history, Tools: tc.tools}
+			if _, _, err := collect(t, a, req); err != nil {
+				t.Fatal(err)
+			}
+			got, exists := rp.body["tool_stream"]
+			if tc.want {
+				if !exists || got != true {
+					t.Fatalf("tool_stream = %v (exists=%v), want true", got, exists)
+				}
+			} else if exists {
+				t.Fatalf("unexpected tool_stream = %v", got)
+			}
+		})
+	}
+}

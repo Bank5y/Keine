@@ -48,6 +48,12 @@ type rules struct {
 	// content; keeping "auto" lets the parser intercept rogue tool calls so
 	// Keine's loop can cleanly reject them.
 	keepAutoOnNone bool
+	// toolStream sends tool_stream: true when declaring tools on supported
+	// GLM models (GLM-4.6/4.7 and GLM-5+). Without it, BigModel buffers an
+	// entire tool_calls JSON server-side before emitting a single chunk,
+	// starving the 30s stream idle timeout on large write_file calls and
+	// disabling live file progress streaming.
+	toolStream bool
 	// prefixAt is the address whose beta continues an assistant message
 	// as written (prefix completion), with thinking off: its docs say
 	// nothing of thinking. Elsewhere the model is asked to go on.
@@ -71,7 +77,7 @@ var providerRules = map[assistant.Provider]rules{
 	},
 	assistant.ProviderGLM: {
 		provider: assistant.ProviderGLM, thinking: thinkingEnabledDisabled,
-		passReasoning: true,
+		passReasoning: true, toolStream: true,
 	},
 	assistant.ProviderKimi: {
 		provider: assistant.ProviderKimi, thinking: thinkingEnabledDisabled,
@@ -217,6 +223,9 @@ func (a *Adapter) wireRequest(req assistant.Request) map[string]any {
 			tools[i].Function.Name, tools[i].Function.Description, tools[i].Function.Parameters = t.Name, t.Description, t.Parameters
 		}
 		body["tools"] = tools
+		if a.rules.toolStream && supportsGLMToolStream(req.Model) {
+			body["tool_stream"] = true
+		}
 		if a.serial {
 			body["parallel_tool_calls"] = false
 		}
@@ -247,6 +256,44 @@ func (a *Adapter) wireRequest(req assistant.Request) map[string]any {
 		}
 	}
 	return body
+}
+
+// supportsGLMToolStream reports whether a GLM model supports BigModel's
+// tool_stream parameter (GLM-4.6, GLM-4.7, and GLM-5+ series). Older models
+// such as glm-4-plus and glm-4.5-air may reject the parameter.
+func supportsGLMToolStream(model string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	rest, ok := strings.CutPrefix(m, "glm-")
+	if !ok || rest == "" {
+		return false
+	}
+	i := 0
+	for i < len(rest) && rest[i] >= '0' && rest[i] <= '9' {
+		i++
+	}
+	if i == 0 {
+		return false
+	}
+	major, err := strconv.Atoi(rest[:i])
+	if err != nil {
+		return false
+	}
+	if major >= 5 {
+		return true
+	}
+	if major != 4 || i >= len(rest) || rest[i] != '.' {
+		return false
+	}
+	rest = rest[i+1:]
+	j := 0
+	for j < len(rest) && rest[j] >= '0' && rest[j] <= '9' {
+		j++
+	}
+	if j == 0 {
+		return false
+	}
+	minor, err := strconv.Atoi(rest[:j])
+	return err == nil && minor >= 6
 }
 
 // --- response
