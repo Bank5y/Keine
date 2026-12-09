@@ -106,10 +106,11 @@ export function App() {
   // on the desktop the admin pages are a console with a top bar of their own
   const adminConsole = !narrow && user?.role === 'admin' && path.startsWith('/admin');
   const explorePage = !!user && (path === '/explore' || path.startsWith('/explore/'));
+  const loginPage = user === null || (!user && path === '/login');
   return (
     <div className={cn('shell', chrome && chrome.bottom !== 'none' && 'with-bar', chrome?.top === 'own' && 'own-top')}>
-      {chrome ? (chrome.top === 'main' ? <TopBar path={path} entered={was.current.entered} /> : null) : adminConsole ? null : <Masthead user={user} path={path} />}
-      <main className={cn('main', adminConsole && 'main-console', explorePage && 'main-explore')} id="view" tabIndex={-1}>{view && <div key={viewKey} className="contents">{view}</div>}</main>
+      {chrome ? (chrome.top === 'main' ? <TopBar path={path} entered={was.current.entered} /> : null) : adminConsole || loginPage ? null : <Masthead user={user} path={path} />}
+      <main className={cn('main', adminConsole && 'main-console', explorePage && 'main-explore', loginPage && 'main-login')} id="view" tabIndex={-1}>{view && <div key={viewKey} className="contents">{view}</div>}</main>
       {chrome?.bottom === 'nav' ? <BottomNav user={chrome.user} path={path} /> : null}
       <Toaster position="top-center" toastOptions={{ style: { background: 'var(--text)', color: 'var(--bg)', border: 0, borderRadius: 'var(--radius)' } }} />
     </div>
